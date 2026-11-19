@@ -1,5 +1,6 @@
-﻿package com.filetransfer.app.presentation.ui.home
+package com.filetransfer.app.presentation.ui.home
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -48,8 +49,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,7 +67,7 @@ import com.filetransfer.app.presentation.viewmodel.ReceiverViewModel
 import com.filetransfer.app.presentation.viewmodel.TransferViewModel
 
 /**
- * Màn hình chính ứng dụng filetransfer (Secure Local Drop).
+ * Màn hình chính ứng dụng filetransfer (Chia sẻ tệp an toàn).
  * Tuân thủ SRS Mục 4.1 và SDD Mục 4.2.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,11 +112,12 @@ fun HomeScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Security,
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_app_logo),
                             contentDescription = "Logo",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(6.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -123,7 +127,7 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Secure Local Drop",
+                                text = "Chia sẻ tệp an toàn",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -134,14 +138,14 @@ fun HomeScreen(
                     IconButton(onClick = { showSecurityDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Security,
-                            contentDescription = "Trung tâm An ninh",
+                            contentDescription = "Bảo mật",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(onClick = { showSettingsDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Settings,
-                            contentDescription = "Cài đặt & Giao diện",
+                            contentDescription = "Cài đặt",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -161,7 +165,7 @@ fun HomeScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Thẻ Trạng thái Mạng LAN
+            // Thẻ Trạng thái Kết nối Wi-Fi
             NetworkStatusCard()
 
             // Banner gợi ý thông minh từ Clipboard khi phát hiện mã chia sẻ
@@ -198,13 +202,13 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Phát hiện mã chia sẻ trong Clipboard",
+                                text = "Đã tìm thấy mã chia sẻ",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "Chạm để xem thông tin và nhận tệp ngay",
+                                text = "Nhấn để kiểm tra và nhận tệp",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -225,23 +229,23 @@ fun HomeScreen(
             }
 
             Text(
-                text = "Hành động chia sẻ",
+                text = "Chia sẻ tệp",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // 1. Hero Card: Gửi tệp tin (Sender)
+            // 1. Hero Card: Gửi tệp (Sender)
             HeroActionCard(
-                title = "Gửi tệp tin",
-                subtitle = "Tạo mã QR phát tệp 1-N trong mạng Wi-Fi LAN",
+                title = "Gửi tệp",
+                subtitle = "Chọn tệp và tạo mã QR để thiết bị khác nhận tệp",
                 icon = Icons.AutoMirrored.Filled.Send,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 onClick = onNavigateToSend
             )
 
-            // 2. Action Card: Nhận tệp tin (Tích hợp Quét QR & Nhập mã từ xa)
+            // 2. Action Card: Nhận tệp (Tích hợp Quét mã QR & Nhập mã)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -277,13 +281,13 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Nhận tệp tin",
+                                text = "Nhận tệp",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Quét mã QR trực tiếp hoặc dán mã từ xa",
+                                text = "Kết nối với thiết bị gửi bằng mã QR hoặc mã chia sẻ",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -314,7 +318,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Quét QR",
+                                text = "Quét mã QR",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -334,7 +338,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Dán mã",
+                                text = "Nhập mã",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -344,26 +348,26 @@ fun HomeScreen(
             }
 
             Text(
-                text = "Bảo mật & Quản trị",
+                text = "Hoạt động",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // 4. Action Card: Lịch sử truyền nhận tệp (FR-HIS-01)
+            // 4. Action Card: Lịch sử chia sẻ (FR-HIS-01)
             HeroActionCard(
-                title = stringResource(R.string.title_transfer_history),
-                subtitle = "Quản lý, mở tệp và xuất các tệp đã gửi/đã nhận",
+                title = "Lịch sử chia sẻ",
+                subtitle = "Xem lại các tệp đã gửi và nhận",
                 icon = Icons.Default.History,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 onClick = onNavigateToHistory
             )
 
-            // 5. Action Card: Nhật ký kiểm toán an ninh
+            // 5. Action Card: Hoạt động bảo mật
             HeroActionCard(
-                title = "Nhật ký kiểm toán an ninh",
-                subtitle = "Tra cứu nhật ký bất biến & đối chiếu mã băm SHA-256",
+                title = "Hoạt động bảo mật",
+                subtitle = "Xem các hoạt động liên quan đến bảo mật",
                 icon = Icons.Default.Security,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -423,7 +427,7 @@ private fun NetworkStatusCard() {
             ) {
                 Icon(
                     imageVector = Icons.Default.Lan,
-                    contentDescription = "Mạng nội bộ",
+                    contentDescription = "Kết nối Wi-Fi",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .padding(10.dp)
@@ -433,12 +437,12 @@ private fun NetworkStatusCard() {
             Spacer(modifier = Modifier.width(14.dp))
             Column {
                 Text(
-                    text = "Mạng Wi-Fi Cục bộ (LAN TLS 1.3)",
+                    text = "Kết nối Wi-Fi",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Sẵn sàng kết nối P2P tốc độ cao 25–45 MB/s",
+                    text = "Sẵn sàng kết nối với thiết bị khác",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -528,18 +532,18 @@ private fun ActiveTransferBanner(
         ) {
             Icon(
                 imageVector = Icons.Default.Lan,
-                contentDescription = "Đang truyền",
+                contentDescription = "Đang gửi/nhận tệp",
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Đang truyền: ${state.fileName.ifBlank { "Tệp dữ liệu" }}",
+                    text = "Đang gửi/nhận tệp: ${state.fileName.ifBlank { "Tệp dữ liệu" }}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Tiến độ: ${(state.progressPercent * 100).toInt()}% • Nhấn để xem chi tiết",
+                    text = "Đã hoàn thành ${(state.progressPercent * 100).toInt()}% · Nhấn để xem chi tiết",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
