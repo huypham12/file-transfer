@@ -12,6 +12,11 @@ object AuditLogFormatter {
         var technicalInfo: String? = null
         var text = rawDetails
 
+        // Kiểm tra xem có chứa thông tin phiên SQLite fallback không
+        if (text.startsWith("[Phiên:") && text.contains("]")) {
+            text = text.substringAfter("]").trim()
+        }
+
         // Kiểm tra xem có chứa mã lỗi kỹ thuật 0x... không
         if (text.contains("0x")) {
             technicalInfo = rawDetails
@@ -48,7 +53,7 @@ object AuditLogFormatter {
         val trimmed = actor.trim()
         return when {
             trimmed.isBlank() -> "Thiết bị này"
-            trimmed.equals("local", ignoreCase = true) || trimmed.equals("LOCAL DEVICE", ignoreCase = true) -> "Thiết bị này"
+            trimmed.equals("local", ignoreCase = true) || trimmed.equals("LOCAL DEVICE", ignoreCase = true) || trimmed.equals("LOCAL_DEVICE", ignoreCase = true) -> "Thiết bị này"
             trimmed.startsWith("sdk_gphone", ignoreCase = true) -> "Máy ảo Android (Emulator)"
             else -> trimmed
         }

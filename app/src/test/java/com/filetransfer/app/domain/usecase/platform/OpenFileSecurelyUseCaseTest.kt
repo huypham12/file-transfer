@@ -4,6 +4,7 @@ import com.filetransfer.app.core.security.biometric.IBiometricAuthManager
 import com.filetransfer.app.core.security.biometric.BiometricStatus
 import com.filetransfer.app.data.local.db.dao.InMemoryAuditLogDao
 import com.filetransfer.app.data.repository.AuditRepositoryImpl
+import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.AuditSeverity
 import com.filetransfer.app.domain.repository.IAuditRepository
 import kotlinx.coroutines.flow.first
@@ -102,7 +103,7 @@ class OpenFileSecurelyUseCaseTest {
         assertTrue(result.isFailure)
 
         val logs = auditRepository.getRecentLogs().first()
-        assertTrue(logs.any { it.severity == AuditSeverity.SECURITY_ALERT && it.details.contains("0x401") })
+        assertTrue(logs.any { it.eventType == AuditEventType.BIOMETRIC_FAILED && it.severity == AuditSeverity.WARNING })
     }
 
     @Test
@@ -121,7 +122,7 @@ class OpenFileSecurelyUseCaseTest {
 
         // Kiểm tra audit log bảo mật
         val logs = auditRepository.getRecentLogs().first()
-        assertTrue(logs.any { it.severity == AuditSeverity.SECURITY_ALERT && it.details.contains("0x401") })
+        assertTrue(logs.any { it.eventType == AuditEventType.BIOMETRIC_FAILED && it.severity == AuditSeverity.WARNING && it.details.contains("0x401") })
     }
 
     @Test

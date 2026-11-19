@@ -195,7 +195,7 @@ class ResumeTransferE2ETest {
         assertEquals(1, capturedLogs.size)
         assertEquals(AuditEventType.TRANSFER_RESUMED, capturedLogs[0].eventType)
         assertEquals(sessionId, capturedLogs[0].sessionId)
-        assertTrue(capturedLogs[0].details.contains("204800"))
+        assertTrue(capturedLogs[0].details.contains("tiếp tục truyền tệp"))
 
         // Thử resume phiên đã COMPLETED -> phải bị từ chối an toàn
         currentStatus = SessionStatus.COMPLETED

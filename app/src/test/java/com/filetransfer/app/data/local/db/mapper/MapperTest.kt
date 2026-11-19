@@ -106,6 +106,19 @@ class MapperTest {
         assertEquals(domain.channel, mappedBack.channel)
         assertEquals(domain.severity, mappedBack.severity)
         assertEquals(domain.details, mappedBack.details)
+
+        // Kiểm tra với ERROR và STORAGE_INSUFFICIENT mới
+        val errorDomain = SecurityAuditLog(
+            eventType = AuditEventType.STORAGE_INSUFFICIENT,
+            severity = AuditSeverity.ERROR,
+            details = "Không đủ bộ nhớ lưu trữ"
+        )
+        val errorEntity = errorDomain.toEntity()
+        assertEquals("STORAGE_INSUFFICIENT", errorEntity.eventType)
+        assertEquals("ERROR", errorEntity.severity)
+        val errorMappedBack = errorEntity.toDomain()
+        assertEquals(AuditEventType.STORAGE_INSUFFICIENT, errorMappedBack.eventType)
+        assertEquals(AuditSeverity.ERROR, errorMappedBack.severity)
     }
 
     @Test

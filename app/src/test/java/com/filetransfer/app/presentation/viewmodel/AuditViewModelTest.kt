@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.viewmodel
+package com.filetransfer.app.presentation.viewmodel
 
 import com.filetransfer.app.data.local.db.dao.InMemoryAuditLogDao
 import com.filetransfer.app.data.repository.AuditRepositoryImpl
@@ -62,6 +62,15 @@ class AuditViewModelTest {
                 details = "Dung lượng bộ nhớ máy nhận gần đầy (còn dưới 500MB)"
             )
         )
+        auditRepository.logEvent(
+            SecurityAuditLog(
+                sessionId = "sess_003",
+                eventType = AuditEventType.STORAGE_INSUFFICIENT,
+                actorDevice = "Xiaomi Redmi Turbo 4 Pro",
+                severity = AuditSeverity.ERROR,
+                details = "Không đủ dung lượng lưu trữ để nhận tệp"
+            )
+        )
     }
 
     @Test
@@ -71,8 +80,8 @@ class AuditViewModelTest {
         viewModel.loadLogs()
 
         val state = viewModel.uiState.value
-        assertEquals(3, state.logs.size)
-        assertEquals(3, state.filteredLogs.size)
+        assertEquals(4, state.logs.size)
+        assertEquals(4, state.filteredLogs.size)
         assertFalse(state.isLoading)
         assertNull(state.errorMessage)
     }
@@ -82,23 +91,29 @@ class AuditViewModelTest {
         insertSampleLogs()
         viewModel.loadLogs()
 
-        // Lọc WARNING
+        // Lọc WARNING (gộp cả WARNING và SECURITY_ALERT)
         viewModel.filterBySeverity("WARNING")
         var state = viewModel.uiState.value
         assertEquals("WARNING", state.filterSeverity)
-        assertEquals(1, state.filteredLogs.size)
-        assertEquals(AuditSeverity.WARNING, state.filteredLogs[0].severity)
+        assertEquals(2, state.filteredLogs.size)
+        assertTrue(state.filteredLogs.all { it.severity == AuditSeverity.WARNING || it.severity == AuditSeverity.SECURITY_ALERT })
 
-        // Lọc SECURITY_ALERT
-        viewModel.filterBySeverity("SECURITY_ALERT")
+        // Lọc ERROR
+        viewModel.filterBySeverity("ERROR")
         state = viewModel.uiState.value
         assertEquals(1, state.filteredLogs.size)
-        assertEquals(AuditSeverity.SECURITY_ALERT, state.filteredLogs[0].severity)
+        assertEquals(AuditSeverity.ERROR, state.filteredLogs[0].severity)
+
+        // Lọc INFO
+        viewModel.filterBySeverity("INFO")
+        state = viewModel.uiState.value
+        assertEquals(1, state.filteredLogs.size)
+        assertEquals(AuditSeverity.INFO, state.filteredLogs[0].severity)
 
         // Lọc ALL
         viewModel.filterBySeverity("ALL")
         state = viewModel.uiState.value
-        assertEquals(3, state.filteredLogs.size)
+        assertEquals(4, state.filteredLogs.size)
     }
 
     @Test
@@ -109,8 +124,8 @@ class AuditViewModelTest {
         // Tìm kiếm theo tên thiết bị
         viewModel.search("Redmi")
         var state = viewModel.uiState.value
-        assertEquals(1, state.filteredLogs.size)
-        assertTrue(state.filteredLogs[0].actorDevice.contains("Redmi"))
+        assertEquals(2, state.filteredLogs.size)
+        assertTrue(state.filteredLogs.all { it.actorDevice.contains("Redmi") })
 
         // Tìm kiếm theo mã lỗi trong details
         viewModel.search("0x103")
@@ -121,7 +136,7 @@ class AuditViewModelTest {
         // Xóa tìm kiếm
         viewModel.search("")
         state = viewModel.uiState.value
-        assertEquals(3, state.filteredLogs.size)
+        assertEquals(4, state.filteredLogs.size)
     }
 }
 

@@ -60,7 +60,8 @@
     <string name="title_receiver_home">Chuẩn bị nhận tệp</string>
     <string name="title_qr_display">Mã QR phiên phát 1-N</string>
     <string name="title_transfer_progress">Tiến trình truyền tệp P2P</string>
-    <string name="title_audit_log">Nhật ký kiểm toán an ninh</string>
+    <string name="title_audit_log">Nhật ký hoạt động</string>
+    <string name="subtitle_audit_log">Theo dõi các hoạt động gửi, nhận và bảo vệ tệp của bạn</string>
     <string name="dialog_cancel_title">Xác nhận hủy phiên</string>
     <string name="dialog_cancel_message">Bạn có chắc chắn muốn hủy phiên truyền này không? Toàn bộ tệp tạm dở dang sẽ được tiêu hủy an toàn.</string>
     <string name="msg_select_file_required">Vui lòng chọn ít nhất một tệp tin để chia sẻ.</string>
@@ -155,11 +156,11 @@
     <string name="action_back">Quay lại</string>
     <string name="action_refresh">Làm mới</string>
     <string name="audit_filter_all">Tất cả</string>
-    <string name="audit_filter_info">Thông tin (Info)</string>
-    <string name="audit_filter_warning">Cảnh báo (Warning)</string>
-    <string name="audit_filter_security">Cảnh báo An ninh (Alert)</string>
-    <string name="audit_empty_title">Không có nhật ký nào phù hợp</string>
-    <string name="audit_empty_desc">Thử đổi từ khóa tìm kiếm hoặc bỏ chọn bộ lọc mức độ</string>
+    <string name="audit_filter_info">Thông tin</string>
+    <string name="audit_filter_warning">Cảnh báo</string>
+    <string name="audit_filter_error">Lỗi</string>
+    <string name="audit_empty_title">Chưa có hoạt động nào phù hợp</string>
+    <string name="audit_empty_desc">Thử chọn bộ lọc khác hoặc tìm kiếm với từ khóa khác</string>
 
     <!-- ========================================================================= -->
     <!-- CẤU HÌNH TTL & LỊCH SỬ TRUYỀN TỆP (TTL & TRANSFER HISTORY)                -->

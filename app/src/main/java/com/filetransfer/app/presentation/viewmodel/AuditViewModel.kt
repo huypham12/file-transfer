@@ -2,6 +2,7 @@
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.filetransfer.app.domain.model.AuditSeverity
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.usecase.audit.QuerySecurityAuditUseCase
 import kotlinx.coroutines.CoroutineScope
@@ -73,8 +74,16 @@ class AuditViewModel(
     }
 
     private fun applyFilter(logs: List<SecurityAuditLog>, severity: String, query: String): List<SecurityAuditLog> {
+        val upperSeverity = severity.uppercase()
         return logs.filter { log ->
-            val matchSeverity = if (severity == "ALL") true else log.severity.name.equals(severity, ignoreCase = true)
+            val matchSeverity = when (upperSeverity) {
+                "ALL" -> true
+                "INFO" -> log.severity == AuditSeverity.INFO
+                "WARNING" -> log.severity == AuditSeverity.WARNING || log.severity == AuditSeverity.SECURITY_ALERT
+                "ERROR" -> log.severity == AuditSeverity.ERROR
+                "SECURITY_ALERT" -> log.severity == AuditSeverity.SECURITY_ALERT
+                else -> log.severity.name.equals(severity, ignoreCase = true)
+            }
             val matchQuery = if (query.isBlank()) true else {
                 log.details.contains(query, ignoreCase = true) ||
                     log.actorDevice.contains(query, ignoreCase = true) ||
