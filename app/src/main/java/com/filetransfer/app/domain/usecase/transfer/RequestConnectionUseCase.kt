@@ -82,13 +82,14 @@ class RequestConnectionUseCase(
         )
         transferRepository.createSession(session)
 
+        val targetName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
         auditRepository?.logEvent(
             SecurityAuditLog(
                 sessionId = payload.sessionId,
                 actorDevice = myProfile.model,
                 eventType = AuditEventType.DEVICE_CONNECTED,
                 severity = AuditSeverity.INFO,
-                details = "Đã gửi yêu cầu kết nối tới ${payload.senderIp}:${payload.senderPort} từ thiết bị ${myProfile.model}"
+                details = "Đang kết nối với $targetName..."
             )
         )
 
@@ -123,7 +124,7 @@ class RequestConnectionUseCase(
                     actorDevice = myProfile.model,
                     eventType = AuditEventType.TRANSFER_COMPLETED,
                     severity = AuditSeverity.INFO,
-                    details = "Truyền nhận thành công tệp/thư mục qua mạng LAN từ ${payload.senderDeviceModel}"
+                    details = "Đã nhận tệp thành công từ $targetName."
                 )
             )
             return transferResult
@@ -139,7 +140,7 @@ class RequestConnectionUseCase(
                 rawError.contains("No route to host", ignoreCase = true) ||
                 rawError.contains("CONNECT_ERROR", ignoreCase = true)
 
-        // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (TRANSPARENT FAILOVER SANG RELAY SERVER)
+        // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (FAILOVER SANG RELAY SERVER)
         if (isNetworkUnreachable && effectiveRelay != null) {
             auditRepository?.logEvent(
                 SecurityAuditLog(
@@ -147,7 +148,7 @@ class RequestConnectionUseCase(
                     actorDevice = myProfile.model,
                     eventType = AuditEventType.DEVICE_CONNECTED,
                     severity = AuditSeverity.WARNING,
-                    details = "Kết nối LAN tới ${payload.senderIp}:${payload.senderPort} không phản hồi. Tự động chuyển tiếp qua Zero-Knowledge Relay Server..."
+                    details = "Kết nối trực tiếp không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng..."
                 )
             )
             return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback)
@@ -160,20 +161,20 @@ class RequestConnectionUseCase(
         transferRepository.updateSessionStatus(payload.sessionId, status, errorCode = exception?.message)
 
         val friendlyDetails = when {
-            isRejected -> "Người gửi đã từ chối yêu cầu kết nối thiết bị"
-            else -> "Yêu cầu kết nối không thành công: $rawError"
+            isRejected -> "Yêu cầu kết nối đã bị người gửi từ chối."
+            else -> "Không thể kết nối với thiết bị. Vui lòng kiểm tra lại mạng và thử lại."
         }
 
         val eventType = when {
             isRejected -> AuditEventType.SESSION_REJECTED
             isSecurityAlert -> AuditEventType.SECURITY_ALERT
-            else -> AuditEventType.TRANSFER_CANCELLED
+            else -> AuditEventType.CONNECTION_FAILED
         }
 
         val severity = when {
             isSecurityAlert -> AuditSeverity.SECURITY_ALERT
             isRejected -> AuditSeverity.WARNING
-            else -> AuditSeverity.WARNING
+            else -> AuditSeverity.ERROR
         }
 
         auditRepository?.logEvent(
@@ -207,7 +208,7 @@ class RequestConnectionUseCase(
                 actorDevice = myProfile.model,
                 eventType = AuditEventType.DEVICE_CONNECTED,
                 severity = AuditSeverity.INFO,
-                details = "Đang kết nối nhận tệp qua Zero-Knowledge Relay Server ($targetRelayUrl)..."
+                details = "Đang thiết lập kết nối an toàn để nhận tệp..."
             )
         )
 
@@ -263,13 +264,14 @@ class RequestConnectionUseCase(
 
                 transferRepository.updateSessionFile(payload.sessionId, finalFile.absolutePath)
                 transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.COMPLETED)
+                val senderName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
                 auditRepository?.logEvent(
                     SecurityAuditLog(
                         sessionId = payload.sessionId,
                         actorDevice = myProfile.model,
                         eventType = AuditEventType.TRANSFER_COMPLETED,
                         severity = AuditSeverity.INFO,
-                        details = "Truyền nhận thành công tệp/thư mục từ ${payload.senderDeviceModel} qua Zero-Knowledge Relay Server"
+                        details = "Đã nhận tệp an toàn thành công từ $senderName."
                     )
                 )
                 Result.success(finalFile)

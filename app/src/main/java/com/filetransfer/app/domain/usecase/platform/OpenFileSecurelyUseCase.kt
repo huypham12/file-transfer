@@ -44,7 +44,7 @@ class OpenFileSecurelyUseCase(
 
             if (!canAuth) {
                 val err = "Thiết bị không hỗ trợ hoặc chưa thiết lập phương thức khóa máy/sinh trắc học (Mã lỗi: ${ErrorCode.ERR_BIOMETRIC_FAILED})"
-                logAudit(file.name, AuditSeverity.SECURITY_ALERT, err)
+                logAudit(file.name, AuditEventType.BIOMETRIC_FAILED, AuditSeverity.WARNING, err)
                 return Result.failure(SecurityException(err))
             }
 
@@ -55,27 +55,31 @@ class OpenFileSecurelyUseCase(
                         throw SecurityException("Xác thực bảo mật thất bại")
                     }
                 } catch (e: Exception) {
-                    val err = "${ErrorCode.ERR_BIOMETRIC_FAILED}: Xác thực mở tệp thất bại: ${e.message}"
-                    logAudit(file.name, AuditSeverity.SECURITY_ALERT, err)
+                    val err = "Xác thực bảo mật không thành công. Vui lòng kiểm tra lại vân tay hoặc mã khóa máy."
+                    logAudit(file.name, AuditEventType.BIOMETRIC_FAILED, AuditSeverity.WARNING, err)
                     return Result.failure(SecurityException(err))
                 }
             }
         }
 
-        val details = if (file.isDirectory) {
-            "Đã mở thư mục an toàn qua trình quản lý tệp hệ thống"
+        val (eventType, details) = if (file.isDirectory) {
+            AuditEventType.FILE_OPENED to "Đã mở thư mục tệp tin an toàn"
         } else {
-            "Đã mở tệp an toàn qua FileProvider với quyền đọc tạm thời"
+            if (requireBiometric) {
+                AuditEventType.BIOMETRIC_AUTHENTICATED to "Đã xác thực thành công và mở tệp an toàn"
+            } else {
+                AuditEventType.FILE_OPENED to "Đã mở tệp tin an toàn"
+            }
         }
-        logAudit(file.name, AuditSeverity.INFO, details)
+        logAudit(file.name, eventType, AuditSeverity.INFO, details)
         return Result.success(file)
     }
 
-    private suspend fun logAudit(fileName: String, severity: AuditSeverity, details: String) {
+    private suspend fun logAudit(fileName: String, eventType: AuditEventType, severity: AuditSeverity, details: String) {
         auditRepository?.logEvent(
             SecurityAuditLog(
                 actorDevice = "LOCAL_DEVICE",
-                eventType = if (severity == AuditSeverity.INFO) AuditEventType.CHECKSUM_VERIFIED else AuditEventType.SECURITY_ALERT,
+                eventType = eventType,
                 severity = severity,
                 details = "[$fileName] $details"
             )

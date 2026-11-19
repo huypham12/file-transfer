@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.SecurityAuditLog
@@ -32,7 +32,7 @@ class ScanQrTokenUseCase(
                         actorDevice = "LOCAL_DEVICE",
                         eventType = AuditEventType.SECURITY_ALERT,
                         severity = AuditSeverity.WARNING,
-                        details = "Quét phải mã QR đã hết hạn hiệu lực (Mã lỗi 0x103: ERR_QR_EXPIRED)"
+                        details = "Mã QR đã hết hạn. Vui lòng yêu cầu người gửi tạo mã mới."
                     )
                 )
                 return Result.failure(SecurityException("0x103: Mã QR đã hết hạn hiệu lực. Vui lòng yêu cầu người gửi tạo mã mới."))

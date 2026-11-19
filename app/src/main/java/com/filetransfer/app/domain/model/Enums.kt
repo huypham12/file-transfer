@@ -54,16 +54,17 @@ enum class SessionStatus {
 }
 
 /**
- * Mức độ nghiêm trọng của sự kiện kiểm toán an ninh.
+ * Mức độ nghiêm trọng của sự kiện trong nhật ký hoạt động.
  */
 enum class AuditSeverity {
-    INFO,
-    WARNING,
-    SECURITY_ALERT
+    INFO,           // Hoạt động bình thường, thông tin thành công
+    WARNING,        // Cảnh báo cần lưu ý (chuyển tiếp mạng, QR hết hạn, từ chối)
+    ERROR,          // Lỗi vận hành (không đủ bộ nhớ, mất kết nối thiết bị)
+    SECURITY_ALERT  // Cảnh báo an ninh bảo mật (sai mã băm, sai chữ ký, vi phạm truy cập)
 }
 
 /**
- * Các loại sự kiện được ghi vết trong nhật ký kiểm toán an ninh bất biến (SDD Chương 5).
+ * Các loại sự kiện được ghi vết trong nhật ký hoạt động bất biến (SDD Chương 5).
  */
 enum class AuditEventType {
     SESSION_CREATED,
@@ -77,7 +78,12 @@ enum class AuditEventType {
     TRANSFER_CANCELLED,
     CHECKSUM_VERIFIED,
     CHECKSUM_FAILED,
-    SECURITY_ALERT
+    STORAGE_INSUFFICIENT,     // Không đủ bộ nhớ lưu trữ để nhận tệp
+    BIOMETRIC_AUTHENTICATED,  // Xác thực sinh trắc học thành công
+    BIOMETRIC_FAILED,         // Xác thực sinh trắc học thất bại
+    FILE_OPENED,              // Mở tệp tin hoặc thư mục
+    CONNECTION_FAILED,        // Lỗi kết nối thiết bị hoặc mạng
+    SECURITY_ALERT            // Báo động an ninh bảo mật
 }
 
 /**

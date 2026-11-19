@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.platform.storage.IStorageAuditor
 import com.filetransfer.app.core.platform.storage.StatFsStorageAuditor
@@ -32,13 +32,16 @@ class CheckReceiverStorageUseCase(
     ): StorageAuditResult {
         val result = storageAuditor.auditStorage(requiredBytes, targetDir)
         if (!result.isSufficient) {
+            val neededMb = (result.requiredBytes + result.safetyMarginBytes + 1024 * 1024 - 1) / (1024 * 1024)
+            val availableMb = result.availableBytes / (1024 * 1024)
+            val message = "Không đủ dung lượng lưu trữ để nhận tệp (Cần khoảng $neededMb MB, còn trống $availableMb MB). Vui lòng giải phóng thêm bộ nhớ rồi thử lại."
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = sessionId,
                     actorDevice = "LOCAL_DEVICE",
-                    eventType = AuditEventType.SECURITY_ALERT,
-                    severity = AuditSeverity.WARNING,
-                    details = "Không đủ bộ nhớ lưu trữ: Cần ${result.requiredBytes} bytes + ${result.safetyMarginBytes} bytes buffer, nhưng chỉ còn ${result.availableBytes} bytes trống. Thiếu ${result.shortfallBytes} bytes."
+                    eventType = AuditEventType.STORAGE_INSUFFICIENT,
+                    severity = AuditSeverity.ERROR,
+                    details = message
                 )
             )
         }

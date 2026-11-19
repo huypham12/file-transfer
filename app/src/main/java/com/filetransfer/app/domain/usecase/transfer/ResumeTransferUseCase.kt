@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.transfer.TransferCoordinator
 import com.filetransfer.app.domain.model.AuditEventType
@@ -47,14 +47,14 @@ class ResumeTransferUseCase(
             // 2. Cập nhật trạng thái CSDL Room
             transferRepository.updateSessionStatus(sessionId, SessionStatus.TRANSFERRING)
 
-            // 3. Ghi vết kiểm toán an ninh
+            // 3. Ghi vết nhật ký hoạt động
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = sessionId,
                     actorDevice = "LOCAL_DEVICE",
                     eventType = AuditEventType.TRANSFER_RESUMED,
                     severity = AuditSeverity.INFO,
-                    details = "Khôi phục phiên truyền tải từ vị trí checkpoint byte: ${session.confirmedOffset}/${session.totalBytes}"
+                    details = "Đang tiếp tục truyền tệp từ vị trí đã hoàn tất trước đó."
                 )
             )
 

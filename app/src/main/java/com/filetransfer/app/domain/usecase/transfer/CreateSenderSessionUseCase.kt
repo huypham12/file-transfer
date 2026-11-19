@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.device.IDeviceIdentityManager
@@ -124,13 +124,16 @@ class CreateSenderSessionUseCase(
 
             transferRepository.createSession(session)
 
+            val modeText = if (approvalMode == ApprovalMode.AUTO_ACCEPT) "Tự động chấp nhận" else "Duyệt thủ công"
+            val sizeMb = (totalBytes + 1024 * 1024 - 1) / (1024 * 1024)
+            val sizeDisplay = if (sizeMb > 0) "$sizeMb MB" else "$totalBytes B"
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = sessionId,
                     actorDevice = deviceProfile.model,
                     eventType = AuditEventType.SESSION_CREATED,
                     severity = AuditSeverity.INFO,
-                    details = "Đã khởi tạo phiên chia sẻ 1-N (Token: $sessionToken, Tổng dung lượng: $totalBytes bytes, Chế độ: ${approvalMode.name})"
+                    details = "Đã tạo phiên chia sẻ (Dung lượng: $sizeDisplay, Chế độ: $modeText). Đang chờ thiết bị nhận kết nối."
                 )
             )
 

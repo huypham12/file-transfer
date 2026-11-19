@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.AuditEventType
@@ -26,13 +26,14 @@ class ManageApprovalModeUseCase(
 
         transferRepository.updateApprovalMode(sessionId, mode)
 
+        val modeDesc = if (mode == ApprovalMode.AUTO_ACCEPT) "Tự động chấp nhận kết nối" else "Duyệt thủ công từng thiết bị"
         auditRepository?.logEvent(
             SecurityAuditLog(
                 sessionId = sessionId,
                 actorDevice = "LOCAL_DEVICE",
                 eventType = AuditEventType.SESSION_APPROVED,
                 severity = AuditSeverity.INFO,
-                details = "Đã cập nhật chế độ phê duyệt thiết bị sang: ${mode.name}"
+                details = "Đã chuyển sang chế độ: $modeDesc"
             )
         )
     }

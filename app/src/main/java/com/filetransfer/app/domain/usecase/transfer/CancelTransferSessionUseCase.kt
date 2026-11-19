@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.TransferCoordinator
@@ -45,14 +45,14 @@ class CancelTransferSessionUseCase(
             // 3. Cập nhật trạng thái CSDL Room
             transferRepository.updateSessionStatus(sessionId, SessionStatus.CANCELLED)
 
-            // 4. Ghi vết kiểm toán an ninh
+            // 4. Ghi vết nhật ký hoạt động
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = sessionId,
                     actorDevice = "LOCAL_DEVICE",
                     eventType = AuditEventType.TRANSFER_CANCELLED,
                     severity = AuditSeverity.INFO,
-                    details = "Người dùng đã chủ động hủy phiên truyền tải. Tệp tạm đã được tiêu hủy sạch."
+                    details = "Đã hủy truyền tệp và xóa dữ liệu tạm thời."
                 )
             )
 

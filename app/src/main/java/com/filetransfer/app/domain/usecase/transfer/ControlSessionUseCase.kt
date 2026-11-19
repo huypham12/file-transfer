@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.usecase.transfer
+package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.transfer.TransferCoordinator
 import com.filetransfer.app.domain.model.SecurityAuditLog
@@ -37,7 +37,7 @@ class ControlSessionUseCase(
                             actorDevice = "LOCAL_DEVICE",
                             eventType = AuditEventType.TRANSFER_PAUSED,
                             severity = AuditSeverity.INFO,
-                            details = "Người dùng tạm dừng phiên truyền $sessionId"
+                            details = "Đã tạm dừng truyền tệp."
                         )
                     )
                 }
