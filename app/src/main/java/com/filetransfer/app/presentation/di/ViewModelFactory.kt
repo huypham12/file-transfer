@@ -92,6 +92,7 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             lanEngine = lanEngine,
             relayEngine = relayEngine,
             authenticateBiometricUseCase = com.filetransfer.app.domain.usecase.platform.AuthenticateBiometricUseCase(biometricAuthManager),
+            biometricAuthManager = biometricAuthManager,
             serviceLauncher = serviceLauncher,
             transferRepository = transferRepo,
             preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context)

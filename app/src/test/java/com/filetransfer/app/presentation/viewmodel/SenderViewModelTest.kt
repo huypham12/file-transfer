@@ -284,4 +284,42 @@ class SenderViewModelTest {
         assertTrue(state.connectedDevices.isEmpty())
         assertTrue(stoppedCalled)
     }
+
+    private class FakeBiometricAuthManager(var canAuth: Boolean = false) : com.filetransfer.app.core.security.biometric.IBiometricAuthManager {
+        override fun canAuthenticate(): Boolean = canAuth
+        override fun authenticate(
+            activity: androidx.fragment.app.FragmentActivity,
+            title: String,
+            subtitle: String,
+            negativeButtonText: String,
+            allowDeviceCredential: Boolean,
+            onSuccess: () -> Unit,
+            onError: (errorCode: Int, errString: String) -> Unit,
+            onFailed: () -> Unit
+        ) {
+            if (canAuth) onSuccess() else onError(0x401, "No hardware")
+        }
+    }
+
+    @Test
+    fun testStartSharingSession_whenBiometricNotAvailable_proceedsGracefullyWithoutBlocking() = runBlocking {
+        val fakeBio = FakeBiometricAuthManager(canAuth = false)
+        val authUseCase = com.filetransfer.app.domain.usecase.platform.AuthenticateBiometricUseCase(fakeBio)
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            authenticateBiometricUseCase = authUseCase,
+            biometricAuthManager = fakeBio,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val file = createSampleFile("data.bin", 1024)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession().join()
+
+        val state = vm.uiState.value
+        assertTrue("Phiên phát phải khởi tạo thành công khi máy không có sinh trắc học", state.isSharing)
+        assertNull("Không được văng lỗi 0x401 chặn luồng gửi", state.errorMessage)
+    }
 }

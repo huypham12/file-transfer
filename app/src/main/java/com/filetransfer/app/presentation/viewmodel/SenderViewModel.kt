@@ -53,6 +53,7 @@ class SenderViewModel(
     private val lanEngine: LanTransferEngine? = null,
     private val relayEngine: RelayClientEngine? = null,
     private val authenticateBiometricUseCase: AuthenticateBiometricUseCase? = null,
+    private val biometricAuthManager: com.filetransfer.app.core.security.biometric.IBiometricAuthManager? = null,
     private val serviceLauncher: ITransferForegroundServiceLauncher? = null,
     private val transferRepository: ITransferRepository? = null,
     private val preferencesManager: com.filetransfer.app.core.platform.preference.AppPreferencesManager? = null,
@@ -211,12 +212,20 @@ class SenderViewModel(
         val isEmulator = NetworkConfig.isEmulator()
 
         return scope.launch {
-            if (authenticateBiometricUseCase != null && activity != null) {
+            val prefs = if (activity != null) {
+                com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(activity)
+            } else {
+                preferencesManager
+            }
+            val isBiometricEnforced = prefs?.requireBiometricForOpen?.value ?: false
+            val canAuth = biometricAuthManager?.canAuthenticate() ?: false
+
+            if (authenticateBiometricUseCase != null && activity != null && isBiometricEnforced && canAuth) {
                 val authResult = CompletableDeferred<Boolean>()
                 authenticateBiometricUseCase(
                     activity = activity,
                     title = "Xác thực tạo phiên chia sẻ bảo mật",
-                    subtitle = "Vui lòng quét vân tay để phát mã chia sẻ"
+                    subtitle = "Vui lòng xác thực vân tay hoặc mã khóa để phát mã chia sẻ"
                 ).collect { res ->
                     res.onSuccess { authResult.complete(true) }
                         .onFailure { authResult.completeExceptionally(it) }
@@ -224,7 +233,7 @@ class SenderViewModel(
                 try {
                     val ok = authResult.await()
                     if (!ok) {
-                        _uiState.update { it.copy(errorMessage = "Xác thực sinh trắc học không thành công") }
+                        _uiState.update { it.copy(errorMessage = "Xác thực bảo mật không thành công") }
                         return@launch
                     }
                 } catch (e: Exception) {

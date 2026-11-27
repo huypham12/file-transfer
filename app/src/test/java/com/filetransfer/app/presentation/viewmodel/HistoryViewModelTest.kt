@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.viewmodel
+package com.filetransfer.app.presentation.viewmodel
 
 import com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao
 import com.filetransfer.app.data.repository.TransferRepositoryImpl
@@ -148,6 +148,38 @@ class HistoryViewModelTest {
         viewModel.clearFeedback()
         assertEquals(null, viewModel.uiState.value.errorMessage)
         assertEquals(null, viewModel.uiState.value.actionFeedbackMessage)
+    }
+
+    @Test
+    fun testOpenFileSecurely_whenFileDoesNotExist_returnsFalse() {
+        val missingFile = File(tempFolder.root, "ghost_file.pdf")
+        var resultSuccess: Boolean? = null
+        var resultMsg: String? = null
+        val activity: androidx.fragment.app.FragmentActivity? = null
+
+        viewModel.openFileSecurely(activity, missingFile) { success: Boolean, msg: String? ->
+            resultSuccess = success
+            resultMsg = msg
+        }
+
+        assertEquals(false, resultSuccess)
+        assertTrue(resultMsg?.contains("Không tìm thấy tệp tin") == true)
+    }
+
+    @Test
+    fun testOpenFileSecurely_whenUseCaseNull_returnsFalse() {
+        val existingFile = tempFolder.newFile("sample.txt")
+        var resultSuccess: Boolean? = null
+        var resultMsg: String? = null
+        val activity: androidx.fragment.app.FragmentActivity? = null
+
+        viewModel.openFileSecurely(activity, existingFile) { success: Boolean, msg: String? ->
+            resultSuccess = success
+            resultMsg = msg
+        }
+
+        assertEquals(false, resultSuccess)
+        assertTrue(resultMsg?.contains("chưa được khởi tạo") == true)
     }
 }
 

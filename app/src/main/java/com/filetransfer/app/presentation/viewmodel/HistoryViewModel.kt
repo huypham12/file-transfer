@@ -120,7 +120,7 @@ class HistoryViewModel(
      * Mở tệp an toàn kèm xác thực sinh trắc học vân tay từ TransferSession.
      */
     fun openFileSecurely(
-        activity: FragmentActivity,
+        activity: FragmentActivity?,
         session: TransferSession,
         onResult: (Boolean, String?) -> Unit
     ) {
@@ -136,7 +136,7 @@ class HistoryViewModel(
      * Mở tệp an toàn kèm xác thực sinh trắc học vân tay từ đối tượng File cụ thể.
      */
     fun openFileSecurely(
-        activity: FragmentActivity,
+        activity: FragmentActivity?,
         file: File,
         onResult: (Boolean, String?) -> Unit
     ) {
@@ -151,8 +151,12 @@ class HistoryViewModel(
             return
         }
 
-        val prefs = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(activity)
-        val isBiometricEnforced = prefs.requireBiometricForOpen.value
+        val prefs = if (activity != null) {
+            com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(activity)
+        } else {
+            null
+        }
+        val isBiometricEnforced = prefs?.requireBiometricForOpen?.value ?: false
         val canAuth = biometricAuthManager?.canAuthenticate() ?: true
         val requireBiometric = isBiometricEnforced && canAuth
 
@@ -163,6 +167,7 @@ class HistoryViewModel(
                     requireBiometric = requireBiometric,
                     authenticate = {
                         val bio = biometricAuthManager ?: return@execute true
+                        if (activity == null) return@execute true
                         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         bio.authenticate(
                             activity = activity,
@@ -177,14 +182,21 @@ class HistoryViewModel(
                     }
                 )
                 result.onSuccess { authorizedFile ->
-                    val gateway = fileProviderGateway ?: com.filetransfer.app.core.storage.saf.FileProviderGateway(activity)
-                    val intent = if (authorizedFile.isDirectory) {
-                        gateway.createOpenDirectoryIntent(authorizedFile)
-                    } else {
-                        gateway.createViewIntent(authorizedFile)
+                    if (activity != null) {
+                        val gateway = fileProviderGateway ?: com.filetransfer.app.core.storage.saf.FileProviderGateway(activity)
+                        val intent = if (authorizedFile.isDirectory) {
+                            gateway.createOpenDirectoryIntent(authorizedFile)
+                        } else {
+                            gateway.createViewIntent(authorizedFile)
+                        }
+                        activity.startActivity(intent)
                     }
-                    activity.startActivity(intent)
-                    onResult(true, null)
+                    val feedbackMsg = if (isBiometricEnforced && !canAuth) {
+                        "Mở tệp trực tiếp (thiết bị chưa cài mã khóa màn hình)"
+                    } else {
+                        null
+                    }
+                    onResult(true, feedbackMsg)
                 }.onFailure { err ->
                     val userFriendlyMsg = if (err.message?.contains("0x401") == true) {
                         "Xác thực danh tính không thành công hoặc đã bị hủy"

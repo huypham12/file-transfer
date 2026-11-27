@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.ui.transfer
+package com.filetransfer.app.presentation.ui.transfer
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -610,6 +610,8 @@ fun TransferProgressScreen(
                                                         viewModel.openFileSecurely(activity, File(item.absolutePath)) { success, err ->
                                                             if (!success) {
                                                                 biometricFeedbackMessage = err ?: "Xác thực không thành công"
+                                                            } else if (err != null) {
+                                                                biometricFeedbackMessage = err
                                                             }
                                                         }
                                                     }
@@ -742,6 +744,8 @@ fun TransferProgressScreen(
                                         viewModel.openFileSecurely(activity, targetFile) { success, err ->
                                             if (!success) {
                                                 biometricFeedbackMessage = err ?: "Xác thực không thành công"
+                                            } else if (err != null) {
+                                                biometricFeedbackMessage = err
                                             }
                                         }
                                     }

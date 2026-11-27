@@ -240,8 +240,8 @@ fun TransferHistoryScreen(
                                     folderDialogSession = Pair(session, childFiles)
                                 } else {
                                     if (activity != null) {
-                                        viewModel.openFileSecurely(activity, session) { success, msg ->
-                                            if (!success && msg != null) {
+                                        viewModel.openFileSecurely(activity, session) { _, msg ->
+                                            if (msg != null) {
                                                 coroutineScope.launch {
                                                     snackbarHostState.showSnackbar(msg)
                                                 }
@@ -386,8 +386,8 @@ fun TransferHistoryScreen(
                                             onClick = {
                                                 folderDialogSession = null
                                                 if (activity != null) {
-                                                    viewModel.openFileSecurely(activity, subFile) { success, msg ->
-                                                        if (!success && msg != null) {
+                                                    viewModel.openFileSecurely(activity, subFile) { _, msg ->
+                                                        if (msg != null) {
                                                             coroutineScope.launch {
                                                                 snackbarHostState.showSnackbar(msg)
                                                             }
