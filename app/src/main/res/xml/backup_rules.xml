@@ -1,13 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Quy tắc sao lưu toàn phần tương thích ngược cho Android 11 trở xuống (API Level 24 - 30).
+   Ngăn chặn rò rỉ CSDL mã hóa SQLCipher và Keystore SharedPreferences qua Auto Backup.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="database" path="filetransfer_encrypted.db" />
+    <exclude domain="sharedpref" path="filetransfer_keystore_secure_prefs.xml" />
+    <exclude domain="root" path="files/transfers" />
 </full-backup-content>

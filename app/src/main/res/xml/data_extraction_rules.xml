@@ -1,19 +1,19 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Quy tắc trích xuất dữ liệu cho Android 12+ (API Level 31+) theo SDD và tiêu chuẩn OWASP MASVS-STORAGE.
+   Bảo vệ dữ liệu phụ thuộc phần cứng Android Keystore không bị sao chép sang máy khác gây crash hoặc khóa CSDL.
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- Cấm hoàn toàn sao lưu CSDL mã hóa và cấu hình nhạy cảm lên Google Cloud -->
+        <exclude domain="database" path="filetransfer_encrypted.db" />
+        <exclude domain="sharedpref" path="filetransfer_keystore_secure_prefs.xml" />
+        <exclude domain="root" path="files/transfers" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <!-- Cấm sao chép dữ liệu phụ thuộc Keystore khi người dùng đổi máy (Device-to-Device migration qua cáp USB/Wi-Fi) -->
+        <exclude domain="database" path="filetransfer_encrypted.db" />
+        <exclude domain="sharedpref" path="filetransfer_keystore_secure_prefs.xml" />
+        <exclude domain="root" path="files/transfers" />
     </device-transfer>
-    -->
 </data-extraction-rules>
