@@ -134,8 +134,8 @@ class E2EEncryptionManager {
         System.arraycopy(randomPrefix, 0, iv, 0, 4)
         ByteBuffer.wrap(iv, 4, 8).putLong(chunkIndex)
 
-        // Đưa chunkIndex vào AAD để chống hoán đổi thứ tự khối (Reordering Attack)
-        val aad = ByteBuffer.allocate(8).putLong(chunkIndex).array()
+        // Đưa bộ ba ngữ cảnh: Ứng dụng + Phiên bản + StreamId + ChunkIndex vào AAD (chống Reordering & Replay Attack)
+        val aad = buildChunkAad(chunkIndex)
 
         val actualPlaintext = if (offset == 0 && length == plaintext.size) {
             plaintext
@@ -186,7 +186,7 @@ class E2EEncryptionManager {
         val ciphertextWithTag = ByteArray(encryptedPacket.size - AppConstants.Crypto.GCM_IV_LENGTH_BYTES)
         System.arraycopy(encryptedPacket, AppConstants.Crypto.GCM_IV_LENGTH_BYTES, ciphertextWithTag, 0, ciphertextWithTag.size)
 
-        val aad = ByteBuffer.allocate(8).putLong(chunkIndex).array()
+        val aad = buildChunkAad(chunkIndex)
 
         return CryptoEngine.decryptAesGcm(
             ciphertextWithTag = ciphertextWithTag,
@@ -194,6 +194,16 @@ class E2EEncryptionManager {
             iv = iv,
             aad = aad
         )
+    }
+
+    /**
+     * Dựng dữ liệu xác thực bổ sung AAD ràng buộc đa tầng:
+     * Định danh ứng dụng (filetransfer) + Phiên bản giao thức mật mã (v1) + StreamId + ChunkIndex.
+     * Chống triệt để tấn công Reordering Attack và Cross-Session Replay Attack theo nguyên lý Chương 3.
+     */
+    fun buildChunkAad(chunkIndex: Long): ByteArray {
+        val currentStreamId = checkNotNull(streamId) { "StreamId chưa sẵn sàng để tạo AAD" }
+        return "filetransfer/e2ee/v1/$currentStreamId/$chunkIndex".toByteArray(StandardCharsets.UTF_8)
     }
 
     /**

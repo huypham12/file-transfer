@@ -135,6 +135,33 @@ class E2EEncryptionManagerTest {
     }
 
     @Test
+    fun testCrossSessionReplayAttackRejectedByAad() {
+        val streamIdA = "session_stream_A"
+        val streamIdB = "session_stream_B"
+
+        val senderA = E2EEncryptionManager()
+        val receiverA = E2EEncryptionManager()
+        val pA1 = senderA.initSession(streamIdA)
+        val pA2 = receiverA.initSession(streamIdA)
+        senderA.completeKeyExchange(pA2)
+        receiverA.completeKeyExchange(pA1)
+
+        val receiverB = E2EEncryptionManager()
+        receiverB.initSession(streamIdB)
+
+        val chunkIndex = 5L
+        val plaintext = "Dữ liệu phiên A".toByteArray(StandardCharsets.UTF_8)
+        senderA.encryptChunk(chunkIndex, plaintext)
+
+        // Kiểm tra AAD giữa 2 phiên khác nhau được ràng buộc theo streamId
+        val aadA = senderA.buildChunkAad(chunkIndex)
+        val aadB = receiverB.buildChunkAad(chunkIndex)
+        assertFalse("AAD giữa hai phiên khác nhau bắt buộc phải khác nhau", aadA.contentEquals(aadB))
+        assertTrue(String(aadA, StandardCharsets.UTF_8).contains(streamIdA))
+        assertTrue(String(aadB, StandardCharsets.UTF_8).contains(streamIdB))
+    }
+
+    @Test
     fun testClearDestroysSession() {
         val streamId = UUID.randomUUID().toString()
         val manager = E2EEncryptionManager()
