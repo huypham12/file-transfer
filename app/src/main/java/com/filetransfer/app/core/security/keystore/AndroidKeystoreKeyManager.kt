@@ -102,6 +102,32 @@ class AndroidKeystoreKeyManager(
         }
     }
 
+    override fun rotateDatabasePassphrase(database: androidx.sqlite.db.SupportSQLiteDatabase): Result<ByteArray> {
+        return synchronized(this) {
+            try {
+                // 1. Sinh passphrase ngẫu nhiên 32 bytes (256-bit) mới
+                val newPassphrase = ByteArray(32)
+                secureRandom.nextBytes(newPassphrase)
+                val newPassphraseHex = newPassphrase.joinToString("") { "%02x".format(it) }
+
+                // 2. Thực thi lệnh đổi khóa nguyên tử PRAGMA rekey của SQLCipher
+                database.execSQL("PRAGMA rekey = \"x'$newPassphraseHex'\";")
+
+                // 3. Cập nhật an toàn passphrase mới vào EncryptedSharedPreferences
+                val sharedPreferences = getSafeSharedPreferences()
+                sharedPreferences.edit()
+                    .putString(PREF_DB_PASSPHRASE_HEX, newPassphraseHex)
+                    .commit()
+
+                // 4. Cập nhật bộ đệm RAM
+                cachedPassphrase = newPassphrase
+                Result.success(newPassphrase.copyOf())
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
+        }
+    }
+
     private fun getSafeSharedPreferences(): android.content.SharedPreferences {
         return try {
             val masterKey = MasterKey.Builder(context)

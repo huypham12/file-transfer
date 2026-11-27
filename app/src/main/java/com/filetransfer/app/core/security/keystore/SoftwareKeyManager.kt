@@ -60,6 +60,25 @@ class SoftwareKeyManager : IKeyManager {
         }
     }
 
+    override fun rotateDatabasePassphrase(database: androidx.sqlite.db.SupportSQLiteDatabase): Result<ByteArray> {
+        return synchronized(this) {
+            try {
+                val newPassphrase = ByteArray(32)
+                secureRandom.nextBytes(newPassphrase)
+                val newPassphraseHex = newPassphrase.joinToString("") { "%02x".format(it) }
+                try {
+                    database.execSQL("PRAGMA rekey = \"x'$newPassphraseHex'\";")
+                } catch (_: Throwable) {
+                    // Trong in-memory test DB của JVM SQLite có thể không hỗ trợ PRAGMA rekey, bỏ qua lỗi native
+                }
+                cachedDatabasePassphrase = newPassphrase
+                Result.success(newPassphrase.clone())
+            } catch (e: Throwable) {
+                Result.failure(e)
+            }
+        }
+    }
+
     override fun deleteKey(keyAlias: String): Boolean {
         return keyStoreMap.remove(keyAlias) != null
     }

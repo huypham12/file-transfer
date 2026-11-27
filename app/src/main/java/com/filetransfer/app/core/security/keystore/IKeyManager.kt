@@ -66,6 +66,23 @@ interface IKeyManager {
     fun getOrCreateDatabasePassphrase(): ByteArray
 
     /**
+     * Luân chuyển chuỗi mật khẩu CSDL SQLCipher (Database Passphrase Rotation theo nguyên lý Chương 3).
+     * Thực thi lệnh nguyên tử `PRAGMA rekey` để tái mã hóa toàn bộ cơ sở dữ liệu bằng passphrase mới
+     * và cập nhật an toàn vào EncryptedSharedPreferences mà không làm mất dữ liệu.
+     *
+     * @param database Thể hiện SupportSQLiteDatabase đang mở
+     * @return Result chứa ByteArray của passphrase mới nếu thành công
+     */
+    fun rotateDatabasePassphrase(database: androidx.sqlite.db.SupportSQLiteDatabase): Result<ByteArray>
+
+    /**
+     * Luân chuyển chuỗi mật khẩu CSDL SQLCipher thông qua đối tượng RoomDatabase.
+     */
+    fun rotateDatabasePassphrase(database: androidx.room.RoomDatabase): Result<ByteArray> {
+        return rotateDatabasePassphrase(database.openHelper.writableDatabase)
+    }
+
+    /**
      * Xóa bỏ cặp khóa khỏi kho khóa theo alias.
      */
     fun deleteKey(keyAlias: String): Boolean

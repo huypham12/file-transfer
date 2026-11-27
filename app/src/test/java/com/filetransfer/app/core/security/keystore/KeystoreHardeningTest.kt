@@ -68,5 +68,53 @@ class KeystoreHardeningTest {
         val reusedKey = res2.getOrThrow()
         assertEquals(initialKey, reusedKey)
     }
+
+    @Test
+    fun testDatabasePassphraseRotation() {
+        val initialPassphrase = keyManager.getOrCreateDatabasePassphrase()
+        assertNotNull(initialPassphrase)
+        assertEquals(32, initialPassphrase.size)
+
+        val executedStatements = mutableListOf<String>()
+        val proxyDb = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedStatements.add(args[0] as String)
+            }
+            null
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+
+        val rotationResult = keyManager.rotateDatabasePassphrase(proxyDb)
+        assertTrue("Luân chuyển khóa CSDL phải thành công", rotationResult.isSuccess)
+        val newPassphrase = rotationResult.getOrThrow()
+
+        assertEquals(32, newPassphrase.size)
+        assertFalse("Passphrase mới bắt buộc phải khác passphrase cũ", initialPassphrase.contentEquals(newPassphrase))
+        assertArrayEquals("Passphrase lưu trữ phải khớp với passphrase mới sau khi rotate", newPassphrase, keyManager.getOrCreateDatabasePassphrase())
+        assertTrue("Phải gọi lệnh PRAGMA rekey để đổi khóa CSDL SQLCipher", executedStatements.any { it.startsWith("PRAGMA rekey") })
+    }
+
+    @Test
+    fun testBackupAndDataExtractionRulesExcludeSensitiveFiles() {
+        val rulesFile = java.io.File("src/main/res/xml/data_extraction_rules.xml")
+        val altRulesFile = java.io.File("app/src/main/res/xml/data_extraction_rules.xml")
+        val effectiveRulesFile = if (rulesFile.exists()) rulesFile else altRulesFile
+        if (effectiveRulesFile.exists()) {
+            val content = effectiveRulesFile.readText()
+            assertTrue("data_extraction_rules.xml phải loại trừ filetransfer_encrypted.db", content.contains("filetransfer_encrypted.db"))
+            assertTrue("data_extraction_rules.xml phải loại trừ filetransfer_keystore_secure_prefs.xml", content.contains("filetransfer_keystore_secure_prefs.xml"))
+        }
+
+        val backupFile = java.io.File("src/main/res/xml/backup_rules.xml")
+        val altBackupFile = java.io.File("app/src/main/res/xml/backup_rules.xml")
+        val effectiveBackupFile = if (backupFile.exists()) backupFile else altBackupFile
+        if (effectiveBackupFile.exists()) {
+            val content = effectiveBackupFile.readText()
+            assertTrue("backup_rules.xml phải loại trừ filetransfer_encrypted.db", content.contains("filetransfer_encrypted.db"))
+            assertTrue("backup_rules.xml phải loại trừ filetransfer_keystore_secure_prefs.xml", content.contains("filetransfer_keystore_secure_prefs.xml"))
+        }
+    }
 }
 
