@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.transfer.relay
+package com.filetransfer.app.core.transfer.relay
 
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.network.relay.AttachStreamRequest
@@ -21,6 +21,8 @@ import com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
+import com.filetransfer.app.core.security.sanitizer.SafeLogger
+import javax.crypto.AEADBadTagException
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
 import com.filetransfer.app.core.transfer.checkpoint.CheckpointTracker
 import com.filetransfer.app.core.transfer.TransferEngineState
@@ -676,11 +678,35 @@ class RelayClientEngine(
 
                 val dataChunk = DataChunkPayload.fromBytes(frame.payload)
 
-                // Giải mã E2EE cho payload
-                val decryptedChunk = e2eManager.decryptChunk(
-                    chunkIndex = dataChunk.chunkSeq.toLong(),
-                    encryptedPacket = dataChunk.chunkData
-                )
+                // Giải mã E2EE cho payload với 3-tier error handling (Phát hiện giả mạo/can thiệp dữ liệu)
+                val decryptedChunk = try {
+                    e2eManager.decryptChunk(
+                        chunkIndex = dataChunk.chunkSeq.toLong(),
+                        encryptedPacket = dataChunk.chunkData
+                    )
+                } catch (e: AEADBadTagException) {
+                    SafeLogger.e("RelayClientEngine", "CẢNH BÁO AN NINH: Phát hiện can thiệp dữ liệu trái phép (Sai AEAD Tag) tại chunk #${dataChunk.chunkSeq}")
+                    checkpointTracker.flushFinal(fileChannel)
+                    SafeFileDeleter.wipeAndSanitizeFile(partFile)
+                    currentState = TransferEngineState.FAILED
+                    callback?.onStateChanged(currentState)
+                    callback?.onError(
+                        ErrorCode.ERR_CRYPTO_TAMPERED,
+                        "Phát hiện can thiệp dữ liệu trái phép trên đường truyền (Sai xác thực AEAD Tag tại chunk #${dataChunk.chunkSeq})"
+                    )
+                    throw SecurityException("Phát hiện tấn công can thiệp dữ liệu mã hóa (AEAD Tag verification failed)")
+                } catch (e: IllegalArgumentException) {
+                    SafeLogger.e("RelayClientEngine", "Lỗi gói tin mã hóa sai định dạng tại chunk #${dataChunk.chunkSeq}: ${e.message}")
+                    checkpointTracker.flushFinal(fileChannel)
+                    SafeFileDeleter.wipeAndSanitizeFile(partFile)
+                    currentState = TransferEngineState.FAILED
+                    callback?.onStateChanged(currentState)
+                    callback?.onError(
+                        ErrorCode.ERR_CRYPTO_MALFORMED,
+                        "Gói tin mã hóa bị sai cấu trúc hoặc cắt cụt tại chunk #${dataChunk.chunkSeq}"
+                    )
+                    throw e
+                }
 
                 fileChannel.write(ByteBuffer.wrap(decryptedChunk))
                 totalBytesReceived += decryptedChunk.size

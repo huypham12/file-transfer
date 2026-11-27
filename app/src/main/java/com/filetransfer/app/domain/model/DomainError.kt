@@ -92,6 +92,18 @@ sealed class DomainError(
         severity = AuditSeverity.WARNING
     )
 
+    object CryptoMalformed : DomainError(
+        code = ErrorCode.ERR_CRYPTO_MALFORMED,
+        technicalMessage = "Encrypted packet structure is malformed or truncated (< 28 bytes)",
+        severity = AuditSeverity.SECURITY_ALERT
+    )
+
+    object CryptoTampered : DomainError(
+        code = ErrorCode.ERR_CRYPTO_TAMPERED,
+        technicalMessage = "AEAD authentication tag verification failed (data was tampered or corrupted)",
+        severity = AuditSeverity.SECURITY_ALERT
+    )
+
     // =========================================================================
     // 0x400: Phần cứng & Sinh trắc học (Hardware & Biometrics)
     // =========================================================================
@@ -124,6 +136,8 @@ sealed class DomainError(
                 ErrorCode.ERR_CHECKSUM_MISMATCH -> ChecksumMismatch
                 ErrorCode.ERR_INSUFFICIENT_STORAGE -> InsufficientStorage
                 ErrorCode.ERR_RELAY_CHANNEL_BUSY -> RelayChannelBusy
+                ErrorCode.ERR_CRYPTO_MALFORMED -> CryptoMalformed
+                ErrorCode.ERR_CRYPTO_TAMPERED -> CryptoTampered
                 ErrorCode.ERR_BIOMETRIC_FAILED -> BiometricFailed
                 else -> GeneralException(fallbackDetail.ifBlank { "Error code: $code" })
             }
@@ -145,6 +159,8 @@ sealed class DomainError(
                 ErrorCode.ERR_CHECKSUM_MISMATCH,
                 ErrorCode.ERR_INSUFFICIENT_STORAGE,
                 ErrorCode.ERR_RELAY_CHANNEL_BUSY,
+                ErrorCode.ERR_CRYPTO_MALFORMED,
+                ErrorCode.ERR_CRYPTO_TAMPERED,
                 ErrorCode.ERR_BIOMETRIC_FAILED
             )) {
                 if (msg.contains(code)) {

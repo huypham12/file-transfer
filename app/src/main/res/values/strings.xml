@@ -35,6 +35,8 @@
     <string name="err_0x301_checksum_mismatch">Lỗi kiểm tra toàn vẹn: Tệp tải về bị sai lệch mã băm SHA-256.</string>
     <string name="err_0x302_insufficient_storage">Thiết bị không đủ bộ nhớ trống để tải tệp an toàn.</string>
     <string name="err_0x303_relay_busy">Máy chủ Relay đang bận phục vụ thiết bị khác (chế độ thử nghiệm 1-1). Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung Wi-Fi (LAN) để truyền tốc độ cao.</string>
+    <string name="err_0x304_crypto_malformed">Gói tin mã hóa bị sai định dạng hoặc bị cắt cụt trên đường truyền.</string>
+    <string name="err_0x305_crypto_tampered">Phát hiện can thiệp dữ liệu trái phép (Sai xác thực AEAD Tag). Phiên tải đã bị hủy an toàn.</string>
     <string name="err_0x401_biometric_failed">Xác thực sinh trắc học không thành công hoặc bị hủy.</string>
     <string name="err_unknown">Đã xảy ra lỗi không xác định: %1$s</string>
 

@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.ui.mapper
+package com.filetransfer.app.presentation.ui.mapper
 
 import android.content.Context
 import androidx.annotation.StringRes
@@ -26,6 +26,8 @@ object UiErrorMapper {
             is DomainError.ChecksumMismatch -> R.string.err_0x301_checksum_mismatch
             is DomainError.InsufficientStorage -> R.string.err_0x302_insufficient_storage
             is DomainError.RelayChannelBusy -> R.string.err_0x303_relay_busy
+            is DomainError.CryptoMalformed -> R.string.err_0x304_crypto_malformed
+            is DomainError.CryptoTampered -> R.string.err_0x305_crypto_tampered
             is DomainError.BiometricFailed -> R.string.err_0x401_biometric_failed
             is DomainError.GeneralException -> R.string.err_unknown
         }

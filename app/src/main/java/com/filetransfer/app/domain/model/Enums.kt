@@ -83,7 +83,8 @@ enum class AuditEventType {
     BIOMETRIC_FAILED,         // Xác thực sinh trắc học thất bại
     FILE_OPENED,              // Mở tệp tin hoặc thư mục
     CONNECTION_FAILED,        // Lỗi kết nối thiết bị hoặc mạng
-    SECURITY_ALERT            // Báo động an ninh bảo mật
+    SECURITY_ALERT,           // Báo động an ninh bảo mật
+    CRYPTO_TAMPERING_DETECTED // Báo động phát hiện can thiệp dữ liệu mã hóa E2EE
 }
 
 /**
@@ -101,6 +102,8 @@ object ErrorCode {
     const val ERR_CHECKSUM_MISMATCH = "0x301"
     const val ERR_INSUFFICIENT_STORAGE = "0x302"
     const val ERR_RELAY_CHANNEL_BUSY = "0x303"
+    const val ERR_CRYPTO_MALFORMED = "0x304"
+    const val ERR_CRYPTO_TAMPERED = "0x305"
     const val ERR_BIOMETRIC_FAILED = "0x401"
     const val ERR_SYSTEM_EXCEPTION = "0x500"
 }

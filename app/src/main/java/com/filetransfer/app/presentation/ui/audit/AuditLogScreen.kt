@@ -246,6 +246,7 @@ private fun AuditLogItemCard(log: SecurityAuditLog) {
         AuditEventType.FILE_OPENED -> Icons.Default.InsertDriveFile
         AuditEventType.CONNECTION_FAILED -> Icons.Default.Error
         AuditEventType.SECURITY_ALERT -> Icons.Default.Security
+        AuditEventType.CRYPTO_TAMPERING_DETECTED -> Icons.Default.Security
     }
 
     val dateFormatter = remember { SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault()) }
@@ -383,5 +384,6 @@ private fun formatAuditEventType(eventType: AuditEventType): String {
         AuditEventType.FILE_OPENED -> "Mở tệp tin"
         AuditEventType.CONNECTION_FAILED -> "Lỗi kết nối mạng"
         AuditEventType.SECURITY_ALERT -> "Cảnh báo bảo mật"
+        AuditEventType.CRYPTO_TAMPERING_DETECTED -> "Cảnh báo can thiệp mật mã"
     }
 }
