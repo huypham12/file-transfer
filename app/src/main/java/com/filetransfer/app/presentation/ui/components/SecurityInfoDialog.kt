@@ -33,14 +33,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.filetransfer.app.core.platform.preference.AppPreferencesManager
 import com.filetransfer.app.presentation.ui.theme.LanBadgeColor
 
 /**
@@ -53,8 +57,9 @@ fun SecurityInfoDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val biometricStatus = remember { getBiometricStatus(context) }
-    val keystoreStatus = remember { getKeystoreHardwareStatus() }
+    val prefsManager = remember { AppPreferencesManager.getInstance(context) }
+    val requireBiometric by prefsManager.requireBiometricForOpen.collectAsState()
+    val canAuth = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context).canAuthenticate() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -68,7 +73,7 @@ fun SecurityInfoDialog(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Trung tâm An ninh & Thiết bị",
+                    text = "Thông tin bảo mật",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -78,46 +83,68 @@ fun SecurityInfoDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 500.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Thông tin phần cứng và thuật toán bảo vệ dữ liệu trên thiết bị của bạn:",
+                    text = "Các cơ chế bảo vệ quyền riêng tư và dữ liệu của bạn trong ứng dụng:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // 1. Android Keystore
+                // 1. Bảo vệ danh tính thiết bị
                 SecurityItemCard(
                     icon = Icons.Default.Key,
-                    title = "Android Keystore",
-                    status = keystoreStatus,
-                    description = "Khóa gốc lưu trong vùng an toàn TEE/Hardware-backed, chống trích xuất bộ nhớ ngoài."
+                    title = "Bảo vệ danh tính thiết bị",
+                    status = "Đang bảo vệ",
+                    isHighlight = true,
+                    description = "Thông tin xác thực của máy được lưu trữ trong vùng bảo mật của hệ điều hành, ngăn chặn nguy cơ bị trích xuất hoặc giả mạo."
                 )
 
-                // 2. Biometric Sensor
-                SecurityItemCard(
-                    icon = Icons.Default.Fingerprint,
-                    title = "Sinh trắc học",
-                    status = biometricStatus,
-                    description = "Cảm biến vân tay/khuôn mặt xác thực trước khi giải mã tài liệu nhạy cảm."
-                )
-
-                // 3. E2EE Protocol
+                // 2. Bảo vệ khi truyền
                 SecurityItemCard(
                     icon = Icons.Default.Lock,
-                    title = "Mã hóa E2EE",
-                    status = "TLS 1.3 / ChaCha20",
-                    description = "Trao đổi khóa X25519 & Ed25519, Zero-Knowledge Relay không lưu dữ liệu trên server."
+                    title = "Bảo vệ tệp khi truyền",
+                    status = "Mã hóa đầu cuối",
+                    isHighlight = true,
+                    description = "Dữ liệu được mã hóa trực tiếp giữa hai thiết bị. Máy chủ trung gian hoàn toàn không thể đọc và không lưu trữ nội dung tệp của bạn."
                 )
 
-                // 4. Encrypted Database
+                // 3. Bảo vệ lưu trữ
                 SecurityItemCard(
                     icon = Icons.Default.Storage,
-                    title = "Bộ nhớ CSDL",
-                    status = "SQLCipher (AES-256)",
-                    description = "Cơ sở dữ liệu cục bộ được mã hóa cấp khối 256-bit, chống trích xuất dữ liệu khi thiết bị bị mất."
+                    title = "Bảo vệ dữ liệu trên máy",
+                    status = "Đã mã hóa",
+                    isHighlight = true,
+                    description = "Lịch sử chia sẻ và dữ liệu cục bộ được mã hóa an toàn, hạn chế tối đa nguy cơ bị truy cập trái phép khi thiết bị bị thất lạc."
+                )
+
+                // 4. Khóa mở tệp bằng sinh trắc học
+                val (bioStatus, bioHighlight, bioDesc) = when {
+                    canAuth && requireBiometric -> Triple(
+                        "Đang bật",
+                        true,
+                        "Yêu cầu quét vân tay hoặc mã khóa máy trước khi mở các tệp tin đã nhận nhằm bảo vệ sự riêng tư."
+                    )
+                    canAuth && !requireBiometric -> Triple(
+                        "Chưa kích hoạt",
+                        false,
+                        "Bạn có thể kích hoạt tính năng khóa mở tệp trong mục Cài đặt & Giao diện."
+                    )
+                    else -> Triple(
+                        "Chưa thiết lập khóa máy",
+                        false,
+                        "Thiết bị chưa có mã PIN hoặc vân tay bảo vệ màn hình khóa. Cần cài đặt khóa màn hình để kích hoạt."
+                    )
+                }
+
+                SecurityItemCard(
+                    icon = Icons.Default.Fingerprint,
+                    title = "Khóa mở tệp an toàn",
+                    status = bioStatus,
+                    isHighlight = bioHighlight,
+                    description = bioDesc
                 )
 
                 // 5. Device Fingerprint
@@ -165,7 +192,8 @@ private fun SecurityItemCard(
     icon: ImageVector,
     title: String,
     status: String,
-    description: String
+    description: String,
+    isHighlight: Boolean = true
 ) {
     Card(
         shape = RoundedCornerShape(14.dp),
@@ -208,13 +236,14 @@ private fun SecurityItemCard(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
                             .background(
-                                color = LanBadgeColor.copy(alpha = 0.12f),
+                                color = if (isHighlight) LanBadgeColor.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(6.dp)
                             )
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -223,7 +252,8 @@ private fun SecurityItemCard(
                             text = status,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = LanBadgeColor
+                            color = if (isHighlight) LanBadgeColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            maxLines = 1
                         )
                     }
                 }
@@ -235,30 +265,5 @@ private fun SecurityItemCard(
                 )
             }
         }
-    }
-}
-
-private fun getBiometricStatus(context: Context): String {
-    return try {
-        val manager = BiometricManager.from(context)
-        when (manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)) {
-            BiometricManager.BIOMETRIC_SUCCESS -> "Sẵn sàng (Strong)"
-            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "Chưa cài đặt"
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "Không có cảm biến"
-            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "Tạm thời bận"
-            else -> "Hỗ trợ cơ bản"
-        }
-    } catch (e: Exception) {
-        "Không xác định"
-    }
-}
-
-private fun getKeystoreHardwareStatus(): String {
-    return try {
-        val ks = java.security.KeyStore.getInstance("AndroidKeyStore")
-        ks.load(null)
-        "Hardware-backed (TEE)"
-    } catch (e: Exception) {
-        "Software Keystore"
     }
 }

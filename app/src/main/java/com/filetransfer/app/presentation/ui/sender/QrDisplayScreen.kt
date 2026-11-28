@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.ui.sender
+package com.filetransfer.app.presentation.ui.sender
 
 import android.content.Intent
 import androidx.compose.foundation.Image
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,8 +51,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +97,7 @@ fun QrDisplayScreen(
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    var showStopConfirmDialog by remember { mutableStateOf(false) }
 
     // Bật hộp thoại phê duyệt thủ công khi có máy nhận xin kết nối
     uiState.pendingApprovalDevice?.let { device ->
@@ -101,6 +105,44 @@ fun QrDisplayScreen(
             device = device,
             onApprove = { viewModel.approvePendingDevice(device, true) },
             onReject = { viewModel.approvePendingDevice(device, false) }
+        )
+    }
+
+    if (showStopConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showStopConfirmDialog = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.dialog_stop_sharing_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.dialog_stop_sharing_message, uiState.connectedDevices.size),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showStopConfirmDialog = false
+                        viewModel.stopSharingSession { onBackClick() }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text(stringResource(R.string.action_stop_confirm))
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showStopConfirmDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
         )
     }
 
@@ -133,7 +175,17 @@ fun QrDisplayScreen(
                         .padding(16.dp)
                 ) {
                     Button(
-                        onClick = { viewModel.stopSharingSession { onBackClick() } },
+                        onClick = {
+                            val hasActiveReceivers = uiState.connectedDevices.any { dev ->
+                                val st = uiState.receiverProgressMap[dev.fingerprint]?.status
+                                st != ReceiverTransferStatus.COMPLETED
+                            }
+                            if (hasActiveReceivers) {
+                                showStopConfirmDialog = true
+                            } else {
+                                viewModel.stopSharingSession { onBackClick() }
+                            }
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error
                         ),

@@ -1,9 +1,11 @@
 package com.filetransfer.app.presentation.ui.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,9 +57,11 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.filetransfer.app.R
+import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.share.ShareCodeHelper
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.presentation.ui.components.AppSettingsDialog
@@ -120,18 +124,12 @@ fun HomeScreen(
                                 .clip(RoundedCornerShape(6.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "filetransfer",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Chia sẻ tệp an toàn",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
+                        Text(
+                            text = "FileTransfer",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 },
                 actions = {
@@ -303,9 +301,10 @@ fun HomeScreen(
                         Button(
                             onClick = onNavigateToScan,
                             modifier = Modifier
-                                .weight(1.2f)
+                                .weight(1f)
                                 .height(44.dp),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.secondary,
                                 contentColor = MaterialTheme.colorScheme.onSecondary
@@ -314,13 +313,16 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Default.QrCodeScanner,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Quét mã QR",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
                             )
                         }
 
@@ -329,18 +331,22 @@ fun HomeScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Key,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Nhập mã",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip
                             )
                         }
                     }
@@ -359,8 +365,8 @@ fun HomeScreen(
                 title = "Lịch sử chia sẻ",
                 subtitle = "Xem lại các tệp đã gửi và nhận",
                 icon = Icons.Default.History,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 onClick = onNavigateToHistory
             )
 
@@ -369,8 +375,8 @@ fun HomeScreen(
                 title = "Hoạt động bảo mật",
                 subtitle = "Xem các hoạt động liên quan đến bảo mật",
                 icon = Icons.Default.Security,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 onClick = onNavigateToAudit
             )
 
@@ -407,6 +413,9 @@ fun HomeScreen(
 
 @Composable
 private fun NetworkStatusCard() {
+    val localIp = remember { NetworkConfig.getLocalIpv4Address() }
+    val isConnected = !localIp.isNullOrBlank()
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -422,13 +431,13 @@ private fun NetworkStatusCard() {
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                color = (if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error).copy(alpha = 0.15f),
                 modifier = Modifier.size(42.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Lan,
-                    contentDescription = "Kết nối Wi-Fi",
-                    tint = MaterialTheme.colorScheme.primary,
+                    imageVector = if (isConnected) Icons.Default.Lan else Icons.Default.WifiOff,
+                    contentDescription = if (isConnected) "Kết nối Wi-Fi" else "Chưa kết nối Wi-Fi",
+                    tint = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     modifier = Modifier
                         .padding(10.dp)
                         .size(22.dp)
@@ -437,12 +446,12 @@ private fun NetworkStatusCard() {
             Spacer(modifier = Modifier.width(14.dp))
             Column {
                 Text(
-                    text = "Kết nối Wi-Fi",
+                    text = if (isConnected) "Đã kết nối mạng" else "Chưa có kết nối Wi-Fi",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Sẵn sàng kết nối với thiết bị khác",
+                    text = if (isConnected) "IP: $localIp • Sẵn sàng truyền nhận P2P" else "Vui lòng kết nối Wi-Fi hoặc bật điểm phát sóng",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -469,6 +478,7 @@ private fun HeroActionCard(
             containerColor = containerColor,
             contentColor = contentColor
         ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(

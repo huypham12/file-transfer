@@ -447,6 +447,15 @@ fun TransferProgressScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
+                        if (uiState.errorCode != null && uiState.errorCode != localizedError) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Mã chẩn đoán: ${uiState.errorCode}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -1022,6 +1031,7 @@ fun formatTransferState(state: TransferEngineState): String {
     return when (state) {
         TransferEngineState.IDLE -> "Sẵn sàng"
         TransferEngineState.CONNECTING -> "Đang thiết lập kết nối..."
+        TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại..."
         TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi phê duyệt..."
         TransferEngineState.HANDSHAKING -> "Đang bắt tay TLS/E2EE..."
         TransferEngineState.TRANSFERRING -> "Đang truyền dữ liệu..."

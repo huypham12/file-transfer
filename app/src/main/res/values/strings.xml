@@ -184,12 +184,23 @@
     <string name="history_btn_open">Mở tệp</string>
     <string name="history_btn_save_download">Lưu vào máy</string>
     <string name="history_status_completed">Thành công</string>
+    <string name="history_status_partially_completed">Hoàn tất 1 phần</string>
+    <string name="history_status_expired">Hết hạn</string>
     <string name="history_status_failed">Thất bại</string>
     <string name="history_status_cancelled">Đã hủy</string>
     <string name="history_status_in_progress">Đang xử lý</string>
     <string name="history_peer_label">Thiết bị: %1$s</string>
     <string name="history_channel_lan">Wi-Fi LAN</string>
     <string name="history_channel_relay">Relay E2EE</string>
+
+    <string name="dialog_stop_sharing_title">Dừng phiên chia sẻ?</string>
+    <string name="dialog_stop_sharing_message">Có %1$d thiết bị đã kết nối hoặc đang tải tệp. Nếu dừng bây giờ, các kết nối chưa hoàn tất sẽ bị hủy.</string>
+    <string name="action_stop_confirm">Dừng chia sẻ</string>
+    <string name="history_session_detail_title">Chi tiết phiên chia sẻ</string>
+    <string name="history_detail_max_receivers">Số máy nhận tối đa: %1$d máy</string>
+    <string name="history_detail_close_reason">Lý do đóng phiên: %1$s</string>
+    <string name="history_detail_receivers_list">Danh sách thiết bị nhận</string>
+    <string name="history_detail_no_receivers">Chưa có thiết bị nhận nào kết nối</string>
 
     <string name="transfer_status_waiting_approval">Đang chờ người gửi phê duyệt kết nối…</string>
     <string name="msg_waiting_approval_hint">Yêu cầu tải tệp đã được gửi. Vui lòng chờ người gửi nhấn Chấp nhận trên màn hình.</string>

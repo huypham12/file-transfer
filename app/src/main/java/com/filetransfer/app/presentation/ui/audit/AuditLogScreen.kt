@@ -231,6 +231,7 @@ private fun AuditLogItemCard(log: SecurityAuditLog) {
     val actionIcon = when (log.eventType) {
         AuditEventType.SESSION_CREATED -> Icons.Default.Share
         AuditEventType.SESSION_APPROVED -> Icons.Default.CheckCircle
+        AuditEventType.APPROVAL_MODE_CHANGED -> Icons.Default.Info
         AuditEventType.SESSION_REJECTED -> Icons.Default.Close
         AuditEventType.DEVICE_CONNECTED -> Icons.Default.Devices
         AuditEventType.TRANSFER_STARTED -> Icons.Default.Upload
@@ -369,6 +370,7 @@ private fun formatAuditEventType(eventType: AuditEventType): String {
     return when (eventType) {
         AuditEventType.SESSION_CREATED -> "Tạo phiên chia sẻ"
         AuditEventType.SESSION_APPROVED -> "Đã duyệt kết nối"
+        AuditEventType.APPROVAL_MODE_CHANGED -> "Đổi chế độ duyệt"
         AuditEventType.SESSION_REJECTED -> "Từ chối kết nối"
         AuditEventType.DEVICE_CONNECTED -> "Kết nối thiết bị"
         AuditEventType.TRANSFER_STARTED -> "Bắt đầu truyền tệp"

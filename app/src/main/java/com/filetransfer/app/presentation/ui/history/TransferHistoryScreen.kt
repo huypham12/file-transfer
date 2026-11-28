@@ -1,6 +1,7 @@
 package com.filetransfer.app.presentation.ui.history
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
@@ -62,12 +65,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.filetransfer.app.R
+import com.filetransfer.app.domain.model.SessionReceiver
+import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
@@ -109,6 +115,7 @@ fun TransferHistoryScreen(
     val coroutineScope = rememberCoroutineScope()
     var folderDialogSession by remember { mutableStateOf<Pair<TransferSession, List<File>>?>(null) }
     var duplicateConfirmTarget by remember { mutableStateOf<DuplicateSaveTarget?>(null) }
+    var selectedDetailSession by remember { mutableStateOf<TransferSession?>(null) }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -233,6 +240,7 @@ fun TransferHistoryScreen(
                     items(currentList, key = { it.sessionId }) { session ->
                         HistorySessionCard(
                             session = session,
+                            onClick = { selectedDetailSession = session },
                             onOpenFile = {
                                 val resolvedFile = viewModel.resolveSessionFile(activity, session)
                                 if (resolvedFile != null && resolvedFile.isDirectory) {
@@ -517,12 +525,21 @@ fun TransferHistoryScreen(
                 shape = RoundedCornerShape(16.dp)
             )
         }
+
+        selectedDetailSession?.let { detailSession ->
+            SessionDetailDialog(
+                session = detailSession,
+                viewModel = viewModel,
+                onDismiss = { selectedDetailSession = null }
+            )
+        }
     }
 }
 
 @Composable
 private fun HistorySessionCard(
     session: TransferSession,
+    onClick: () -> Unit,
     onOpenFile: () -> Unit,
     onSaveToDownloads: () -> Unit
 ) {
@@ -535,8 +552,10 @@ private fun HistorySessionCard(
 
     val (statusText, statusColor) = when (session.status) {
         SessionStatus.COMPLETED -> stringResource(R.string.history_status_completed) to LanBadgeColor
+        SessionStatus.PARTIALLY_COMPLETED -> stringResource(R.string.history_status_partially_completed) to Color(0xFF1976D2)
+        SessionStatus.EXPIRED -> stringResource(R.string.history_status_expired) to SecurityWarningColor
+        SessionStatus.CANCELLED -> stringResource(R.string.history_status_cancelled) to MaterialTheme.colorScheme.outline
         SessionStatus.FAILED -> stringResource(R.string.history_status_failed) to MaterialTheme.colorScheme.error
-        SessionStatus.CANCELLED -> stringResource(R.string.history_status_cancelled) to SecurityWarningColor
         else -> stringResource(R.string.history_status_in_progress) to MaterialTheme.colorScheme.primary
     }
 
@@ -551,7 +570,11 @@ private fun HistorySessionCard(
     val manifestFileName = remember(session.manifestJson) {
         runCatching {
             val array = org.json.JSONArray(session.manifestJson)
-            if (array.length() > 0) array.getJSONObject(0).optString("fileName") else null
+            if (array.length() > 0) {
+                val obj = array.getJSONObject(0)
+                val rel = obj.optString("relativePath")
+                if (rel.isNotBlank()) rel else obj.optString("fileName")
+            } else null
         }.getOrNull()
     }
     val fileName = manifestFileName?.takeIf { it.isNotBlank() } ?: when {
@@ -561,7 +584,9 @@ private fun HistorySessionCard(
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
@@ -661,8 +686,8 @@ private fun HistorySessionCard(
                 }
             }
 
-            // Hàng 3: Các nút hành động (chỉ hiện khi thành công)
-            if (session.status == SessionStatus.COMPLETED) {
+            // Hàng 3: Các nút hành động (hiện khi hoàn tất hoặc hoàn tất một phần)
+            if (session.status == SessionStatus.COMPLETED || session.status == SessionStatus.PARTIALLY_COMPLETED) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -717,5 +742,231 @@ private fun HistorySessionCard(
             }
         }
     }
+}
+
+@Composable
+private fun SessionDetailDialog(
+    session: TransferSession,
+    viewModel: HistoryViewModel,
+    onDismiss: () -> Unit
+) {
+    val receivers by viewModel.observeSessionReceivers(session.sessionId).collectAsState(initial = emptyList())
+    val dateFormatter = remember { SimpleDateFormat("HH:mm:ss dd/MM/yyyy", Locale.getDefault()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = stringResource(R.string.history_session_detail_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Mã phiên
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Mã phiên:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = session.sessionId.take(16) + "...",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Trạng thái
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Trạng thái:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = when (session.status) {
+                            SessionStatus.COMPLETED -> stringResource(R.string.history_status_completed)
+                            SessionStatus.PARTIALLY_COMPLETED -> stringResource(R.string.history_status_partially_completed)
+                            SessionStatus.EXPIRED -> stringResource(R.string.history_status_expired)
+                            SessionStatus.CANCELLED -> stringResource(R.string.history_status_cancelled)
+                            SessionStatus.FAILED -> stringResource(R.string.history_status_failed)
+                            else -> stringResource(R.string.history_status_in_progress)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Kênh & Chiều
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Kênh & Chiều:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "${if (session.channel.isLan) "LAN" else "Relay"} • ${if (session.direction.isSender) "Gửi" else "Nhận"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Giới hạn số máy nhận (nếu là SENDER)
+                if (session.direction.isSender) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Giới hạn máy nhận:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "${session.maxReceivers} máy",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Dung lượng
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Dung lượng:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = formatFileSize(session.totalBytes),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Lý do đóng phiên nếu có
+                if (!session.closeReason.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Lý do đóng:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = session.closeReason ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                // Thời gian bắt đầu
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Bắt đầu:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = runCatching { dateFormatter.format(Date(session.startedAt)) }.getOrDefault("N/A"),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
+                if ((session.completedAt ?: 0L) > 0L) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Kết thúc:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = runCatching { dateFormatter.format(Date(session.completedAt ?: 0L)) }.getOrDefault("N/A"),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.history_detail_receivers_list),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+
+                if (receivers.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.history_detail_no_receivers),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    receivers.forEach { recv ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = recv.deviceModel.ifBlank { "Thiết bị nhận" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    val (badgeText, badgeColor) = when (recv.status) {
+                                        SessionReceiverStatus.COMPLETED -> "Hoàn tất" to LanBadgeColor
+                                        SessionReceiverStatus.TRANSFERRING -> "Đang tải" to MaterialTheme.colorScheme.primary
+                                        SessionReceiverStatus.WAITING_APPROVAL -> "Chờ duyệt" to SecurityWarningColor
+                                        SessionReceiverStatus.DISCONNECTED -> "Ngắt kết nối" to MaterialTheme.colorScheme.outline
+                                        SessionReceiverStatus.REJECTED -> "Từ chối" to MaterialTheme.colorScheme.error
+                                        SessionReceiverStatus.REVOKED -> "Đã thu hồi" to MaterialTheme.colorScheme.error
+                                        SessionReceiverStatus.FAILED -> "Lỗi" to MaterialTheme.colorScheme.error
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = badgeColor.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = badgeColor,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Mã: ${recv.receiverFingerprint.take(12)}... • Kênh: ${if (recv.channel.isLan) "LAN" else "Relay"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Đã tải: ${formatFileSize(recv.bytesTransferred)} / ${formatFileSize(recv.totalBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        },
+        shape = RoundedCornerShape(16.dp)
+    )
 }
 
