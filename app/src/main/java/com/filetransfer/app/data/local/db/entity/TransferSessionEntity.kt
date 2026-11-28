@@ -67,6 +67,15 @@ data class TransferSessionEntity(
     val startedAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "completed_at")
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+
+    @ColumnInfo(name = "max_receivers", defaultValue = "5")
+    val maxReceivers: Int = 5,
+
+    @ColumnInfo(name = "expires_at", defaultValue = "0")
+    val expiresAt: Long = 0L,
+
+    @ColumnInfo(name = "close_reason")
+    val closeReason: String? = null
 )
 

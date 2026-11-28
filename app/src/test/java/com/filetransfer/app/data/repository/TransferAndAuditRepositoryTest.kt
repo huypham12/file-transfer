@@ -1,11 +1,14 @@
-﻿package com.filetransfer.app.data.repository
+package com.filetransfer.app.data.repository
 
 import com.filetransfer.app.data.local.db.dao.InMemoryAuditLogDao
+import com.filetransfer.app.data.local.db.dao.InMemorySessionReceiverDao
 import com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.AuditSeverity
 import com.filetransfer.app.domain.model.AuditEventType
+import com.filetransfer.app.domain.model.SessionReceiver
+import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
@@ -13,6 +16,7 @@ import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.domain.repository.IAuditRepository
 import com.filetransfer.app.domain.repository.ITransferRepository
+import com.filetransfer.app.domain.usecase.transfer.StopSharingSessionUseCase
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,6 +32,7 @@ import org.junit.Test
 class TransferAndAuditRepositoryTest {
 
     private lateinit var sessionDao: InMemoryTransferSessionDao
+    private lateinit var receiverDao: InMemorySessionReceiverDao
     private lateinit var auditDao: InMemoryAuditLogDao
     private lateinit var transferRepository: ITransferRepository
     private lateinit var auditRepository: IAuditRepository
@@ -35,8 +40,9 @@ class TransferAndAuditRepositoryTest {
     @Before
     fun setUp() {
         sessionDao = InMemoryTransferSessionDao()
+        receiverDao = InMemorySessionReceiverDao()
         auditDao = InMemoryAuditLogDao()
-        transferRepository = TransferRepositoryImpl(sessionDao)
+        transferRepository = TransferRepositoryImpl(sessionDao, receiverDao)
         auditRepository = AuditRepositoryImpl(auditDao)
     }
 
@@ -165,6 +171,77 @@ class TransferAndAuditRepositoryTest {
 
         val recentLogs = repoWithDao.getRecentLogs(10).first()
         assertTrue(recentLogs.isNotEmpty())
+    }
+
+    @Test
+    fun testSessionReceiversAndStopSharingUseCaseOutcomes() = runBlocking {
+        val sId = "sess_outcome_test"
+        val session = TransferSession(
+            sessionId = sId,
+            sessionToken = "tok_test",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.DIRECT_LAN,
+            maxReceivers = 2,
+            totalBytes = 2048L,
+            status = SessionStatus.PENDING
+        )
+        transferRepository.createSession(session)
+
+        val stopUseCase = StopSharingSessionUseCase(transferRepository, auditRepository)
+
+        // Case 1: No receivers completed, user stops -> CANCELLED
+        var outcome = stopUseCase.execute(sId, isExpired = false)
+        assertEquals(SessionStatus.CANCELLED, outcome)
+        var updated = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.CANCELLED, updated?.status)
+
+        // Case 2: No receivers completed, QR expired -> EXPIRED
+        outcome = stopUseCase.execute(sId, isExpired = true)
+        assertEquals(SessionStatus.EXPIRED, outcome)
+        updated = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.EXPIRED, updated?.status)
+
+        // Case 3: 1 of 2 receivers completed -> PARTIALLY_COMPLETED
+        val r1 = SessionReceiver(
+            sessionId = sId,
+            receiverFingerprint = "fp_rec_1",
+            deviceModel = "Pixel 8",
+            deviceManufacturer = "Google",
+            status = SessionReceiverStatus.COMPLETED,
+            bytesTransferred = 2048L,
+            totalBytes = 2048L,
+            completedAt = System.currentTimeMillis()
+        )
+        transferRepository.upsertSessionReceiver(r1)
+        assertEquals(1, transferRepository.countCompletedReceivers(sId))
+
+        outcome = stopUseCase.execute(sId, isExpired = false)
+        assertEquals(SessionStatus.PARTIALLY_COMPLETED, outcome)
+        updated = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.PARTIALLY_COMPLETED, updated?.status)
+
+        // Case 4: 2 of 2 receivers completed -> COMPLETED
+        val r2 = SessionReceiver(
+            sessionId = sId,
+            receiverFingerprint = "fp_rec_2",
+            deviceModel = "Galaxy S24",
+            deviceManufacturer = "Samsung",
+            status = SessionReceiverStatus.COMPLETED,
+            bytesTransferred = 2048L,
+            totalBytes = 2048L,
+            completedAt = System.currentTimeMillis()
+        )
+        transferRepository.upsertSessionReceiver(r2)
+        assertEquals(2, transferRepository.countCompletedReceivers(sId))
+
+        outcome = stopUseCase.execute(sId, isExpired = false)
+        assertEquals(SessionStatus.COMPLETED, outcome)
+        updated = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.COMPLETED, updated?.status)
+
+        // Verify receiver list retrieval
+        val receivers = transferRepository.getSessionReceivers(sId)
+        assertEquals(2, receivers.size)
     }
 }
 

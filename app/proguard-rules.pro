@@ -11,8 +11,10 @@
 -keep class * extends androidx.room.RoomOpenHelper
 -keep class com.filetransfer.app.data.local.db.** { *; }
 -keepclassmembers class * extends androidx.room.RoomDatabase { *; }
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-keep class net.zetetic.database.** { *; }
+-dontwarn net.zetetic.**
 -keep class net.sqlcipher.** { *; }
--keep class net.sqlcipher.database.** { *; }
 -dontwarn net.sqlcipher.**
 
 # 2. Bảo vệ Google Tink & AndroidX Security Crypto (MasterKey & EncryptedSharedPreferences)

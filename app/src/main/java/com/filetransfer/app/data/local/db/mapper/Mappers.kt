@@ -1,11 +1,14 @@
 package com.filetransfer.app.data.local.db.mapper
 
 import com.filetransfer.app.data.local.db.entity.SecurityAuditLogEntity
+import com.filetransfer.app.data.local.db.entity.SessionReceiverEntity
 import com.filetransfer.app.data.local.db.entity.TransferSessionEntity
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.AuditSeverity
 import com.filetransfer.app.domain.model.AuditEventType
+import com.filetransfer.app.domain.model.SessionReceiver
+import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
@@ -46,7 +49,10 @@ fun TransferSessionEntity.toDomain(): TransferSession = TransferSession(
     status = runCatching { SessionStatus.valueOf(status) }.getOrDefault(SessionStatus.PENDING),
     errorCode = errorCode,
     startedAt = startedAt,
-    completedAt = completedAt
+    completedAt = completedAt,
+    maxReceivers = maxReceivers,
+    expiresAt = expiresAt,
+    closeReason = closeReason
 )
 
 fun TransferSession.toEntity(): TransferSessionEntity = TransferSessionEntity(
@@ -66,7 +72,41 @@ fun TransferSession.toEntity(): TransferSessionEntity = TransferSessionEntity(
     status = status.name,
     errorCode = errorCode,
     startedAt = startedAt,
-    completedAt = completedAt
+    completedAt = completedAt,
+    maxReceivers = maxReceivers,
+    expiresAt = expiresAt,
+    closeReason = closeReason
+)
+
+// Session Receiver Mappings
+fun SessionReceiverEntity.toDomain(): SessionReceiver = SessionReceiver(
+    sessionId = sessionId,
+    receiverFingerprint = receiverFingerprint,
+    deviceModel = deviceModel,
+    deviceManufacturer = deviceManufacturer,
+    status = runCatching { SessionReceiverStatus.valueOf(status) }.getOrDefault(SessionReceiverStatus.TRANSFERRING),
+    channel = runCatching { TransferChannel.valueOf(channel) }.getOrDefault(TransferChannel.DIRECT_LAN),
+    bytesTransferred = bytesTransferred,
+    totalBytes = totalBytes,
+    speedBytesPerSec = speedBytesPerSec,
+    connectedAt = connectedAt,
+    completedAt = completedAt,
+    errorMessage = errorMessage
+)
+
+fun SessionReceiver.toEntity(): SessionReceiverEntity = SessionReceiverEntity(
+    sessionId = sessionId,
+    receiverFingerprint = receiverFingerprint,
+    deviceModel = deviceModel,
+    deviceManufacturer = deviceManufacturer,
+    status = status.name,
+    channel = channel.name,
+    bytesTransferred = bytesTransferred,
+    totalBytes = totalBytes,
+    speedBytesPerSec = speedBytesPerSec,
+    connectedAt = connectedAt,
+    completedAt = completedAt,
+    errorMessage = errorMessage
 )
 
 // Audit Mappings

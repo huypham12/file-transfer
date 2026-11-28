@@ -65,10 +65,12 @@ android {
             isDebuggable = true
 
             val host = localProperties.getProperty("RELAY_HOST")?.trim()?.ifBlank { null } ?: "10.0.2.2"
+            val backupHost = localProperties.getProperty("BACKUP_RELAY_HOST")?.trim()?.ifBlank { null } ?: ""
             val relayPort = localProperties.getProperty("RELAY_PORT")?.trim()?.toIntOrNull() ?: 8080
             val lanPort = localProperties.getProperty("LAN_PORT")?.trim()?.toIntOrNull() ?: 8889
 
             buildConfigField("String", "DEFAULT_RELAY_HOST", "\"$host\"")
+            buildConfigField("String", "BACKUP_RELAY_HOST", "\"$backupHost\"")
             buildConfigField("int", "DEFAULT_RELAY_PORT", "$relayPort")
             buildConfigField("int", "DEFAULT_LAN_PORT", "$lanPort")
             buildConfigField("String", "RELAY_URL", "\"ws://$host:$relayPort/v1/stream\"")
@@ -79,6 +81,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
 
             buildConfigField("String", "DEFAULT_RELAY_HOST", "\"relay.filetransfer.app\"")
+            buildConfigField("String", "BACKUP_RELAY_HOST", "\"\"")
             buildConfigField("int", "DEFAULT_RELAY_PORT", "443")
             buildConfigField("int", "DEFAULT_LAN_PORT", "8889")
             buildConfigField("String", "RELAY_URL", "\"wss://relay.filetransfer.app/v1/stream\"")
@@ -99,7 +102,7 @@ android {
     }
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            useLegacyPackaging = false
         }
     }
 }

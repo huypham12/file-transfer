@@ -257,6 +257,31 @@ class InMemoryTransferSessionDao : TransferSessionDao {
         return 1
     }
 
+    override suspend fun updateSessionChannel(sessionId: String, channel: String): Int {
+        val current = sessions[sessionId] ?: return 0
+        sessions[sessionId] = current.copy(channel = channel)
+        notifyChanged()
+        return 1
+    }
+
+    override suspend fun closeSessionWithOutcome(
+        sessionId: String,
+        status: String,
+        completedAt: Long?,
+        closeReason: String?,
+        errorCode: String?
+    ): Int {
+        val current = sessions[sessionId] ?: return 0
+        sessions[sessionId] = current.copy(
+            status = status,
+            completedAt = completedAt,
+            closeReason = closeReason,
+            errorCode = errorCode
+        )
+        notifyChanged()
+        return 1
+    }
+
     override suspend fun updateSessionStatus(
         sessionId: String,
         status: String,
@@ -288,6 +313,43 @@ class InMemoryTransferSessionDao : TransferSessionDao {
         val removed = sessions.remove(sessionId) != null
         if (removed) notifyChanged()
         return if (removed) 1 else 0
+    }
+}
+
+/**
+ * Hiện thực hóa Thread-safe InMemory DAO cho SessionReceiverEntity.
+ */
+class InMemorySessionReceiverDao : com.filetransfer.app.data.local.db.dao.SessionReceiverDao {
+    private val receivers = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, com.filetransfer.app.data.local.db.entity.SessionReceiverEntity>()
+    private val stateFlow = kotlinx.coroutines.flow.MutableStateFlow<List<com.filetransfer.app.data.local.db.entity.SessionReceiverEntity>>(emptyList())
+
+    private fun notifyChanged() {
+        stateFlow.value = receivers.values.toList()
+    }
+
+    override suspend fun insertOrUpdateReceiver(receiver: com.filetransfer.app.data.local.db.entity.SessionReceiverEntity): Long {
+        receivers[Pair(receiver.sessionId, receiver.receiverFingerprint)] = receiver
+        notifyChanged()
+        return 1L
+    }
+
+    override fun observeReceiversBySessionId(sessionId: String): Flow<List<com.filetransfer.app.data.local.db.entity.SessionReceiverEntity>> {
+        return stateFlow.map { list -> list.filter { it.sessionId == sessionId }.sortedBy { it.connectedAt } }
+    }
+
+    override suspend fun getReceiversBySessionId(sessionId: String): List<com.filetransfer.app.data.local.db.entity.SessionReceiverEntity> {
+        return receivers.values.filter { it.sessionId == sessionId }.sortedBy { it.connectedAt }
+    }
+
+    override suspend fun countCompletedReceivers(sessionId: String): Int {
+        return receivers.values.count { it.sessionId == sessionId && it.status == "COMPLETED" }
+    }
+
+    override suspend fun deleteReceiversBySessionId(sessionId: String): Int {
+        val keysToRemove = receivers.keys.filter { it.first == sessionId }
+        keysToRemove.forEach { receivers.remove(it) }
+        notifyChanged()
+        return keysToRemove.size
     }
 }
 
