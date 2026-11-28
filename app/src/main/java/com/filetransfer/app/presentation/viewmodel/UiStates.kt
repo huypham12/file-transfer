@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.viewmodel
+package com.filetransfer.app.presentation.viewmodel
 
 import android.graphics.Bitmap
 import com.filetransfer.app.core.constant.AppConstants
@@ -49,7 +49,9 @@ data class SenderSessionUiState(
     val totalBytes: Long = 0L,
     val approvalMode: ApprovalMode = ApprovalMode.MANUAL_APPROVAL,
     val selectedTtlSeconds: Long = AppConstants.Timeout.QR_TTL_SECONDS,
+    val isPreparingSession: Boolean = false,
     val isSharing: Boolean = false,
+    val isRelayAvailable: Boolean = true,
     val sessionId: String = "",
     val qrBitmap: Bitmap? = null,
     val qrPayload: SessionQrPayload? = null,
@@ -57,7 +59,9 @@ data class SenderSessionUiState(
     val pendingApprovalDevice: DeviceProfile? = null,
     val connectedDevices: List<DeviceProfile> = emptyList(),
     val receiverProgressMap: Map<String, ReceiverProgressInfo> = emptyMap(),
+    val defaultMaxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
     val maxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
+    val relayDiagnosticNote: String? = null,
     val errorMessage: String? = null,
     val errorResId: Int? = null
 )

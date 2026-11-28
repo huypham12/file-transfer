@@ -2,14 +2,17 @@ package com.filetransfer.app.presentation.viewmodel
 
 import com.filetransfer.app.core.platform.device.DeviceIdentityManager
 import com.filetransfer.app.data.local.db.dao.InMemoryAuditLogDao
+import com.filetransfer.app.data.local.db.dao.InMemorySessionReceiverDao
 import com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao
 import com.filetransfer.app.data.repository.AuditRepositoryImpl
 import com.filetransfer.app.data.repository.TransferRepositoryImpl
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.DeviceProfile
+import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.usecase.transfer.CancelTransferSessionUseCase
 import com.filetransfer.app.domain.usecase.transfer.CreateSenderSessionUseCase
 import com.filetransfer.app.domain.usecase.transfer.ManageApprovalModeUseCase
+import com.filetransfer.app.domain.usecase.transfer.StopSharingSessionUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -321,5 +324,128 @@ class SenderViewModelTest {
         val state = vm.uiState.value
         assertTrue("Phiên phát phải khởi tạo thành công khi máy không có sinh trắc học", state.isSharing)
         assertNull("Không được văng lỗi 0x401 chặn luồng gửi", state.errorMessage)
+    }
+
+    @Test
+    fun testNetworkConfig_formatRelayUrl_handlesAllInputVariants() {
+        val nc = com.filetransfer.app.core.platform.network.NetworkConfig
+        assertEquals("ws://192.168.2.10:8080/v1/stream", nc.formatRelayUrl("192.168.2.10"))
+        assertEquals("ws://192.168.2.10:9000/v1/stream", nc.formatRelayUrl("192.168.2.10:9000"))
+        assertEquals("wss://abc.trycloudflare.com/v1/stream", nc.formatRelayUrl("https://abc.trycloudflare.com"))
+        assertEquals("wss://relay.example.com/v1/stream", nc.formatRelayUrl("wss://relay.example.com/v1/stream"))
+        assertEquals("wss://relay.example.com/v1/stream", nc.formatRelayUrl("relay.example.com"))
+    }
+
+    @Test
+    fun testStartSharingSession_whenRelayUnreachable_fallsBackToDirectLanWithEmptyRelayUrl() = runBlocking {
+        com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = "127.0.0.1:1"
+        try {
+            val relayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine()
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                relayEngine = relayEngine,
+                customScope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            val file = createSampleFile("offline_fallback.bin", 1024)
+            vm.onFilesSelected(listOf(file))
+            vm.startSharingSession(senderIp = "192.168.2.20", senderPort = 8889).join()
+
+            val state = vm.uiState.value
+            assertTrue("Phiên vẫn phải khởi tạo ở chế độ LAN khi Relay không khả dụng", state.isSharing)
+            assertFalse("isPreparingSession phải tắt sau khi hoàn tất", state.isPreparingSession)
+            assertFalse("isRelayAvailable phải là false khi không kết nối được Relay", state.isRelayAvailable)
+            assertEquals("", state.qrPayload?.relayUrl)
+            assertEquals(com.filetransfer.app.domain.model.TransferChannel.DIRECT_LAN, state.qrPayload?.channel)
+            vm.stopSharingSession().join()
+        } finally {
+            com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = ""
+        }
+    }
+
+    @Test
+    fun testMaxSessionReceivers_updatingWhileSharing_doesNotAffectActiveSession_butAppliesToNewSession() = runBlocking {
+        val fakePrefs = object : com.filetransfer.app.core.platform.preference.IAppPreferencesManager {
+            private val _themeMode = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.core.platform.preference.ThemeMode.SYSTEM)
+            override val themeMode = _themeMode
+            private val _requireBio = kotlinx.coroutines.flow.MutableStateFlow(false)
+            override val requireBiometricForOpen = _requireBio
+            private val _receivers = kotlinx.coroutines.flow.MutableStateFlow(2)
+            override val maxSessionReceivers = _receivers
+            override fun setThemeMode(mode: com.filetransfer.app.core.platform.preference.ThemeMode) { _themeMode.value = mode }
+            override fun setRequireBiometricForOpen(required: Boolean) { _requireBio.value = required }
+            override fun setMaxSessionReceivers(count: Int) { _receivers.value = count }
+        }
+
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            preferencesManager = fakePrefs,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        assertEquals(2, vm.uiState.value.defaultMaxReceivers)
+        assertEquals(2, vm.uiState.value.maxReceivers)
+
+        val file = createSampleFile("test.bin", 1024)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.10", senderPort = 8889).join()
+
+        assertTrue(vm.uiState.value.isSharing)
+        assertEquals(2, vm.uiState.value.maxReceivers)
+
+        fakePrefs.setMaxSessionReceivers(5)
+
+        assertEquals(5, vm.uiState.value.defaultMaxReceivers)
+        assertEquals(2, vm.uiState.value.maxReceivers)
+
+        vm.stopSharingSession().join()
+        assertFalse(vm.uiState.value.isSharing)
+        assertEquals(5, vm.uiState.value.maxReceivers)
+
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.10", senderPort = 8889).join()
+        assertTrue(vm.uiState.value.isSharing)
+        assertEquals(5, vm.uiState.value.maxReceivers)
+        vm.stopSharingSession().join()
+    }
+
+    @Test
+    fun testStopSharingSession_whenReceiverCompleted_evaluatesPartiallyCompletedOutcome() = runBlocking {
+        val receiverDao = InMemorySessionReceiverDao()
+        val customRepo = TransferRepositoryImpl(InMemoryTransferSessionDao(), receiverDao)
+        val createUseCase = CreateSenderSessionUseCase(
+            transferRepository = customRepo,
+            deviceIdentityManager = deviceIdentityManager,
+            auditRepository = auditRepository
+        )
+        val stopUseCase = StopSharingSessionUseCase(customRepo, auditRepository)
+
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            stopSharingSessionUseCase = stopUseCase,
+            transferRepository = customRepo,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val file = createSampleFile("multicast.bin", 1024)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.10", senderPort = 8889).join()
+
+        val sId = vm.uiState.value.sessionId
+        assertTrue(sId.isNotBlank())
+
+        val p1 = DeviceProfile(manufacturer = "Google", model = "Pixel 8", fingerprint = "fp_p8")
+        vm.onDeviceConnectionRequested(p1)
+        vm.onReceiverCompleted(p1)
+
+        vm.stopSharingSession().join()
+
+        val savedSession = customRepo.getSessionById(sId)
+        assertEquals(SessionStatus.PARTIALLY_COMPLETED, savedSession?.status)
     }
 }

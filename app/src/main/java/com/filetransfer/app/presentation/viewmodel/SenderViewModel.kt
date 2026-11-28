@@ -7,13 +7,17 @@ import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkAddressHelper
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
+import com.filetransfer.app.core.transfer.lan.AdmissionResult
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
+import com.filetransfer.app.core.transfer.lan.ReceiverRegistry
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.DeviceProfile
 import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
+import com.filetransfer.app.domain.model.SessionReceiver
+import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
@@ -24,6 +28,7 @@ import com.filetransfer.app.domain.usecase.platform.AuthenticateBiometricUseCase
 import com.filetransfer.app.domain.usecase.transfer.CancelTransferSessionUseCase
 import com.filetransfer.app.domain.usecase.transfer.CreateSenderSessionUseCase
 import com.filetransfer.app.domain.usecase.transfer.ManageApprovalModeUseCase
+import com.filetransfer.app.domain.usecase.transfer.StopSharingSessionUseCase
 import com.filetransfer.app.presentation.ui.mapper.UiErrorMapper
 import com.filetransfer.app.presentation.ui.qr.QrCodeBitmapGenerator
 import androidx.fragment.app.FragmentActivity
@@ -56,7 +61,8 @@ class SenderViewModel(
     private val biometricAuthManager: com.filetransfer.app.core.security.biometric.IBiometricAuthManager? = null,
     private val serviceLauncher: ITransferForegroundServiceLauncher? = null,
     private val transferRepository: ITransferRepository? = null,
-    private val preferencesManager: com.filetransfer.app.core.platform.preference.AppPreferencesManager? = null,
+    private val preferencesManager: com.filetransfer.app.core.platform.preference.IAppPreferencesManager? = null,
+    private val stopSharingSessionUseCase: StopSharingSessionUseCase? = null,
     private val customScope: CoroutineScope? = null
 ) : ViewModel() {
 
@@ -64,6 +70,7 @@ class SenderViewModel(
 
     private val _uiState = MutableStateFlow(
         SenderSessionUiState(
+            defaultMaxReceivers = preferencesManager?.maxSessionReceivers?.value ?: AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
             maxReceivers = preferencesManager?.maxSessionReceivers?.value ?: AppConstants.FlowControl.MAX_SESSION_RECEIVERS
         )
     )
@@ -73,14 +80,18 @@ class SenderViewModel(
         preferencesManager?.let { prefs ->
             scope.launch {
                 prefs.maxSessionReceivers.collect { limit ->
-                    if (!_uiState.value.isSharing) {
-                        _uiState.update { it.copy(maxReceivers = limit) }
+                    _uiState.update { state ->
+                        state.copy(
+                            defaultMaxReceivers = limit,
+                            maxReceivers = if (!state.isSharing) limit else state.maxReceivers
+                        )
                     }
                 }
             }
         }
     }
 
+    private var activeSessionRegistry: ReceiverRegistry? = null
     private var ttlTimerJob: Job? = null
     private var serverJob: Job? = null
     private var relayJob: Job? = null
@@ -89,6 +100,7 @@ class SenderViewModel(
     private val rejectedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val lastReceiverProgressTime = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
     private var activePreparedFile: File? = null
+    private var activeRelayZipFile: File? = null
 
     /**
      * Cập nhật danh sách tệp tin được người dùng chọn qua SAF.
@@ -212,6 +224,7 @@ class SenderViewModel(
         val isEmulator = NetworkConfig.isEmulator()
 
         return scope.launch {
+            _uiState.update { it.copy(isPreparingSession = true, errorMessage = null, errorResId = null) }
             val prefs = if (activity != null) {
                 com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(activity)
             } else {
@@ -233,11 +246,11 @@ class SenderViewModel(
                 try {
                     val ok = authResult.await()
                     if (!ok) {
-                        _uiState.update { it.copy(errorMessage = "Xác thực bảo mật không thành công") }
+                        _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Xác thực bảo mật không thành công") }
                         return@launch
                     }
                 } catch (e: Exception) {
-                    _uiState.update { it.copy(errorMessage = "Xác thực danh tính thất bại: ${e.message}") }
+                    _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Xác thực danh tính thất bại: ${e.message}") }
                     return@launch
                 }
             }
@@ -256,10 +269,27 @@ class SenderViewModel(
                 NetworkAddressHelper.getLocalIpv4Address() ?: fallbackIp
             }
 
-            val relayQrUrl = NetworkConfig.resolveRelayUrlForQr()
-            val senderRelayUrl = NetworkConfig.resolveRelayUrlForSender()
-            val primaryChannel = if (isEmulator) TransferChannel.RELAY_E2EE else TransferChannel.DIRECT_LAN
+            // Kiểm chứng Relay khả dụng thực tế (WebSocket ATTACH_STREAM) trước khi sinh mã QR
+            val verifiedSenderRelayUrl = if (relayEngine != null) {
+                val candidates = NetworkConfig.getRelayCandidateUrls()
+                relayEngine.selectAvailableRelay(candidates)
+            } else {
+                null
+            }
+            val relayAvailable = verifiedSenderRelayUrl != null
+            val relayQrUrl = if (verifiedSenderRelayUrl != null) {
+                NetworkConfig.resolveQrRelayUrl(verifiedSenderRelayUrl)
+            } else {
+                ""
+            }
+            val primaryChannel = if (isEmulator && relayAvailable) TransferChannel.RELAY_E2EE else TransferChannel.DIRECT_LAN
             val streamId = UUID.randomUUID().toString()
+
+            val sessionMaxReceivers = preferencesManager?.maxSessionReceivers?.value ?: _uiState.value.defaultMaxReceivers
+            _uiState.update { it.copy(maxReceivers = sessionMaxReceivers) }
+
+            val sessionRegistry = ReceiverRegistry(maxCapacity = sessionMaxReceivers)
+            activeSessionRegistry = sessionRegistry
 
             val result = createSenderSessionUseCase.execute(
                 files = files,
@@ -285,7 +315,9 @@ class SenderViewModel(
 
                 _uiState.update {
                     it.copy(
+                        isPreparingSession = false,
                         isSharing = true,
+                        isRelayAvailable = relayAvailable || relayEngine == null,
                         sessionId = sessionData.session.sessionId,
                         qrPayload = sessionData.qrPayload,
                         qrBitmap = qrBitmap,
@@ -315,13 +347,13 @@ class SenderViewModel(
                     port = senderPort
                 )
 
-                // 2. Đồng thời kết nối tới Relay Server Go nếu có relayEngine
-                if (relayEngine != null) {
+                // 2. Chỉ gắn kênh vào Server Go Relay khi đã xác thực Relay khả dụng
+                if (relayEngine != null && verifiedSenderRelayUrl != null) {
                     startSenderRelayJob(
                         fileToSend = preparedFile,
                         sessionId = sessionData.session.sessionId,
                         sessionToken = sessionData.session.sessionToken,
-                        relayUrl = senderRelayUrl
+                        relayUrl = verifiedSenderRelayUrl
                     )
                 }
 
@@ -332,6 +364,7 @@ class SenderViewModel(
                 val resId = UiErrorMapper.mapToStringRes(domainErr)
                 _uiState.update {
                     it.copy(
+                        isPreparingSession = false,
                         isSharing = false,
                         errorResId = resId,
                         errorMessage = if (domainErr is DomainError.GeneralException) domainErr.details else null
@@ -395,7 +428,8 @@ class SenderViewModel(
                     onReceiverFailed(peerProfile, error)
                 },
                 maxReceivers = _uiState.value.maxReceivers,
-                serverTimeoutMs = AppConstants.Timeout.SERVER_SOCKET_ACCEPT_TIMEOUT_MS
+                serverTimeoutMs = AppConstants.Timeout.SERVER_SOCKET_ACCEPT_TIMEOUT_MS,
+                sharedRegistry = activeSessionRegistry
             )
         }
     }
@@ -412,7 +446,22 @@ class SenderViewModel(
         val relay = relayEngine ?: return
         relayJob?.cancel()
         relayJob = scope.launch(Dispatchers.IO) {
-            val actualFile = fileToSend
+            // Nếu gửi nhiều tệp (batchDir là thư mục), nén thành tệp .zip tương thích với RandomAccessFile và Receiver SafeStreamExtractor
+            val actualFile = if (fileToSend.isDirectory) {
+                val zipFile = File(fileToSend.parentFile ?: File("."), "${fileToSend.name}_relay.zip")
+                if (!zipFile.exists() || zipFile.length() == 0L) {
+                    java.io.FileOutputStream(zipFile).use { fos ->
+                        com.filetransfer.app.core.transfer.zip.ZipStreamPacker.packDirectoryToStream(
+                            sourceDir = fileToSend,
+                            outputStream = fos
+                        )
+                    }
+                }
+                activeRelayZipFile = zipFile
+                zipFile
+            } else {
+                fileToSend
+            }
 
             val dummySession = TransferSession(
                 sessionId = sessionId,
@@ -434,7 +483,13 @@ class SenderViewModel(
 
             try {
                 while (isActive && _uiState.value.isSharing && _uiState.value.remainingTtlSeconds > 0) {
+                    val completedSlots = activeSessionRegistry?.getCompletedCount() ?: 0
+                    if (completedSlots >= _uiState.value.maxReceivers) {
+                        lanEngine?.cancel()
+                        break
+                    }
                     var raf: RandomAccessFile? = null
+                    var currentRelayPeer: DeviceProfile? = null
                     try {
                         raf = RandomAccessFile(actualFile, "r")
                         val sha = com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(actualFile)
@@ -446,18 +501,23 @@ class SenderViewModel(
                             expectedSha256 = sha,
                             callback = object : TransferProgressCallback {
                                 override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
-                                    val peer = _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
+                                    val peer = currentRelayPeer
+                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
                                         ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
                                     onReceiverProgress(peer, bytesTransferred, totalBytes, speedBytesPerSec)
                                 }
                                 override fun onCompleted(transferId: String, finalSha256: String) {
-                                    val peer = _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
+                                    val peer = currentRelayPeer
+                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
                                         ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
+                                    activeSessionRegistry?.markCompleted(peer.fingerprint)
                                     onReceiverCompleted(peer)
                                 }
                                 override fun onError(errorCode: String, message: String) {
-                                    val peer = _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
+                                    val peer = currentRelayPeer
+                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
                                         ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
+                                    activeSessionRegistry?.markFailed(peer.fingerprint)
                                     onReceiverFailed(peer, Exception("$errorCode: $message"))
                                 }
                                 override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {}
@@ -469,21 +529,45 @@ class SenderViewModel(
                                     model = peerAuth.deviceModel.ifBlank { "Receiver Device" },
                                     fingerprint = peerAuth.deviceFingerprint
                                 )
-                                handleDeviceApproval(peerProfile)
+                                val admission = activeSessionRegistry?.requestAdmission(peerProfile)
+                                when (admission) {
+                                    is AdmissionResult.SessionFull -> {
+                                        throw DomainError.SessionFull(maxCapacity = admission.maxCapacity)
+                                    }
+                                    is AdmissionResult.Rejected -> {
+                                        throw DomainError.DeviceRejected
+                                    }
+                                    is AdmissionResult.Admitted, null -> {
+                                        val isApproved = handleDeviceApproval(peerProfile)
+                                        if (!isApproved) {
+                                            activeSessionRegistry?.revoke(peerProfile.fingerprint)
+                                        }
+                                        isApproved
+                                    }
+                                }
                             },
                             onPeerConnected = { peerProfile ->
+                                currentRelayPeer = peerProfile
                                 onDeviceConnectionRequested(peerProfile)
                             }
                         )
+                        val totalDone = activeSessionRegistry?.getCompletedCount() ?: 0
+                        if (totalDone >= _uiState.value.maxReceivers) {
+                            lanEngine?.cancel()
+                            break
+                        }
                     } catch (e: java.util.concurrent.CancellationException) {
                         break
                     } catch (e: Exception) {
                         val isRejection = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
                                 e.message?.contains("0x102") == true ||
                                 e.message?.contains("từ chối", ignoreCase = true) == true
-                        if (!isRejection && _uiState.value.isSharing) {
+                        val isSessionFull = e.message?.contains(ErrorCode.ERR_SESSION_FULL) == true ||
+                                e.message?.contains("0x105") == true ||
+                                e.message?.contains("đã đầy", ignoreCase = true) == true
+                        if (!isRejection && !isSessionFull && _uiState.value.isSharing) {
                             _uiState.update {
-                                it.copy(errorMessage = e.message)
+                                it.copy(isRelayAvailable = false, relayDiagnosticNote = e.message)
                             }
                         }
                     } finally {
@@ -554,6 +638,17 @@ class SenderViewModel(
                         errorMessage = null
                     )
                 }
+                val sId = _uiState.value.sessionId
+                if (sId.isNotBlank()) {
+                    scope.launch(Dispatchers.IO) {
+                        if (stopSharingSessionUseCase != null) {
+                            stopSharingSessionUseCase(sId, isExpired = true)
+                        } else if (transferRepository != null) {
+                            val stopUseCase = StopSharingSessionUseCase(transferRepository)
+                            stopUseCase(sId, isExpired = true)
+                        }
+                    }
+                }
             }
         }
     }
@@ -562,6 +657,7 @@ class SenderViewModel(
      * Ghi nhận yêu cầu kết nối từ thiết bị nhận.
      */
     fun onDeviceConnectionRequested(device: DeviceProfile) {
+        saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
         if (_uiState.value.approvalMode == ApprovalMode.MANUAL_APPROVAL) {
             _uiState.update { it.copy(pendingApprovalDevice = device) }
         } else {
@@ -606,8 +702,10 @@ class SenderViewModel(
             if (accept) {
                 approvedPeerFingerprints.add(device.fingerprint)
                 savePeerInfoToDatabase(device)
+                saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
             } else {
                 rejectedPeerFingerprints.add(device.fingerprint)
+                saveSessionReceiver(device, SessionReceiverStatus.REJECTED, error = "Bị người gửi từ chối")
             }
             _uiState.update {
                 it.copy(
@@ -632,6 +730,37 @@ class SenderViewModel(
             scope.launch {
                 try {
                     transferRepository.updatePeerInfo(sId, deviceName, device.fingerprint)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun saveSessionReceiver(
+        device: DeviceProfile,
+        status: SessionReceiverStatus,
+        bytes: Long = 0L,
+        total: Long = _uiState.value.totalBytes,
+        completed: Boolean = false,
+        error: String? = null
+    ) {
+        val sId = _uiState.value.sessionId
+        if (sId.isNotBlank() && transferRepository != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val receiver = SessionReceiver(
+                        sessionId = sId,
+                        receiverFingerprint = device.fingerprint,
+                        deviceModel = device.model,
+                        deviceManufacturer = device.manufacturer,
+                        status = status,
+                        channel = _uiState.value.qrPayload?.channel ?: TransferChannel.DIRECT_LAN,
+                        bytesTransferred = bytes,
+                        totalBytes = total,
+                        connectedAt = System.currentTimeMillis(),
+                        completedAt = if (completed) System.currentTimeMillis() else null,
+                        errorMessage = error
+                    )
+                    transferRepository.upsertSessionReceiver(receiver)
                 } catch (_: Exception) {}
             }
         }
@@ -677,6 +806,8 @@ class SenderViewModel(
 
     fun onReceiverCompleted(device: DeviceProfile) {
         lastReceiverProgressTime.remove(device.fingerprint)
+        val currentTotal = _uiState.value.receiverProgressMap[device.fingerprint]?.totalBytes ?: _uiState.value.totalBytes
+        saveSessionReceiver(device, SessionReceiverStatus.COMPLETED, bytes = currentTotal, total = currentTotal, completed = true)
         _uiState.update { current ->
             val updatedMap = current.receiverProgressMap.toMutableMap()
             val existing = updatedMap[device.fingerprint]
@@ -694,6 +825,7 @@ class SenderViewModel(
 
     fun onReceiverFailed(device: DeviceProfile, error: Throwable) {
         lastReceiverProgressTime.remove(device.fingerprint)
+        saveSessionReceiver(device, SessionReceiverStatus.FAILED, error = error.message)
         _uiState.update { current ->
             val updatedMap = current.receiverProgressMap.toMutableMap()
             val existing = updatedMap[device.fingerprint]
@@ -716,8 +848,14 @@ class SenderViewModel(
                     file.deleteRecursively()
                 }
             }
+            activeRelayZipFile?.let { zip ->
+                if (zip.exists()) {
+                    zip.delete()
+                }
+            }
         } catch (_: Exception) {}
         activePreparedFile = null
+        activeRelayZipFile = null
         lastReceiverProgressTime.clear()
     }
 
@@ -763,6 +901,7 @@ class SenderViewModel(
         } catch (_: Exception) {}
         cleanupSessionCache(sessionId)
 
+        activeSessionRegistry = null
         _uiState.update {
             it.copy(
                 isSharing = false,
@@ -771,13 +910,23 @@ class SenderViewModel(
                 qrPayload = null,
                 pendingApprovalDevice = null,
                 connectedDevices = emptyList(),
-                receiverProgressMap = emptyMap()
+                receiverProgressMap = emptyMap(),
+                maxReceivers = it.defaultMaxReceivers,
+                isRelayAvailable = true,
+                relayDiagnosticNote = null
             )
         }
         onStopped?.invoke()
         return scope.launch {
             if (sessionId.isNotBlank()) {
-                cancelTransferSessionUseCase(sessionId)
+                if (stopSharingSessionUseCase != null) {
+                    stopSharingSessionUseCase(sessionId, isExpired = false)
+                } else if (transferRepository != null) {
+                    val stopUseCase = StopSharingSessionUseCase(transferRepository)
+                    stopUseCase(sessionId, isExpired = false)
+                } else {
+                    cancelTransferSessionUseCase(sessionId)
+                }
             }
         }
     }

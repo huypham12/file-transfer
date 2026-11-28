@@ -195,7 +195,10 @@ class TransferViewModel(
                     current.copy(
                         sessionId = sessionId,
                         fileName = fileName.ifBlank { current.fileName },
-                        state = newState
+                        state = newState,
+                        channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
+                        errorMessage = if (newState != TransferEngineState.FAILED) null else current.errorMessage,
+                        errorCode = if (newState != TransferEngineState.FAILED) null else current.errorCode
                     )
                 }
             }

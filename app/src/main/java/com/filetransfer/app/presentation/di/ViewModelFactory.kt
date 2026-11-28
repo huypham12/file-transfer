@@ -43,7 +43,12 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     private val keyManager by lazy { AndroidKeystoreKeyManager(context) }
     private val database by lazy { AppDatabase.getInstance(context, keyManager) }
 
-    private val transferRepo by lazy { TransferRepositoryImpl(database.transferSessionDao()) }
+    private val transferRepo by lazy {
+        TransferRepositoryImpl(
+            sessionDao = database.transferSessionDao(),
+            receiverDao = database.sessionReceiverDao()
+        )
+    }
     private val auditRepo by lazy { AuditRepositoryImpl(database.auditLogDao(), database.transferSessionDao()) }
 
     private val dirManager by lazy { StorageDirectoryManager(context) }
@@ -86,6 +91,10 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
                 auditRepository = auditRepo
             ),
             cancelTransferSessionUseCase = CancelTransferSessionUseCase(
+                transferRepository = transferRepo,
+                auditRepository = auditRepo
+            ),
+            stopSharingSessionUseCase = com.filetransfer.app.domain.usecase.transfer.StopSharingSessionUseCase(
                 transferRepository = transferRepo,
                 auditRepository = auditRepo
             ),

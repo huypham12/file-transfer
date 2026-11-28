@@ -87,6 +87,13 @@ class HistoryViewModel(
     }
 
     /**
+     * Quan sát danh sách các máy nhận đã kết nối / hoàn tất của một phiên chia sẻ.
+     */
+    fun observeSessionReceivers(sessionId: String): kotlinx.coroutines.flow.Flow<List<com.filetransfer.app.domain.model.SessionReceiver>> {
+        return transferRepository.observeSessionReceivers(sessionId)
+    }
+
+    /**
      * Tìm tệp tương ứng trên đĩa cục bộ.
      */
     fun resolveSessionFile(context: Context? = null, session: TransferSession): File? {
@@ -98,7 +105,11 @@ class HistoryViewModel(
         if (context != null) {
             val manifestName = runCatching {
                 val array = org.json.JSONArray(session.manifestJson)
-                if (array.length() > 0) array.getJSONObject(0).optString("fileName") else null
+                if (array.length() > 0) {
+                    val obj = array.getJSONObject(0)
+                    val relPath = obj.optString("relativePath")
+                    if (relPath.isNotBlank()) relPath else obj.optString("fileName")
+                } else null
             }.getOrNull()
 
             if (!manifestName.isNullOrBlank()) {

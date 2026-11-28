@@ -1,8 +1,11 @@
 package com.filetransfer.app.presentation.viewmodel
 
+import com.filetransfer.app.data.local.db.dao.InMemorySessionReceiverDao
 import com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao
 import com.filetransfer.app.data.repository.TransferRepositoryImpl
 import com.filetransfer.app.domain.model.ApprovalMode
+import com.filetransfer.app.domain.model.SessionReceiver
+import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
@@ -11,6 +14,7 @@ import com.filetransfer.app.domain.model.TransferType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -33,7 +37,8 @@ class HistoryViewModelTest {
     @Before
     fun setUp() {
         val sessionDao = InMemoryTransferSessionDao()
-        transferRepository = TransferRepositoryImpl(sessionDao)
+        val receiverDao = InMemorySessionReceiverDao()
+        transferRepository = TransferRepositoryImpl(sessionDao, receiverDao)
 
         viewModel = HistoryViewModel(
             transferRepository = transferRepository,
@@ -180,6 +185,69 @@ class HistoryViewModelTest {
 
         assertEquals(false, resultSuccess)
         assertTrue(resultMsg?.contains("chưa được khởi tạo") == true)
+    }
+
+    @Test
+    fun testObserveSessionReceivers_returnsReceiversFromRepository() = runBlocking {
+        val receiver = SessionReceiver(
+            sessionId = "sent_001",
+            receiverFingerprint = "fp_recv_99",
+            deviceModel = "Pixel 8",
+            deviceManufacturer = "Google",
+            channel = TransferChannel.DIRECT_LAN,
+            bytesTransferred = 1048576L,
+            totalBytes = 2097152L,
+            status = SessionReceiverStatus.TRANSFERRING
+        )
+        transferRepository.upsertSessionReceiver(receiver)
+
+        val receivers = viewModel.observeSessionReceivers("sent_001").first()
+        assertEquals(1, receivers.size)
+        assertEquals("Pixel 8", receivers[0].deviceModel)
+        assertEquals(SessionReceiverStatus.TRANSFERRING, receivers[0].status)
+    }
+
+    @Test
+    fun testHistoryUiState_withPartiallyCompletedAndExpiredSessions() = runBlocking {
+        transferRepository.createSession(
+            TransferSession(
+                sessionId = "sent_expired",
+                sessionToken = "token_exp",
+                direction = TransferDirection.SENDER,
+                channel = TransferChannel.DIRECT_LAN,
+                status = SessionStatus.EXPIRED,
+                closeReason = "TTL expired",
+                maxReceivers = 3,
+                totalBytes = 1048576L
+            )
+        )
+        transferRepository.createSession(
+            TransferSession(
+                sessionId = "sent_partial",
+                sessionToken = "token_part",
+                direction = TransferDirection.SENDER,
+                channel = TransferChannel.RELAY_E2EE,
+                status = SessionStatus.PARTIALLY_COMPLETED,
+                closeReason = "Stopped by user",
+                maxReceivers = 5,
+                totalBytes = 2097152L
+            )
+        )
+
+        viewModel.loadHistory()
+        val sent = viewModel.uiState.value.sentSessions
+        val expired = sent.firstOrNull { it.sessionId == "sent_expired" }
+        val partial = sent.firstOrNull { it.sessionId == "sent_partial" }
+
+        assertNotNull(expired)
+        assertEquals(SessionStatus.EXPIRED, expired?.status)
+        assertEquals("TTL expired", expired?.closeReason)
+        assertEquals(3, expired?.maxReceivers)
+
+        assertNotNull(partial)
+        assertEquals(SessionStatus.PARTIALLY_COMPLETED, partial?.status)
+        assertEquals("Stopped by user", partial?.closeReason)
+        assertEquals(5, partial?.maxReceivers)
     }
 }
 
