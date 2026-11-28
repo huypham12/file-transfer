@@ -257,6 +257,20 @@ class ReceiverRegistry(
     }
 
     /**
+     * Tổng số máy nhận đã hoàn tất truyền tải thành công (COMPLETED).
+     */
+    fun getCompletedCount(): Int = synchronized(lock) {
+        slots.values.count { it.status == ReceiverSlotStatus.COMPLETED }
+    }
+
+    /**
+     * Kiểm tra xem toàn bộ các slot của phiên đã bị chiếm dụng hết hay chưa.
+     */
+    fun isFull(): Boolean = synchronized(lock) {
+        slots.values.count { it.occupiesSlot } >= maxCapacity
+    }
+
+    /**
      * Kiểm tra phiên có bị bất động (inactivity) quá thời gian timeout hay không.
      * Phiên được coi là inactive nếu không có kết nối ACTIVE nào và thời gian trôi qua kể từ hoạt động
      * cuối cùng của tất cả các slot (hoặc từ khi mở phiên) vượt quá timeoutMs.

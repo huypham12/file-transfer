@@ -31,7 +31,7 @@ class ManageApprovalModeUseCase(
             SecurityAuditLog(
                 sessionId = sessionId,
                 actorDevice = "LOCAL_DEVICE",
-                eventType = AuditEventType.SESSION_APPROVED,
+                eventType = AuditEventType.APPROVAL_MODE_CHANGED,
                 severity = AuditSeverity.INFO,
                 details = "Đã chuyển sang chế độ: $modeDesc"
             )

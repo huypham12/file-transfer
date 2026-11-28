@@ -27,9 +27,12 @@ object AppConstants {
         /** Số lượng khối đệm phân bổ cho mỗi máy nhận đồng thời trong hồ đệm */
         const val BUFFERS_PER_RECEIVER = 4
 
-        /** Sức chứa tối đa của BufferPoolManager (tự động co giãn theo số máy nhận: MAX_SESSION_RECEIVERS x 4) */
+        /** Số lượng máy nhận tối đa được hệ thống hỗ trợ cấp phát buffer (8 máy) */
+        const val MAX_SUPPORTED_SESSION_RECEIVERS = 8
+
+        /** Sức chứa tối đa của BufferPoolManager (tự động co giãn theo số máy nhận: MAX_SUPPORTED_SESSION_RECEIVERS x 4 = 32 khối) */
         val MAX_POOL_CAPACITY: Int
-            get() = FlowControl.MAX_SESSION_RECEIVERS * BUFFERS_PER_RECEIVER
+            get() = MAX_SUPPORTED_SESSION_RECEIVERS * BUFFERS_PER_RECEIVER
 
         /** Kích thước bộ đệm gửi và nhận Socket TCP tầng OS (512 KB) */
         const val SOCKET_BUFFER_BYTES = 512 * 1024
@@ -116,6 +119,9 @@ object AppConstants {
 
         /** Thời gian timeout thăm dò HTTP nội bộ máy ảo (1.5 giây) */
         const val HTTP_PROBE_TIMEOUT_MS = 1500
+
+        /** Thời gian chờ tối đa kiểm chứng khả năng tạo phiên WebSocket Relay (2.5 giây) */
+        const val RELAY_PREFLIGHT_TIMEOUT_MS = 2500L
     }
 
     object Retry {

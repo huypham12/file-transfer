@@ -56,7 +56,8 @@ class CreateSenderSessionUseCase(
         channel: TransferChannel = TransferChannel.DIRECT_LAN,
         relayUrl: String = "",
         streamId: String = "",
-        ttlSeconds: Long = com.filetransfer.app.core.constant.AppConstants.Timeout.QR_TTL_SECONDS
+        ttlSeconds: Long = com.filetransfer.app.core.constant.AppConstants.Timeout.QR_TTL_SECONDS,
+        maxReceivers: Int = com.filetransfer.app.core.constant.AppConstants.FlowControl.MAX_SESSION_RECEIVERS
     ): Result<CreateSenderSessionResult> = withContext(Dispatchers.IO) {
         if (files.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Danh sách tệp tin chia sẻ không được rỗng"))
@@ -119,7 +120,9 @@ class CreateSenderSessionUseCase(
                 tempFilePath = "",
                 expectedSha256 = "",
                 status = SessionStatus.PENDING,
-                startedAt = System.currentTimeMillis()
+                startedAt = System.currentTimeMillis(),
+                maxReceivers = maxReceivers,
+                expiresAt = expiresAt
             )
 
             transferRepository.createSession(session)

@@ -184,11 +184,14 @@ class SessionUseCasesTest {
         )
         transferRepository.createSession(session)
 
-        val manageUseCase = ManageApprovalModeUseCase(transferRepository)
+        val manageUseCase = ManageApprovalModeUseCase(transferRepository, auditRepository)
         manageUseCase("sess_appr_toggle", ApprovalMode.AUTO_ACCEPT)
 
         val updated = transferRepository.getSessionById("sess_appr_toggle")
         assertEquals(ApprovalMode.AUTO_ACCEPT, updated?.approvalMode)
+
+        val logs = auditRepository.getRecentLogs(1).first()
+        assertEquals(AuditEventType.APPROVAL_MODE_CHANGED, logs.first().eventType)
     }
 
     @Test

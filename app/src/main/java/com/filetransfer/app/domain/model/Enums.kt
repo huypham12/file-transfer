@@ -49,7 +49,22 @@ enum class SessionStatus {
     PAUSED,
     VERIFYING,
     COMPLETED,
+    PARTIALLY_COMPLETED,
+    EXPIRED,
     CANCELLED,
+    FAILED
+}
+
+/**
+ * Trạng thái của từng máy nhận tham gia phiên chia sẻ 1-N.
+ */
+enum class SessionReceiverStatus {
+    WAITING_APPROVAL,
+    TRANSFERRING,
+    DISCONNECTED,
+    COMPLETED,
+    REJECTED,
+    REVOKED,
     FAILED
 }
 
@@ -81,6 +96,7 @@ enum class AuditEventType {
     STORAGE_INSUFFICIENT,     // Không đủ bộ nhớ lưu trữ để nhận tệp
     BIOMETRIC_AUTHENTICATED,  // Xác thực sinh trắc học thành công
     BIOMETRIC_FAILED,         // Xác thực sinh trắc học thất bại
+    APPROVAL_MODE_CHANGED,    // Thay đổi chế độ duyệt (Auto/Manual)
     FILE_OPENED,              // Mở tệp tin hoặc thư mục
     CONNECTION_FAILED,        // Lỗi kết nối thiết bị hoặc mạng
     SECURITY_ALERT,           // Báo động an ninh bảo mật

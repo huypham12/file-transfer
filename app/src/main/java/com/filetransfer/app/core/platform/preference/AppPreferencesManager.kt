@@ -16,37 +16,49 @@ enum class ThemeMode {
 }
 
 /**
+ * Giao diện trừu tượng hóa bộ quản lý cấu hình người dùng (IAppPreferencesManager).
+ */
+interface IAppPreferencesManager {
+    val themeMode: StateFlow<ThemeMode>
+    val requireBiometricForOpen: StateFlow<Boolean>
+    val maxSessionReceivers: StateFlow<Int>
+    fun setThemeMode(mode: ThemeMode)
+    fun setRequireBiometricForOpen(required: Boolean)
+    fun setMaxSessionReceivers(count: Int)
+}
+
+/**
  * Trình quản lý cấu hình người dùng lưu trữ bền vững qua Android SharedPreferences.
  * Cung cấp StateFlow cho phép Jetpack Compose tự động recompose tức thời khi cấu hình thay đổi.
  */
-class AppPreferencesManager(context: Context) {
+class AppPreferencesManager(context: Context) : IAppPreferencesManager {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _themeMode = MutableStateFlow(loadThemeMode())
-    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+    override val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
     private val _requireBiometricForOpen = MutableStateFlow(
         prefs.getBoolean(KEY_REQUIRE_BIOMETRIC, true)
     )
-    val requireBiometricForOpen: StateFlow<Boolean> = _requireBiometricForOpen.asStateFlow()
+    override val requireBiometricForOpen: StateFlow<Boolean> = _requireBiometricForOpen.asStateFlow()
 
     private val _maxSessionReceivers = MutableStateFlow(
         prefs.getInt(KEY_MAX_RECEIVERS, AppConstants.FlowControl.MAX_SESSION_RECEIVERS)
     )
-    val maxSessionReceivers: StateFlow<Int> = _maxSessionReceivers.asStateFlow()
+    override val maxSessionReceivers: StateFlow<Int> = _maxSessionReceivers.asStateFlow()
 
-    fun setThemeMode(mode: ThemeMode) {
+    override fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
     }
 
-    fun setRequireBiometricForOpen(required: Boolean) {
+    override fun setRequireBiometricForOpen(required: Boolean) {
         prefs.edit().putBoolean(KEY_REQUIRE_BIOMETRIC, required).apply()
         _requireBiometricForOpen.value = required
     }
 
-    fun setMaxSessionReceivers(count: Int) {
+    override fun setMaxSessionReceivers(count: Int) {
         val validCount = count.coerceIn(1, 10)
         prefs.edit().putInt(KEY_MAX_RECEIVERS, validCount).apply()
         _maxSessionReceivers.value = validCount

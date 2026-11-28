@@ -193,6 +193,7 @@ class SessionApprovalFlowIntegrationTest {
                     // Người dùng bấm "Từ chối"
                     false
                 },
+                serverTimeoutMs = 3000,
                 useTls = false
             )
         }
@@ -241,6 +242,7 @@ class SessionApprovalFlowIntegrationTest {
                 file = sourceFile,
                 sessionId = sessionId,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 3000,
                 useTls = false
             )
         }

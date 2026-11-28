@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.transfer
+package com.filetransfer.app.core.transfer
 
 import com.filetransfer.app.core.platform.network.INetworkMonitor
 import com.filetransfer.app.core.platform.network.NetworkState
@@ -102,6 +102,19 @@ class FakeTransferRepository : ITransferRepository {
     override suspend fun deleteSession(sessionId: String) {
         sessions.remove(sessionId)
     }
+
+    override suspend fun updateSessionChannel(sessionId: String, channel: TransferChannel) {
+        sessions[sessionId]?.let { sessions[sessionId] = it.copy(channel = channel) }
+    }
+
+    override suspend fun closeSessionWithOutcome(sessionId: String, status: SessionStatus, closeReason: String?, errorCode: String?) {
+        sessions[sessionId]?.let { sessions[sessionId] = it.copy(status = status, completedAt = System.currentTimeMillis(), closeReason = closeReason, errorCode = errorCode) }
+    }
+
+    override suspend fun upsertSessionReceiver(receiver: com.filetransfer.app.domain.model.SessionReceiver) {}
+    override fun observeSessionReceivers(sessionId: String): Flow<List<com.filetransfer.app.domain.model.SessionReceiver>> = flowOf(emptyList())
+    override suspend fun getSessionReceivers(sessionId: String): List<com.filetransfer.app.domain.model.SessionReceiver> = emptyList()
+    override suspend fun countCompletedReceivers(sessionId: String): Int = 0
 }
 
 class FakeServiceController : ITransferServiceController {

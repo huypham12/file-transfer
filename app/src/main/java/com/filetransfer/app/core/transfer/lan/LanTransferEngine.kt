@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.transfer.lan
+package com.filetransfer.app.core.transfer.lan
 
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
@@ -83,6 +83,7 @@ class LanTransferEngine(
     private var activeSocket: Socket? = null
     private val activeSockets = java.util.concurrent.ConcurrentHashMap<String, Socket>()
     private val receiverRegistry = ReceiverRegistry(maxCapacity = AppConstants.FlowControl.MAX_SESSION_RECEIVERS)
+    private var activeSessionRegistry: ReceiverRegistry? = null
     private val isPaused = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
 
@@ -109,7 +110,7 @@ class LanTransferEngine(
         } catch (_: Exception) {}
         activeSockets.values.forEach { try { it.close() } catch (_: Exception) {} }
         activeSockets.clear()
-        receiverRegistry.clearAll()
+        getReceiverRegistry().clearAll()
         try {
             activeServerSocket?.close()
         } catch (_: Exception) {}
@@ -120,12 +121,12 @@ class LanTransferEngine(
      * Giải phóng 1 slot trong ReceiverRegistry theo đặc tả kiến trúc v2.2.
      */
     fun revokeReceiver(fingerprint: String): Boolean {
-        val slot = receiverRegistry.revoke(fingerprint) ?: return false
+        val slot = getReceiverRegistry().revoke(fingerprint) ?: return false
         activeSockets.remove(fingerprint)?.let { try { it.close() } catch (_: Exception) {} }
         return true
     }
 
-    fun getReceiverRegistry(): ReceiverRegistry = receiverRegistry
+    fun getReceiverRegistry(): ReceiverRegistry = activeSessionRegistry ?: receiverRegistry
 
     private fun parseHexOrBytes(hexOrStr: String): ByteArray {
         return try {
@@ -162,11 +163,14 @@ class LanTransferEngine(
         callback: TransferProgressCallback? = null,
         onClientProgress: ((DeviceProfile, Long, Long, Long) -> Unit)? = null,
         onClientCompleted: ((DeviceProfile) -> Unit)? = null,
-        onClientFailed: ((DeviceProfile, Throwable) -> Unit)? = null
+        onClientFailed: ((DeviceProfile, Throwable) -> Unit)? = null,
+        sharedRegistry: ReceiverRegistry? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         require(file.exists() && (file.isFile || file.isDirectory)) { "Tệp hoặc thư mục nguồn không tồn tại: ${file.absolutePath}" }
 
-        receiverRegistry.reset(newCapacity = maxReceivers)
+        activeSessionRegistry = sharedRegistry
+        val registry = getReceiverRegistry()
+        registry.reset(newCapacity = maxReceivers)
         isCancelled.set(false)
         isPaused.set(false)
         currentState = TransferEngineState.CONNECTING
@@ -188,101 +192,73 @@ class LanTransferEngine(
                 serverSocket.soTimeout = serverTimeoutMs
             }
 
-            if (maxReceivers <= 1) {
-                val socket = try {
-                    serverSocket.accept().also { activeSocket = it }
-                } catch (e: java.net.SocketTimeoutException) {
-                    currentState = TransferEngineState.FAILED
-                    callback?.onStateChanged(currentState)
-                    callback?.onError(ErrorCode.ERR_SERVER_TIMEOUT, DomainError.ServerTimeout.technicalMessage)
-                    return@withContext Result.failure(e)
-                }
+            // Chế độ 1-N Đa người nhận (Kiến trúc v2.2 - Cấp phát Semaphore theo số lượng máy nhận maxReceivers)
+            val clientSemaphore = Semaphore(permits = maxReceivers.coerceAtLeast(1))
+            val lastSuccessSha = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val lastError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
 
-                return@withContext handleSenderClient(
-                    socket = socket,
-                    sessionToken = sessionToken,
-                    file = file,
-                    sessionId = sessionId,
-                    expectedSha256 = expectedSha256,
-                    approvalMode = approvalMode,
-                    onDeviceApproval = onDeviceApproval,
-                    onPeerConnected = onPeerConnected,
-                    callback = callback,
-                    onClientProgress = onClientProgress,
-                    onClientCompleted = onClientCompleted,
-                    onClientFailed = onClientFailed
-                )
-            } else {
-                // Chế độ 1-N Đa người nhận (Kiến trúc v2.2 - Cấp phát Semaphore theo số lượng máy nhận maxReceivers)
-                val clientSemaphore = Semaphore(permits = maxReceivers)
-                val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
-                val lastSuccessSha = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                val lastError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-
-                coroutineScope {
-                    // Giám sát thời gian chờ không hoạt động (Inactivity Timeout 15 phút)
-                    val inactivityJob = launch(Dispatchers.IO) {
-                        while (isActive && !isCancelled.get()) {
-                            delay(5000L)
-                            if (receiverRegistry.isSessionInactive(AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS)) {
-                                cancel()
-                                break
-                            }
+            coroutineScope {
+                // Giám sát thời gian chờ không hoạt động (Inactivity Timeout 15 phút)
+                val inactivityJob = launch(Dispatchers.IO) {
+                    while (isActive && !isCancelled.get()) {
+                        delay(5000L)
+                        if (registry.isSessionInactive(AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS)) {
+                            cancel()
+                            break
                         }
                     }
+                }
 
-                    try {
-                        while (isActive && !isCancelled.get() && completedCount.get() < maxReceivers) {
-                            val clientSocket = try {
-                                serverSocket.accept()
-                            } catch (e: Exception) {
-                                if (isCancelled.get() || completedCount.get() > 0 || receiverRegistry.getOccupiedCount() > 0) break
-                                currentState = TransferEngineState.FAILED
-                                callback?.onStateChanged(currentState)
-                                lastError.set(e)
-                                break
-                            }
+                try {
+                    while (isActive && !isCancelled.get() && registry.getCompletedCount() < maxReceivers) {
+                        val clientSocket = try {
+                            serverSocket.accept().also { activeSocket = it }
+                        } catch (e: Exception) {
+                            if (isCancelled.get() || registry.getCompletedCount() > 0 || registry.getOccupiedCount() > 0) break
+                            currentState = TransferEngineState.FAILED
+                            callback?.onStateChanged(currentState)
+                            lastError.set(e)
+                            break
+                        }
 
-                            // Chấp nhận socket ngay lập tức để thực hiện Handshake và Admission Check,
-                            // không bị phong tỏa bởi clientSemaphore ở bước accept().
-                            launch(Dispatchers.IO) {
-                                val res = handleSenderClient(
-                                    socket = clientSocket,
-                                    sessionToken = sessionToken,
-                                    file = file,
-                                    sessionId = sessionId,
-                                    expectedSha256 = expectedSha256,
-                                    approvalMode = approvalMode,
-                                    onDeviceApproval = onDeviceApproval,
-                                    onPeerConnected = onPeerConnected,
-                                    callback = callback,
-                                    onClientProgress = onClientProgress,
-                                    onClientCompleted = onClientCompleted,
-                                    onClientFailed = onClientFailed,
-                                    clientSemaphore = clientSemaphore
-                                )
-                                if (res.isSuccess) {
-                                    val count = completedCount.incrementAndGet()
-                                    lastSuccessSha.set(res.getOrNull())
-                                    if (count >= maxReceivers) {
-                                        try { serverSocket.close() } catch (_: Exception) {}
-                                    }
-                                } else {
-                                    lastError.set(res.exceptionOrNull())
+                        // Chấp nhận socket ngay lập tức để thực hiện Handshake và Admission Check,
+                        // không bị phong tỏa bởi clientSemaphore ở bước accept().
+                        launch(Dispatchers.IO) {
+                            val res = handleSenderClient(
+                                socket = clientSocket,
+                                sessionToken = sessionToken,
+                                file = file,
+                                sessionId = sessionId,
+                                expectedSha256 = expectedSha256,
+                                approvalMode = approvalMode,
+                                onDeviceApproval = onDeviceApproval,
+                                onPeerConnected = onPeerConnected,
+                                callback = callback,
+                                onClientProgress = onClientProgress,
+                                onClientCompleted = onClientCompleted,
+                                onClientFailed = onClientFailed,
+                                clientSemaphore = clientSemaphore
+                            )
+                            if (res.isSuccess) {
+                                lastSuccessSha.set(res.getOrNull())
+                                if (registry.getCompletedCount() >= maxReceivers) {
+                                    try { serverSocket.close() } catch (_: Exception) {}
                                 }
+                            } else {
+                                lastError.set(res.exceptionOrNull())
                             }
                         }
-                    } finally {
-                        inactivityJob.cancel()
                     }
+                } finally {
+                    inactivityJob.cancel()
                 }
+            }
 
-                val finalSha = lastSuccessSha.get()
-                if (finalSha != null) {
-                    Result.success(finalSha)
-                } else {
-                    Result.failure(lastError.get() ?: IOException("Không có máy nhận nào hoàn tất truyền tải"))
-                }
+            val finalSha = lastSuccessSha.get()
+            if (finalSha != null) {
+                Result.success(finalSha)
+            } else {
+                Result.failure(lastError.get() ?: IOException("Không có máy nhận nào hoàn tất truyền tải"))
             }
         } catch (e: Exception) {
             currentState = if (isCancelled.get()) TransferEngineState.CANCELLED else TransferEngineState.FAILED
@@ -292,10 +268,11 @@ class LanTransferEngine(
             try { activeSocket?.close() } catch (_: Exception) {}
             activeSockets.values.forEach { try { it.close() } catch (_: Exception) {} }
             activeSockets.clear()
-            receiverRegistry.clearAll()
+            getReceiverRegistry().clearAll()
             try { serverSocket.close() } catch (_: Exception) {}
             activeSocket = null
             activeServerSocket = null
+            activeSessionRegistry = null
         }
     }
 
@@ -360,7 +337,7 @@ class LanTransferEngine(
             peerProfile = profile
 
             // 2. Thẩm định giới hạn 5 thiết bị (Admission Check) qua ReceiverRegistry
-            val admission = receiverRegistry.requestAdmission(
+            val admission = getReceiverRegistry().requestAdmission(
                 profile = profile,
                 initialStatus = if (approvalMode == ApprovalMode.MANUAL_APPROVAL) ReceiverSlotStatus.PENDING else ReceiverSlotStatus.ACTIVE
             )
@@ -414,7 +391,7 @@ class LanTransferEngine(
 
                 val isApproved = onDeviceApproval?.invoke(profile) ?: false
                 if (!isApproved) {
-                    receiverRegistry.revoke(profile.fingerprint)
+                    getReceiverRegistry().revoke(profile.fingerprint)
                     val rejectFrame = serializer.buildConnectAcceptedFrame(
                         streamId,
                         ConnectAcceptedPayload(
@@ -478,7 +455,7 @@ class LanTransferEngine(
 
             // 6. Quản lý việc truyền dữ liệu qua clientSemaphore và ReceiverRegistry
             val executeTransfer: suspend () -> Result<String> = {
-                receiverRegistry.markActive(profile.fingerprint, socket, coroutineContext[Job], connectionGen)
+                getReceiverRegistry().markActive(profile.fingerprint, socket, coroutineContext[Job], connectionGen)
 
                 currentState = TransferEngineState.TRANSFERRING
                 callback?.onStateChanged(currentState)
@@ -521,7 +498,7 @@ class LanTransferEngine(
                                 ChunkFrame.TYPE_CHUNK_ACK -> {
                                     val ack = ChunkAckPayload.fromBytes(ackOrVerifyFrame.payload)
                                     sessionDao?.updateCheckpoint(sessionId, ack.confirmedOffset)
-                                    receiverRegistry.updateLastActivity(profile.fingerprint)
+                                    getReceiverRegistry().updateLastActivity(profile.fingerprint)
                                 }
                                 ChunkFrame.TYPE_VERIFY_RESULT -> {
                                     val res = VerifyResultPayload.fromBytes(ackOrVerifyFrame.payload)
@@ -619,14 +596,14 @@ class LanTransferEngine(
 
                     val verifyResult = verifyResultDeferred.await()
                     if (verifyResult.isSuccess) {
-                        receiverRegistry.markCompleted(profile.fingerprint)
+                        getReceiverRegistry().markCompleted(profile.fingerprint)
                         currentState = TransferEngineState.COMPLETED
                         callback?.onStateChanged(currentState)
                         callback?.onCompleted(sessionId, verifyResult.actualSha256)
                         peerProfile?.let { prof -> onClientCompleted?.invoke(prof) }
                         Result.success(verifyResult.actualSha256)
                     } else {
-                        receiverRegistry.markFailed(profile.fingerprint)
+                        getReceiverRegistry().markFailed(profile.fingerprint)
                         currentState = TransferEngineState.FAILED
                         callback?.onStateChanged(currentState)
                         val err = "Máy nhận thông báo thất bại: mã băm thực tế ${verifyResult.actualSha256}"
@@ -660,7 +637,7 @@ class LanTransferEngine(
         } finally {
             peerProfile?.let { prof ->
                 activeSockets.remove(prof.fingerprint)
-                receiverRegistry.markDisconnected(prof.fingerprint, connectionGen)
+                getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
             }
             try { socket.close() } catch (_: Exception) {}
         }

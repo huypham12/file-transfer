@@ -160,4 +160,42 @@ class ReceiverRegistryTest {
         Thread.sleep(10)
         assertTrue(registry.isSessionInactive(5L))
     }
+
+    @Test
+    fun `getCompletedCount tracks completed devices accurately`() {
+        assertEquals(0, registry.getCompletedCount())
+        assertFalse(registry.isFull())
+
+        registry.requestAdmission(createProfile(1))
+        registry.requestAdmission(createProfile(2))
+        registry.markCompleted("fingerprint_1")
+
+        assertEquals(1, registry.getCompletedCount())
+        assertFalse(registry.isFull())
+
+        registry.markCompleted("fingerprint_2")
+        assertEquals(2, registry.getCompletedCount())
+    }
+
+    @Test
+    fun `single receiver session limits strictly to 1 slot`() {
+        val singleRegistry = ReceiverRegistry(maxCapacity = 1)
+        val p1 = createProfile(1)
+        val p2 = createProfile(2)
+
+        val res1 = singleRegistry.requestAdmission(p1)
+        assertTrue(res1 is AdmissionResult.Admitted)
+        assertTrue(singleRegistry.isFull())
+
+        val res2 = singleRegistry.requestAdmission(p2)
+        assertTrue(res2 is AdmissionResult.SessionFull)
+
+        // If p1 is revoked, p2 can be admitted
+        singleRegistry.revoke(p1.fingerprint)
+        assertFalse(singleRegistry.isFull())
+
+        val res2Retry = singleRegistry.requestAdmission(p2)
+        assertTrue(res2Retry is AdmissionResult.Admitted)
+        assertTrue(singleRegistry.isFull())
+    }
 }

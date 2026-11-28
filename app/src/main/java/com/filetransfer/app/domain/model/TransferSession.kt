@@ -38,7 +38,10 @@ data class TransferSession(
     val status: SessionStatus = SessionStatus.PENDING,
     val errorCode: String? = null,
     val startedAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    val maxReceivers: Int = 5,
+    val expiresAt: Long = 0L,
+    val closeReason: String? = null
 ) {
     val progressPercent: Float
         get() = when {

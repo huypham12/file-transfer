@@ -1,7 +1,9 @@
 package com.filetransfer.app.domain.repository
 
 import com.filetransfer.app.domain.model.ApprovalMode
+import com.filetransfer.app.domain.model.SessionReceiver
 import com.filetransfer.app.domain.model.SessionStatus
+import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferSession
 import kotlinx.coroutines.flow.Flow
 
@@ -19,6 +21,14 @@ interface ITransferRepository {
     suspend fun updateApprovalMode(sessionId: String, mode: ApprovalMode)
     suspend fun updatePeerInfo(sessionId: String, peerModel: String, peerFingerprint: String)
     suspend fun updateSessionFile(sessionId: String, filePath: String)
+    suspend fun updateSessionChannel(sessionId: String, channel: TransferChannel)
     suspend fun updateSessionStatus(sessionId: String, status: SessionStatus, errorCode: String? = null)
+    suspend fun closeSessionWithOutcome(sessionId: String, status: SessionStatus, closeReason: String? = null, errorCode: String? = null)
     suspend fun deleteSession(sessionId: String)
+
+    // Session Receivers
+    suspend fun upsertSessionReceiver(receiver: SessionReceiver)
+    fun observeSessionReceivers(sessionId: String): Flow<List<SessionReceiver>>
+    suspend fun getSessionReceivers(sessionId: String): List<SessionReceiver>
+    suspend fun countCompletedReceivers(sessionId: String): Int
 }

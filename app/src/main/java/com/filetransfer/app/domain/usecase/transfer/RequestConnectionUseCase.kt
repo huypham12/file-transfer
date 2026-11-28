@@ -140,15 +140,19 @@ class RequestConnectionUseCase(
                 rawError.contains("No route to host", ignoreCase = true) ||
                 rawError.contains("CONNECT_ERROR", ignoreCase = true)
 
+        val hasRelayCandidate = payload.relayUrl.isNotBlank() || NetworkConfig.configuredRelayHost.isNotBlank()
+
         // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (FAILOVER SANG RELAY SERVER)
-        if (isNetworkUnreachable && effectiveRelay != null) {
+        if (isNetworkUnreachable && effectiveRelay != null && hasRelayCandidate) {
+            transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.RELAY_E2EE)
+            callback?.onStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING)
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = payload.sessionId,
                     actorDevice = myProfile.model,
                     eventType = AuditEventType.DEVICE_CONNECTED,
                     severity = AuditSeverity.WARNING,
-                    details = "Kết nối trực tiếp không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng..."
+                    details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
             return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback)
@@ -162,6 +166,7 @@ class RequestConnectionUseCase(
 
         val friendlyDetails = when {
             isRejected -> "Yêu cầu kết nối đã bị người gửi từ chối."
+            isNetworkUnreachable && !hasRelayCandidate -> "Không thể kết nối với người gửi qua mạng Wi-Fi LAN và mã chia sẻ không có cấu hình máy chủ Relay dự phòng. Vui lòng kiểm tra hai máy có cùng kết nối vào một mạng Wi-Fi."
             else -> "Không thể kết nối với thiết bị. Vui lòng kiểm tra lại mạng và thử lại."
         }
 
@@ -280,7 +285,16 @@ class RequestConnectionUseCase(
                 Result.failure(IOException("Không thể nhận tệp qua Relay Server (kết nối thất bại hoặc tệp lỗi)"))
             }
         } catch (e: Exception) {
-            transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.FAILED, errorCode = e.message)
+            val isCancelled = e is java.util.concurrent.CancellationException ||
+                    e.message?.contains("CANCEL", ignoreCase = true) == true ||
+                    e.message?.contains("hủy", ignoreCase = true) == true
+            val isRejected = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
+                    e.message?.contains("0x102") == true
+            val finalStatus = when {
+                isCancelled || isRejected -> SessionStatus.CANCELLED
+                else -> SessionStatus.FAILED
+            }
+            transferRepository.updateSessionStatus(payload.sessionId, finalStatus, errorCode = e.message)
             Result.failure(e)
         }
     }

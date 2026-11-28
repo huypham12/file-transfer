@@ -29,6 +29,7 @@ import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.data.local.db.dao.TransferSessionDao
 import com.filetransfer.app.domain.model.DeviceProfile
+import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.TransferSession
 import kotlinx.coroutines.CompletableDeferred
@@ -39,7 +40,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import java.util.UUID
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -92,6 +95,16 @@ class RelayClientEngine(
     fun cancel() {
         isCancelled.set(true)
         currentState = TransferEngineState.CANCELLED
+        try {
+            activeConnection?.let { conn ->
+                val cancelPayload = ControlSignalPayload(
+                    command = ControlSignalPayload.CMD_CANCEL,
+                    reasonCode = 0
+                )
+                val cancelFrame = serializer.buildControlSignalFrame(1, cancelPayload)
+                conn.sendBinary(serializeFrame(cancelFrame))
+            }
+        } catch (_: Exception) {}
         activeConnection?.close(1000, "Người dùng đã hủy phiên")
         activePartFile?.let {
             try {
@@ -109,6 +122,55 @@ class RelayClientEngine(
     private fun parseFrame(bytes: ByteArray): ChunkFrame {
         val bais = ByteArrayInputStream(bytes)
         return parser.parseNextFrame(bais) ?: throw IOException("Khung tin nhị phân không hợp lệ hoặc bị cắt cụt")
+    }
+
+    /**
+     * Kiểm chứng khả năng hoạt động thực tế của một Relay Server:
+     * Mở kết nối WebSocket, gửi bản tin ATTACH_STREAM thử nghiệm và xác nhận phản hồi ATTACHED,
+     * sau đó đóng kết nối ngay để máy chủ giải phóng kênh khỏi RAM.
+     */
+    suspend fun verifyRelayCapability(
+        relayWsUrl: String,
+        timeoutMs: Long = AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (relayWsUrl.isBlank()) return@withContext false
+        val probeConn = RelayWebSocketConnection(okHttpClient)
+        try {
+            withTimeout(timeoutMs) {
+                probeConn.connect(relayWsUrl, timeoutMs)
+                val probeReq = AttachStreamRequest(
+                    streamId = "probe-${UUID.randomUUID()}",
+                    role = "SENDER",
+                    ttlSeconds = 10
+                )
+                probeConn.sendText(probeReq.toJson())
+                val respStr = probeConn.receiveText(timeoutMs)
+                val resp = AttachStreamResponse.fromJson(respStr)
+                resp.isSuccess
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                probeConn.close(1000, "Probe complete")
+            } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Duyệt tuần tự danh sách Relay ứng viên theo thứ tự ưu tiên (Default -> Backup)
+     * và trả về URL đầu tiên xác nhận có thể tạo phiên WebSocket thành công.
+     */
+    suspend fun selectAvailableRelay(
+        candidates: List<String>,
+        timeoutMs: Long = AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
+    ): String? {
+        for (url in candidates) {
+            if (verifyRelayCapability(url, timeoutMs)) {
+                return url
+            }
+        }
+        return null
     }
 
     /**
@@ -158,6 +220,8 @@ class RelayClientEngine(
                     throw e
                 }
                 val delayMs = backoffDelays.getOrElse(attempt - 1) { 4000L }
+                currentState = TransferEngineState.RECONNECTING
+                callback?.onStateChanged(currentState)
                 callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "Mất kết nối tới Relay. Thử lại sau ${delayMs / 1000} giây (Lần $attempt/$maxRetries)...")
                 delay(delayMs)
             }
@@ -258,7 +322,29 @@ class RelayClientEngine(
                 throw SecurityException("Bên nhận mang session token không hợp lệ")
             }
             if (peerValidator != null) {
-                val isApproved = peerValidator.invoke(peerAuthPayload)
+                val isApproved = try {
+                    peerValidator.invoke(peerAuthPayload)
+                } catch (e: DomainError.SessionFull) {
+                    try {
+                        val alertPayload = ErrorAlertPayload(
+                            errorCode = ErrorCode.ERR_SESSION_FULL,
+                            errorMessage = "Phiên chia sẻ đã đủ số lượng máy nhận tối đa (${e.maxCapacity} máy)."
+                        )
+                        val alertFrame = serializer.buildErrorAlertFrame(streamIdInt, alertPayload)
+                        connection.sendBinary(serializeFrame(alertFrame))
+                    } catch (_: Exception) {}
+                    throw IOException("${ErrorCode.ERR_SESSION_FULL}: Phiên chia sẻ đã đầy (${e.maxCapacity} máy)")
+                } catch (e: DomainError) {
+                    try {
+                        val alertPayload = ErrorAlertPayload(
+                            errorCode = e.code,
+                            errorMessage = "Yêu cầu kết nối của bạn đã bị người gửi từ chối."
+                        )
+                        val alertFrame = serializer.buildErrorAlertFrame(streamIdInt, alertPayload)
+                        connection.sendBinary(serializeFrame(alertFrame))
+                    } catch (_: Exception) {}
+                    throw SecurityException("${e.code}: Người gửi đã từ chối yêu cầu kết nối từ thiết bị ${peerAuthPayload.deviceModel}")
+                }
                 if (!isApproved) {
                     try {
                         val alertPayload = ErrorAlertPayload(
@@ -506,6 +592,8 @@ class RelayClientEngine(
                     throw e
                 }
                 val delayMs = backoffDelays.getOrElse(attempt - 1) { 4000L }
+                currentState = TransferEngineState.RECONNECTING
+                callback?.onStateChanged(currentState)
                 callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "Mất kết nối tới Relay. Thử lại sau ${delayMs / 1000} giây (Lần $attempt/$maxRetries)...")
                 delay(delayMs)
             }

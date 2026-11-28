@@ -7,6 +7,7 @@ import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.SessionStatus
+import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
 import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.repository.IAuditRepository
@@ -167,6 +168,12 @@ class ResumeTransferE2ETest {
             }
 
             override suspend fun deleteSession(sessionId: String) {}
+            override suspend fun updateSessionChannel(sessionId: String, channel: TransferChannel) {}
+            override suspend fun closeSessionWithOutcome(sessionId: String, status: SessionStatus, closeReason: String?, errorCode: String?) {}
+            override suspend fun upsertSessionReceiver(receiver: com.filetransfer.app.domain.model.SessionReceiver) {}
+            override fun observeSessionReceivers(sessionId: String): Flow<List<com.filetransfer.app.domain.model.SessionReceiver>> = flowOf(emptyList())
+            override suspend fun getSessionReceivers(sessionId: String): List<com.filetransfer.app.domain.model.SessionReceiver> = emptyList()
+            override suspend fun countCompletedReceivers(sessionId: String): Int = 0
         }
 
         val mockAuditRepo = object : IAuditRepository {

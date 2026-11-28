@@ -6,6 +6,7 @@ package com.filetransfer.app.core.transfer
 enum class TransferEngineState {
     IDLE,
     CONNECTING,
+    RECONNECTING,
     HANDSHAKING,
     WAITING_APPROVAL,
     TRANSFERRING,

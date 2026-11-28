@@ -30,6 +30,7 @@ object NetworkConfig {
     const val EMULATOR_LOOPBACK_HOST = AppConstants.Network.DEFAULT_LOOPBACK_HOST
     const val DEFAULT_FALLBACK_IP = AppConstants.Network.DEFAULT_FALLBACK_IP
     val DEFAULT_PRODUCTION_RELAY_HOST: String = BuildConfig.DEFAULT_RELAY_HOST
+    val BACKUP_PRODUCTION_RELAY_HOST: String = BuildConfig.BACKUP_RELAY_HOST
 
     // =========================================================================
     // 3. ENDPOINTS MÁY CHỦ ZERO-KNOWLEDGE RELAY
@@ -77,7 +78,7 @@ object NetworkConfig {
     }
 
     /**
-     * Lưu địa chỉ IP Relay Server vào SharedPreferences.
+     * Lưu địa chỉ IP/URL Relay Server tùy chỉnh vào SharedPreferences (Developer Options).
      */
     fun saveConfiguredRelayHost(context: Context, host: String) {
         val cleanHost = host.trim()
@@ -89,8 +90,19 @@ object NetworkConfig {
     }
 
     /**
+     * Xóa địa chỉ Relay tùy chỉnh để khôi phục về chế độ tự động (Zero-Config).
+     */
+    fun clearConfiguredRelayHost(context: Context) {
+        configuredRelayHost = ""
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().remove(KEY_RELAY_HOST).apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
      * Tự động truy vấn Relay Server tại 10.0.2.2:8080/health để lấy IP Wi-Fi thật của máy tính khi chạy trên máy ảo.
-     * Hoàn toàn tự động, ngầm trong suốt, người dùng không cần biết hay gõ IP.
+     * Chỉ lưu vào [detectedHostLanIp] để nhúng vào mã QR, không ghi đè cấu hình Developer Override.
      */
     suspend fun autoDetectRelayHostFromEmulator(): String? = withContext(Dispatchers.IO) {
         if (!isEmulator()) return@withContext null
@@ -105,9 +117,6 @@ object NetworkConfig {
                 val detectedIp = json.optString("hostIp", "").trim()
                 if (detectedIp.isNotBlank()) {
                     detectedHostLanIp = detectedIp
-                    if (configuredRelayHost.isBlank()) {
-                        configuredRelayHost = detectedIp
-                    }
                     return@withContext detectedIp
                 }
             }
@@ -116,33 +125,129 @@ object NetworkConfig {
     }
 
     /**
+     * Chuẩn hóa chuỗi Host/IP/URL thành WebSocket URL đầy đủ cho Relay Server.
+     */
+    fun formatRelayUrl(rawHost: String, endpoint: String = RELAY_STREAM_ENDPOINT): String {
+        val trimmed = rawHost.trim()
+        if (trimmed.isBlank()) return ""
+
+        val cleanEndpoint = endpoint.trimStart('/')
+        val isHttpsOrWss = trimmed.startsWith("wss://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+
+        val withoutScheme = trimmed
+            .removePrefix("wss://")
+            .removePrefix("ws://")
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trimEnd('/')
+
+        val hostPortPart = if (withoutScheme.contains("/")) {
+            withoutScheme.substringBefore("/")
+        } else {
+            withoutScheme
+        }
+        if (hostPortPart.isBlank()) return ""
+
+        val scheme = if (isHttpsOrWss || hostPortPart.endsWith(":443") ||
+            (!hostPortPart.contains(":") && !isIpAddressOrLocalhost(hostPortPart))
+        ) {
+            "wss"
+        } else {
+            "ws"
+        }
+
+        val hostWithPort = when {
+            hostPortPart.contains(":") -> hostPortPart
+            scheme == "wss" -> hostPortPart
+            else -> "$hostPortPart:$DEFAULT_RELAY_PORT"
+        }
+        return "$scheme://$hostWithPort/$cleanEndpoint"
+    }
+
+    private fun isIpAddressOrLocalhost(host: String): Boolean {
+        return host.equals("localhost", ignoreCase = true) ||
+            host.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))
+    }
+
+    /**
+     * Trả về danh sách Relay URL ứng viên theo thứ tự ưu tiên (Zero-Config Discovery):
+     * 1. Custom Developer Override (nếu có)
+     * 2. Emulator Loopback 10.0.2.2 (nếu chạy trên máy ảo)
+     * 3. Default Relay
+     * 4. Backup Relay
+     */
+    fun getRelayCandidateUrls(endpoint: String = RELAY_STREAM_ENDPOINT): List<String> {
+        if (configuredRelayHost.isNotBlank()) {
+            val customUrl = formatRelayUrl(configuredRelayHost, endpoint)
+            return if (customUrl.isNotBlank()) listOf(customUrl) else emptyList()
+        }
+
+        val candidates = linkedSetOf<String>()
+        val emulator = isEmulator()
+
+        if (emulator) {
+            candidates.add("ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint")
+        }
+
+        val defaultHost = DEFAULT_PRODUCTION_RELAY_HOST.trim()
+        if (defaultHost.isNotBlank() && (emulator || !defaultHost.startsWith(EMULATOR_LOOPBACK_HOST))) {
+            formatRelayUrl(defaultHost, endpoint).takeIf { it.isNotBlank() }?.let {
+                candidates.add(it)
+            }
+        }
+
+        val backupHost = BACKUP_PRODUCTION_RELAY_HOST.trim()
+        if (backupHost.isNotBlank() && (emulator || !backupHost.startsWith(EMULATOR_LOOPBACK_HOST))) {
+            formatRelayUrl(backupHost, endpoint).takeIf { it.isNotBlank() }?.let {
+                candidates.add(it)
+            }
+        }
+
+        return candidates.toList()
+    }
+
+    /**
+     * Ánh xạ URL Relay đã được xác thực phía Sender sang URL nhúng vào mã QR cho Receiver.
+     * Nếu Sender là máy ảo sử dụng 10.0.2.2 và đã phát hiện IP LAN thật của máy host,
+     * đổi sang IP LAN thật để điện thoại bên ngoài có thể kết nối tới.
+     */
+    fun resolveQrRelayUrl(verifiedSenderUrl: String, endpoint: String = RELAY_STREAM_ENDPOINT): String {
+        val trimmed = verifiedSenderUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (isEmulator() && trimmed.contains(EMULATOR_LOOPBACK_HOST) && detectedHostLanIp.isNotBlank()) {
+            return formatRelayUrl(detectedHostLanIp, endpoint)
+        }
+        return trimmed
+    }
+
+    /**
      * Xác định URL Relay Server chuẩn cho bên gửi kết nối vào.
      */
     fun resolveRelayUrlForSender(endpoint: String = RELAY_STREAM_ENDPOINT): String {
+        if (configuredRelayHost.isNotBlank()) {
+            return formatRelayUrl(configuredRelayHost, endpoint)
+        }
         if (isEmulator()) {
             return "ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint"
         }
-        val targetHost = configuredRelayHost.ifBlank { DEFAULT_PRODUCTION_RELAY_HOST }
-        val scheme = if (targetHost.startsWith("wss://") || targetHost.endsWith(":443")) "wss" else "ws"
-        val hostWithPort = if (targetHost.contains(":")) targetHost else "$targetHost:$DEFAULT_RELAY_PORT"
-        val cleanHost = hostWithPort.removePrefix("ws://").removePrefix("wss://")
-        return "$scheme://$cleanHost/$endpoint"
+        return getRelayCandidateUrls(endpoint).firstOrNull()
+            ?: formatRelayUrl(DEFAULT_PRODUCTION_RELAY_HOST, endpoint)
     }
 
     /**
      * Xác định URL Relay Server nhúng vào mã QR để máy nhận quét và kết nối tới.
      */
     fun resolveRelayUrlForQr(endpoint: String = RELAY_STREAM_ENDPOINT): String {
+        if (configuredRelayHost.isNotBlank()) {
+            return formatRelayUrl(configuredRelayHost, endpoint)
+        }
         val host = when {
-            configuredRelayHost.isNotBlank() -> configuredRelayHost
             detectedHostLanIp.isNotBlank() -> detectedHostLanIp
             isEmulator() -> EMULATOR_LOOPBACK_HOST
             else -> DEFAULT_PRODUCTION_RELAY_HOST
         }
-        val scheme = if (host == DEFAULT_PRODUCTION_RELAY_HOST || host.endsWith(":443")) "wss" else "ws"
-        val hostWithPort = if (host.contains(":")) host else "$host:$DEFAULT_RELAY_PORT"
-        val cleanHost = hostWithPort.removePrefix("ws://").removePrefix("wss://")
-        return "$scheme://$cleanHost/$endpoint"
+        return formatRelayUrl(host, endpoint)
     }
 
     /**
@@ -155,9 +260,14 @@ object NetworkConfig {
             return resolveRelayUrlForSender(endpoint)
         }
         if (isEmulator()) {
-            // Trên máy ảo, nếu URL trỏ về localhost hoặc IP Wi-Fi của chính máy host thì đổi sang 10.0.2.2
+            val backupHostOnly = BACKUP_PRODUCTION_RELAY_HOST.trim()
+                .removePrefix("ws://").removePrefix("wss://")
+                .removePrefix("http://").removePrefix("https://")
+                .substringBefore(":").substringBefore("/")
+            // Trên máy ảo, nếu URL trỏ về localhost hoặc IP Wi-Fi của máy host thì đổi sang 10.0.2.2
             if (trimmed.contains("127.0.0.1") || trimmed.contains("localhost") ||
-                (detectedHostLanIp.isNotBlank() && trimmed.contains(detectedHostLanIp))
+                (detectedHostLanIp.isNotBlank() && trimmed.contains(detectedHostLanIp)) ||
+                (backupHostOnly.isNotBlank() && isIpAddressOrLocalhost(backupHostOnly) && trimmed.contains(backupHostOnly))
             ) {
                 return "ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint"
             }

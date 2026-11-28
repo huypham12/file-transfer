@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.transfer.relay
+package com.filetransfer.app.core.transfer.relay
 
 import com.filetransfer.app.core.network.relay.AttachStreamRequest
 import com.filetransfer.app.core.network.relay.AttachStreamResponse
@@ -591,6 +591,8 @@ class RelayClientEngineIntegrationTest {
             override fun getActiveSessions(): kotlinx.coroutines.flow.Flow<List<com.filetransfer.app.data.local.db.entity.TransferSessionEntity>> = kotlinx.coroutines.flow.emptyFlow()
             override fun getAllSessions(): kotlinx.coroutines.flow.Flow<List<com.filetransfer.app.data.local.db.entity.TransferSessionEntity>> = kotlinx.coroutines.flow.emptyFlow()
             override suspend fun deleteSession(sessionId: String): Int = 1
+            override suspend fun updateSessionChannel(sessionId: String, channel: String): Int = 1
+            override suspend fun closeSessionWithOutcome(sessionId: String, status: String, completedAt: Long?, closeReason: String?, errorCode: String?): Int = 1
         }
 
         val senderSession = TransferSession(
@@ -936,5 +938,117 @@ class RelayClientEngineIntegrationTest {
             receiverErrorMessage.contains("từ chối", ignoreCase = true) ||
                 (receiverEx as Exception).message?.contains("từ chối", ignoreCase = true) == true
         )
+    }
+
+    @Test
+    fun testVerifyRelayCapability_attached_returnsTrue() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val engine = RelayClientEngine()
+
+        val result = engine.verifyRelayCapability(relayUrl, timeoutMs = 2000L)
+        assertTrue("Relay trả ATTACHED phải xác nhận khả dụng", result)
+    }
+
+    @Test
+    fun testVerifyRelayCapability_unreachableOrError_returnsFalse() = runBlocking {
+        mockWebServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        webSocket.send(AttachStreamResponse(status = "ERROR", message = "Quá tải").toJson())
+                    }
+                })
+            }
+        }
+        val errorUrl = mockWebServer.url("/v1/stream").toString()
+        val engine = RelayClientEngine()
+
+        assertFalse("Relay trả ERROR phải bị từ chối", engine.verifyRelayCapability(errorUrl, timeoutMs = 1500L))
+        assertFalse("Relay URL không tồn tại phải trả false", engine.verifyRelayCapability("ws://127.0.0.1:1/v1/stream", timeoutMs = 500L))
+    }
+
+    @Test
+    fun testSelectAvailableRelay_skipsDeadAndSelectsBackup() = runBlocking {
+        setupMockRelayServer()
+        val liveBackupUrl = mockWebServer.url("/v1/stream").toString()
+        val deadPrimaryUrl = "ws://127.0.0.1:1/v1/stream"
+        val engine = RelayClientEngine()
+
+        val selected = engine.selectAvailableRelay(
+            candidates = listOf(deadPrimaryUrl, liveBackupUrl),
+            timeoutMs = 1500L
+        )
+        assertEquals("Phải tự động fallback chọn URL dự phòng đang sống", liveBackupUrl, selected)
+    }
+
+    @Test
+    fun testRelayBatchFilesZipPackAndExtract() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val batchDir = tempFolder.newFolder("batch_test_dir")
+        val f1 = File(batchDir, "photo1.txt").apply { writeText("Hello batch file 1") }
+        val f2 = File(batchDir, "doc2.txt").apply { writeText("Hello batch file 2 content") }
+        val zipFile = tempFolder.newFile("batch_packed.zip")
+        FileOutputStream(zipFile).use { fos ->
+            com.filetransfer.app.core.transfer.zip.ZipStreamPacker.packDirectoryToStream(batchDir, fos)
+        }
+
+        val sha = Sha256StreamCalculator.calculateFileSha256(zipFile)
+        val sessionId = UUID.randomUUID().toString()
+        val token = "batch-token-xyz"
+
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
+            totalBytes = zipFile.length(),
+            confirmedOffset = 0L
+        )
+        val receiverSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
+            totalBytes = zipFile.length(),
+            confirmedOffset = 0L
+        )
+
+        val receivedZip = File(tempFolder.root, "batch_${sessionId.take(8)}.zip")
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+
+        val sJob = async {
+            RandomAccessFile(zipFile, "r").use { raf ->
+                senderEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    fileChannel = raf.channel,
+                    expectedSha256 = sha
+                )
+            }
+        }
+        val rJob = async {
+            receiverEngine.receiveFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = receivedZip,
+                expectedSha256 = ""
+            )
+        }
+
+        assertTrue(sJob.await())
+        val downloadedZip = rJob.await()
+        assertNotNull(downloadedZip)
+
+        val extractDir = File(tempFolder.root, "extracted_batch")
+        com.filetransfer.app.core.transfer.zip.SafeStreamExtractor.extractZipFile(downloadedZip!!, extractDir)
+
+        assertEquals(f1.readText(), File(extractDir, "photo1.txt").readText())
+        assertEquals(f2.readText(), File(extractDir, "doc2.txt").readText())
     }
 }
