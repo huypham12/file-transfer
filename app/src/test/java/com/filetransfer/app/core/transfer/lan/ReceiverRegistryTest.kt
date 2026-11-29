@@ -198,4 +198,29 @@ class ReceiverRegistryTest {
         assertTrue(res2Retry is AdmissionResult.Admitted)
         assertTrue(singleRegistry.isFull())
     }
+
+    @Test
+    fun `lockNewAdmissions blocks new devices but allows existing devices to reconnect`() {
+        val p1 = createProfile(1)
+        val p2 = createProfile(2)
+
+        // p1 được kết nối trước khi khóa
+        val res1 = registry.requestAdmission(p1)
+        assertTrue("p1 phải được cấp nhận", res1 is AdmissionResult.Admitted)
+
+        // Mã QR hết hạn -> Khóa tiếp nhận
+        registry.lockNewAdmissions()
+        assertTrue(registry.isLocked())
+
+        // p2 là thiết bị mới kết nối sau khi khóa -> Bị từ chối ERR_SESSION_EXPIRED
+        val res2 = registry.requestAdmission(p2)
+        assertTrue("p2 mới phải bị từ chối khi đã khóa", res2 is AdmissionResult.Rejected)
+        val rejected = res2 as AdmissionResult.Rejected
+        assertEquals("0x103", rejected.errorCode)
+
+        // p1 bị rớt mạng và kết nối lại (Reconnect) -> Vẫn được phép tiếp tục
+        val res1Reconnect = registry.requestAdmission(p1)
+        assertTrue("p1 reconnect phải được chấp nhận", res1Reconnect is AdmissionResult.Admitted)
+        assertTrue((res1Reconnect as AdmissionResult.Admitted).isReconnect)
+    }
 }

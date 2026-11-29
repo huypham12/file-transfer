@@ -80,7 +80,21 @@ class ReceiverRegistry(
     private val lock = Any()
     var maxCapacity: Int = maxCapacity
         private set
+    var isAdmissionLocked: Boolean = false
+        private set
     private val slots = LinkedHashMap<String, ReceiverSlot>()
+
+    /**
+     * Khóa tiếp nhận thiết bị mới vào phiên (áp dụng khi mã QR hết hạn TTL).
+     * Các thiết bị đã có slot vẫn được phép tiếp tục truyền tải hoặc Reconnect/Resume.
+     */
+    fun lockNewAdmissions(): Unit = synchronized(lock) {
+        isAdmissionLocked = true
+    }
+
+    fun isLocked(): Boolean = synchronized(lock) {
+        isAdmissionLocked
+    }
 
     /**
      * Yêu cầu tiếp nhận thiết bị nhận vào phiên chia sẻ.
@@ -117,6 +131,14 @@ class ReceiverRegistry(
             return@synchronized AdmissionResult.Admitted(
                 slot = existingSlot,
                 isReconnect = true
+            )
+        }
+
+        // Kiểm tra xem phiên đã bị khóa tiếp nhận máy mới do QR hết hạn chưa
+        if (isAdmissionLocked) {
+            return@synchronized AdmissionResult.Rejected(
+                reason = "Mã QR đã hết thời gian hiệu lực (TTL). Phiên không nhận thêm thiết bị mới.",
+                errorCode = ErrorCode.ERR_SESSION_EXPIRED
             )
         }
 
@@ -289,6 +311,7 @@ class ReceiverRegistry(
      */
     fun reset(newCapacity: Int = maxCapacity): Unit = synchronized(lock) {
         this.maxCapacity = newCapacity
+        this.isAdmissionLocked = false
         for (slot in slots.values) {
             try {
                 slot.activeSocket?.close()

@@ -243,5 +243,34 @@ class TransferAndAuditRepositoryTest {
         val receivers = transferRepository.getSessionReceivers(sId)
         assertEquals(2, receivers.size)
     }
+
+    @Test
+    fun testExpiredSessionNotOverwrittenByCancelled() = runBlocking {
+        val sId = "sess_expired_guard_test"
+        val session = TransferSession(
+            sessionId = sId,
+            sessionToken = "tok_guard",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.DIRECT_LAN,
+            maxReceivers = 2,
+            totalBytes = 2048L,
+            status = SessionStatus.PENDING
+        )
+        transferRepository.createSession(session)
+
+        val stopUseCase = StopSharingSessionUseCase(transferRepository, auditRepository)
+
+        // Khi TTL hết hạn -> EXPIRED
+        val outcome1 = stopUseCase.execute(sId, isExpired = true)
+        assertEquals(SessionStatus.EXPIRED, outcome1)
+        val sessionAfterTtl = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.EXPIRED, sessionAfterTtl?.status)
+
+        // Người dùng sau đó bấm đóng phiên (gọi với isExpired = false) -> Không bị ghi đè thành CANCELLED
+        val outcome2 = stopUseCase.execute(sId, isExpired = false)
+        assertEquals(SessionStatus.EXPIRED, outcome2)
+        val sessionAfterUserStop = transferRepository.getSessionById(sId)
+        assertEquals(SessionStatus.EXPIRED, sessionAfterUserStop?.status)
+    }
 }
 

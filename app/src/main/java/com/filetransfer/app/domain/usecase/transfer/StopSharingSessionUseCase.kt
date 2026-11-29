@@ -33,6 +33,18 @@ class StopSharingSessionUseCase(
         val completedReceivers = transferRepository.countCompletedReceivers(sessionId)
         val maxReceivers = session?.maxReceivers ?: 5
 
+        // Terminal State Guard:
+        // Nếu phiên đã EXPIRED và không có máy nào hoàn tất (0 máy nhận),
+        // việc người dùng đóng phiên sau đó (isExpired = false) KHÔNG được ghi đè thành CANCELLED
+        val currentStatus = session?.status
+        if (currentStatus == SessionStatus.EXPIRED && !isExpired && completedReceivers == 0) {
+            return@withContext SessionStatus.EXPIRED
+        }
+        // Nếu phiên đã hoàn tất, không ghi đè lại
+        if (currentStatus == SessionStatus.COMPLETED) {
+            return@withContext SessionStatus.COMPLETED
+        }
+
         val outcomeStatus = when {
             completedReceivers >= maxReceivers -> SessionStatus.COMPLETED
             completedReceivers > 0 -> SessionStatus.PARTIALLY_COMPLETED
