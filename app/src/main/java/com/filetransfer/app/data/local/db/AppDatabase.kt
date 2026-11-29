@@ -114,7 +114,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        init {
+            try {
+                System.loadLibrary("sqlcipher")
+            } catch (_: Throwable) {}
+        }
+
         private fun buildEncryptedDatabaseWithPassphrase(context: Context, passphraseBytes: ByteArray): AppDatabase {
+            try {
+                System.loadLibrary("sqlcipher")
+            } catch (_: Throwable) {}
+
             val factory = SupportOpenHelperFactory(passphraseBytes)
             return Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
                 .openHelperFactory(factory)
