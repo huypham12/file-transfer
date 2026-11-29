@@ -56,6 +56,7 @@ data class SenderSessionUiState(
     val qrBitmap: Bitmap? = null,
     val qrPayload: SessionQrPayload? = null,
     val remainingTtlSeconds: Long = AppConstants.Timeout.QR_TTL_SECONDS,
+    val isQrExpired: Boolean = false,
     val pendingApprovalDevice: DeviceProfile? = null,
     val connectedDevices: List<DeviceProfile> = emptyList(),
     val receiverProgressMap: Map<String, ReceiverProgressInfo> = emptyMap(),

@@ -317,6 +317,7 @@ class SenderViewModel(
                     it.copy(
                         isPreparingSession = false,
                         isSharing = true,
+                        isQrExpired = false,
                         isRelayAvailable = relayAvailable || relayEngine == null,
                         sessionId = sessionData.session.sessionId,
                         qrPayload = sessionData.qrPayload,
@@ -631,24 +632,45 @@ class SenderViewModel(
                 timeLeft--
                 _uiState.update { it.copy(remainingTtlSeconds = timeLeft) }
             }
-            if (timeLeft <= 0) {
+            if (timeLeft <= 0 && _uiState.value.isSharing) {
+                activeSessionRegistry?.lockNewAdmissions()
                 _uiState.update {
                     it.copy(
+                        isQrExpired = true,
                         errorResId = R.string.msg_qr_expired,
                         errorMessage = null
                     )
                 }
+
+                val activeReceivers = activeSessionRegistry?.getActiveCount() ?: 0
+                val occupiedReceivers = activeSessionRegistry?.getOccupiedCount() ?: 0
                 val sId = _uiState.value.sessionId
-                if (sId.isNotBlank()) {
-                    scope.launch(Dispatchers.IO) {
-                        if (stopSharingSessionUseCase != null) {
-                            stopSharingSessionUseCase(sId, isExpired = true)
-                        } else if (transferRepository != null) {
-                            val stopUseCase = StopSharingSessionUseCase(transferRepository)
-                            stopUseCase(sId, isExpired = true)
+
+                // Nếu không có bất kỳ thiết bị nào đang kết nối/đang tải, đóng phiên ngay lập tức
+                if (occupiedReceivers == 0 || activeReceivers == 0) {
+                    if (sId.isNotBlank()) {
+                        scope.launch {
+                            if (stopSharingSessionUseCase != null) {
+                                stopSharingSessionUseCase(sId, isExpired = true)
+                            } else if (transferRepository != null) {
+                                val stopUseCase = StopSharingSessionUseCase(transferRepository)
+                                stopUseCase(sId, isExpired = true)
+                            }
                         }
                     }
+                    serverJob?.cancel()
+                    serverJob = null
+                    relayJob?.cancel()
+                    relayJob = null
+                    lanEngine?.cancel()
+                    relayEngine?.cancel()
+                    try {
+                        serviceLauncher?.stopService()
+                    } catch (_: Exception) {}
+                    _uiState.update { it.copy(isSharing = false) }
                 }
+                // Nếu đang có thiết bị kết nối/tải dở (activeReceivers > 0),
+                // máy đó vẫn tiếp tục tải đến 100%, khi hoàn tất onReceiverCompleted sẽ tự đóng phiên.
             }
         }
     }
@@ -657,11 +679,9 @@ class SenderViewModel(
      * Ghi nhận yêu cầu kết nối từ thiết bị nhận.
      */
     fun onDeviceConnectionRequested(device: DeviceProfile) {
-        saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
-        if (_uiState.value.approvalMode == ApprovalMode.MANUAL_APPROVAL) {
-            _uiState.update { it.copy(pendingApprovalDevice = device) }
-        } else {
-            // Tự động phê duyệt
+        // Nếu thiết bị đã từng được duyệt (vừa duyệt qua onDeviceApproval hoặc là Reconnect)
+        if (approvedPeerFingerprints.contains(device.fingerprint)) {
+            saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
             val updatedList = _uiState.value.connectedDevices.toMutableList()
             if (updatedList.none { it.fingerprint == device.fingerprint }) {
                 updatedList.add(device)
@@ -675,7 +695,49 @@ class SenderViewModel(
                     status = ReceiverTransferStatus.CONNECTING
                 )
             }
-            _uiState.update { it.copy(connectedDevices = updatedList, receiverProgressMap = updatedMap) }
+            _uiState.update {
+                it.copy(
+                    pendingApprovalDevice = null,
+                    connectedDevices = updatedList,
+                    receiverProgressMap = updatedMap
+                )
+            }
+            savePeerInfoToDatabase(device)
+            return
+        }
+
+        // Nếu thiết bị đã bị từ chối
+        if (rejectedPeerFingerprints.contains(device.fingerprint)) {
+            return
+        }
+
+        // Thiết bị mới chưa qua duyệt
+        saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
+        if (_uiState.value.approvalMode == ApprovalMode.MANUAL_APPROVAL) {
+            _uiState.update { it.copy(pendingApprovalDevice = device) }
+        } else {
+            // Tự động phê duyệt
+            approvedPeerFingerprints.add(device.fingerprint)
+            val updatedList = _uiState.value.connectedDevices.toMutableList()
+            if (updatedList.none { it.fingerprint == device.fingerprint }) {
+                updatedList.add(device)
+            }
+            val updatedMap = _uiState.value.receiverProgressMap.toMutableMap()
+            if (!updatedMap.containsKey(device.fingerprint)) {
+                updatedMap[device.fingerprint] = ReceiverProgressInfo(
+                    device = device,
+                    bytesTransferred = 0L,
+                    totalBytes = _uiState.value.totalBytes,
+                    status = ReceiverTransferStatus.CONNECTING
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    pendingApprovalDevice = null,
+                    connectedDevices = updatedList,
+                    receiverProgressMap = updatedMap
+                )
+            }
             savePeerInfoToDatabase(device)
         }
     }
@@ -745,7 +807,7 @@ class SenderViewModel(
     ) {
         val sId = _uiState.value.sessionId
         if (sId.isNotBlank() && transferRepository != null) {
-            scope.launch(Dispatchers.IO) {
+            scope.launch {
                 try {
                     val receiver = SessionReceiver(
                         sessionId = sId,
@@ -821,6 +883,12 @@ class SenderViewModel(
             )
             current.copy(receiverProgressMap = updatedMap)
         }
+
+        // Nếu mã QR đã hết hạn hiệu lực và không còn thiết bị nào đang tải dở, tự động đóng phiên
+        val activeCount = activeSessionRegistry?.getActiveCount() ?: 0
+        if (_uiState.value.isQrExpired && activeCount <= 0) {
+            stopSharingSession()
+        }
     }
 
     fun onReceiverFailed(device: DeviceProfile, error: Throwable) {
@@ -838,6 +906,12 @@ class SenderViewModel(
                 errorMessage = error.message
             )
             current.copy(receiverProgressMap = updatedMap)
+        }
+
+        // Nếu mã QR đã hết hạn hiệu lực và không còn thiết bị nào đang tải dở, tự động đóng phiên
+        val activeCount = activeSessionRegistry?.getActiveCount() ?: 0
+        if (_uiState.value.isQrExpired && activeCount <= 0) {
+            stopSharingSession()
         }
     }
 
@@ -905,6 +979,7 @@ class SenderViewModel(
         _uiState.update {
             it.copy(
                 isSharing = false,
+                isQrExpired = false,
                 sessionId = "",
                 qrBitmap = null,
                 qrPayload = null,

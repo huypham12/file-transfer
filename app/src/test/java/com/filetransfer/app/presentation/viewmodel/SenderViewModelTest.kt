@@ -448,4 +448,34 @@ class SenderViewModelTest {
         val savedSession = customRepo.getSessionById(sId)
         assertEquals(SessionStatus.PARTIALLY_COMPLETED, savedSession?.status)
     }
+
+    @Test
+    fun testOnDeviceConnectionRequested_doesNotReTriggerPendingApproval() = runBlocking {
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+        vm.onFilesSelected(listOf(createSampleFile("sample.bin", 512)))
+        vm.startSharingSession().join()
+
+        val peer = DeviceProfile(manufacturer = "Samsung", model = "S23", fingerprint = "fp_s23")
+        // Lần 1: Thiết bị xin kết nối -> Hiển thị hộp thoại phê duyệt
+        vm.onDeviceConnectionRequested(peer)
+        assertNotNull("Lần đầu kết nối ở MANUAL mode phải hiện pendingApprovalDevice", vm.uiState.value.pendingApprovalDevice)
+
+        // Người dùng bấm chấp nhận
+        vm.approvePendingDevice(peer, accept = true)
+        assertNull("Sau khi duyệt, pendingApprovalDevice phải là null", vm.uiState.value.pendingApprovalDevice)
+
+        // LanTransferEngine kích hoạt onPeerConnected (hoặc khi thiết bị Reconnect quét lại QR):
+        vm.onDeviceConnectionRequested(peer)
+
+        // KHÔNG ĐƯỢC PHÉP kích hoạt lại pendingApprovalDevice (Chấm dứt lỗi bấm 2 lần và lỗi Reconnect)
+        val state = vm.uiState.value
+        assertNull("Tuyệt đối không được gán pendingApprovalDevice làm hiện dialog lần 2", state.pendingApprovalDevice)
+        assertTrue(state.connectedDevices.any { it.fingerprint == "fp_s23" })
+        assertTrue(state.receiverProgressMap.containsKey("fp_s23"))
+    }
 }
