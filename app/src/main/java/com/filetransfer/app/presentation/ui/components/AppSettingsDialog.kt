@@ -1,5 +1,7 @@
 package com.filetransfer.app.presentation.ui.components
 
+import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -18,8 +20,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
@@ -28,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,9 +56,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.preference.AppPreferencesManager
 import com.filetransfer.app.core.platform.preference.ThemeMode
+import com.filetransfer.app.core.platform.window.WindowSecurityManager
+import com.filetransfer.app.core.security.biometric.BiometricAuthManager
 
 /**
  * Hộp thoại Cài đặt Ứng dụng (Chế độ hiển thị Sáng/Tối/Hệ thống & Tùy chọn bảo mật).
@@ -65,9 +75,21 @@ fun AppSettingsDialog(
     val currentTheme by prefsManager.themeMode.collectAsState()
     val requireBiometric by prefsManager.requireBiometricForOpen.collectAsState()
     val currentMaxReceivers by prefsManager.maxSessionReceivers.collectAsState()
-    val canAuth = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context).canAuthenticate() }
+    val allowScreenshots by prefsManager.allowScreenshots.collectAsState()
+
+    val activity = remember(context) {
+        var ctx = context
+        while (ctx is ContextWrapper) {
+            if (ctx is FragmentActivity) return@remember ctx
+            ctx = ctx.baseContext
+        }
+        null
+    }
+    val biometricAuthManager = remember(context) { BiometricAuthManager(context) }
+    val canAuth = remember(biometricAuthManager) { biometricAuthManager.canAuthenticate() }
+
     var devTapCount by remember { mutableIntStateOf(0) }
-    var isDeveloperModeUnlocked by remember { mutableStateOf(NetworkConfig.configuredRelayHost.isNotBlank()) }
+    var isDeveloperModeUnlocked by remember { mutableStateOf(false) }
     var relayHostInput by remember { mutableStateOf(NetworkConfig.configuredRelayHost) }
     var devStatusMsg by remember { mutableStateOf<String?>(null) }
 
@@ -93,7 +115,34 @@ fun AppSettingsDialog(
                     if (!isDeveloperModeUnlocked) {
                         devTapCount++
                         if (devTapCount >= 5) {
-                            isDeveloperModeUnlocked = true
+                            devTapCount = 0
+                            if (canAuth && activity != null) {
+                                biometricAuthManager.authenticate(
+                                    activity = activity,
+                                    title = "Xác thực chế độ Nhà phát triển",
+                                    subtitle = "Sử dụng vân tay hoặc mã khóa để mở khóa Tùy chọn nhà phát triển",
+                                    negativeButtonText = "Hủy",
+                                    allowDeviceCredential = true,
+                                    onSuccess = {
+                                        isDeveloperModeUnlocked = true
+                                        Toast.makeText(context, "Đã mở khóa Tùy chọn nhà phát triển", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onError = { _, errString ->
+                                        Toast.makeText(context, "Xác thực không thành công: $errString", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailed = {
+                                        Toast.makeText(context, "Dấu vân tay hoặc mã khóa không khớp", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            } else {
+                                isDeveloperModeUnlocked = true
+                                Toast.makeText(context, "Đã mở khóa Tùy chọn nhà phát triển", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            val remaining = 5 - devTapCount
+                            if (remaining <= 3) {
+                                Toast.makeText(context, "Chạm thêm $remaining lần để mở Tùy chọn nhà phát triển", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -311,17 +360,69 @@ fun AppSettingsDialog(
                     }
                 }
 
-                // Nhóm 4 (Ẩn mặc định): Tùy chọn Nhà phát triển (Custom Relay URL)
+                // Nhóm 4 (Ẩn mặc định): Tùy chọn Nhà phát triển
                 if (isDeveloperModeUnlocked) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = "Tùy chọn Nhà phát triển (Debug Relay)",
+                            text = "Tùy chọn Nhà phát triển (Developer Options)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.tertiary
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
 
+                        // 1. Cho phép chụp ảnh màn hình (Debug FLAG_SECURE)
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BugReport,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Cho phép chụp ảnh màn hình",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Gỡ cờ FLAG_SECURE để chụp ảnh/quay video debug",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = allowScreenshots,
+                                    onCheckedChange = { checked ->
+                                        prefsManager.setAllowScreenshots(checked)
+                                        if (checked) {
+                                            activity?.let { act -> WindowSecurityManager.clearFlagSecure(act) }
+                                            Toast.makeText(context, "Đã BẬT chụp màn hình ứng dụng (FLAG_SECURE OFF)", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            activity?.let { act -> WindowSecurityManager.applyFlagSecure(act) }
+                                            Toast.makeText(context, "Đã KHÓA chụp màn hình ứng dụng (FLAG_SECURE ON)", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        // 2. Ghi đè cấu hình Relay Server
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -345,10 +446,53 @@ fun AppSettingsDialog(
                                         devStatusMsg = null
                                     },
                                     label = { Text("Custom Relay Host / URL") },
-                                    placeholder = { Text("vd: 192.168.1.10:8080 hoặc wss://...") },
-                                    singleLine = true,
+                                    placeholder = { Text("vd: https://*.trycloudflare.com hoặc IP:8080") },
+                                    singleLine = false,
+                                    maxLines = 2,
+                                    trailingIcon = {
+                                        if (relayHostInput.isNotBlank()) {
+                                            IconButton(onClick = {
+                                                relayHostInput = ""
+                                                devStatusMsg = null
+                                            }) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Clear,
+                                                    contentDescription = "Xóa nội dung"
+                                                )
+                                            }
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
+
+                                val previewUrl = remember(relayHostInput) {
+                                    if (relayHostInput.isNotBlank()) {
+                                        NetworkConfig.formatRelayUrl(relayHostInput)
+                                    } else {
+                                        ""
+                                    }
+                                }
+
+                                if (previewUrl.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Info,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "URL thực tế: $previewUrl",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -358,6 +502,7 @@ fun AppSettingsDialog(
                                             NetworkConfig.clearConfiguredRelayHost(context)
                                             relayHostInput = ""
                                             devStatusMsg = "Đã khôi phục chế độ tự động (Zero-Config)"
+                                            Toast.makeText(context, "Đã khôi phục chế độ Relay tự động (Zero-Config)", Toast.LENGTH_SHORT).show()
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -366,10 +511,13 @@ fun AppSettingsDialog(
                                     Button(
                                         onClick = {
                                             NetworkConfig.saveConfiguredRelayHost(context, relayHostInput)
-                                            devStatusMsg = if (relayHostInput.isBlank()) {
-                                                "Đã chuyển về chế độ tự động"
+                                            val formatted = NetworkConfig.formatRelayUrl(relayHostInput)
+                                            if (relayHostInput.isBlank()) {
+                                                devStatusMsg = "Đã chuyển về chế độ tự động"
+                                                Toast.makeText(context, "Đã chuyển về chế độ Relay tự động", Toast.LENGTH_SHORT).show()
                                             } else {
-                                                "Đã lưu: ${NetworkConfig.formatRelayUrl(relayHostInput)}"
+                                                devStatusMsg = "Đã lưu: $formatted"
+                                                Toast.makeText(context, "Đã lưu Relay: $formatted", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -378,11 +526,30 @@ fun AppSettingsDialog(
                                     }
                                 }
                                 devStatusMsg?.let { msg ->
-                                    Text(
-                                        text = msg,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

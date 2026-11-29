@@ -193,6 +193,7 @@ object AppConstants {
         const val KEY_THEME_MODE = "key_theme_mode"
         const val KEY_REQUIRE_BIOMETRIC = "key_require_biometric"
         const val KEY_MAX_RECEIVERS = "key_max_session_receivers"
+        const val KEY_ALLOW_SCREENSHOTS = "key_allow_screenshots"
     }
 }
 

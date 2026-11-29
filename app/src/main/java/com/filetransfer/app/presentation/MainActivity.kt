@@ -55,6 +55,17 @@ class MainActivity : FragmentActivity() {
 
         val prefsManager = AppPreferencesManager.getInstance(applicationContext)
 
+        // Quan sát và điều khiển cờ an ninh chống chụp/quay màn hình FLAG_SECURE (hỗ trợ Debug)
+        lifecycleScope.launch {
+            prefsManager.allowScreenshots.collect { allowed ->
+                if (allowed) {
+                    WindowSecurityManager.clearFlagSecure(this@MainActivity)
+                } else {
+                    WindowSecurityManager.applyFlagSecure(this@MainActivity)
+                }
+            }
+        }
+
         setContent {
             val currentThemeMode by prefsManager.themeMode.collectAsState()
             filetransferTheme(themeMode = currentThemeMode) {

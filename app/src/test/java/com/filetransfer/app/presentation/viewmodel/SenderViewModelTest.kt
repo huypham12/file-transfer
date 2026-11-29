@@ -373,9 +373,12 @@ class SenderViewModelTest {
             override val requireBiometricForOpen = _requireBio
             private val _receivers = kotlinx.coroutines.flow.MutableStateFlow(2)
             override val maxSessionReceivers = _receivers
+            private val _screenshots = kotlinx.coroutines.flow.MutableStateFlow(false)
+            override val allowScreenshots = _screenshots
             override fun setThemeMode(mode: com.filetransfer.app.core.platform.preference.ThemeMode) { _themeMode.value = mode }
             override fun setRequireBiometricForOpen(required: Boolean) { _requireBio.value = required }
             override fun setMaxSessionReceivers(count: Int) { _receivers.value = count }
+            override fun setAllowScreenshots(allow: Boolean) { _screenshots.value = allow }
         }
 
         val vm = SenderViewModel(

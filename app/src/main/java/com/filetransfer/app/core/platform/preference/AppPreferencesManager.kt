@@ -22,9 +22,11 @@ interface IAppPreferencesManager {
     val themeMode: StateFlow<ThemeMode>
     val requireBiometricForOpen: StateFlow<Boolean>
     val maxSessionReceivers: StateFlow<Int>
+    val allowScreenshots: StateFlow<Boolean>
     fun setThemeMode(mode: ThemeMode)
     fun setRequireBiometricForOpen(required: Boolean)
     fun setMaxSessionReceivers(count: Int)
+    fun setAllowScreenshots(allow: Boolean)
 }
 
 /**
@@ -48,6 +50,11 @@ class AppPreferencesManager(context: Context) : IAppPreferencesManager {
     )
     override val maxSessionReceivers: StateFlow<Int> = _maxSessionReceivers.asStateFlow()
 
+    private val _allowScreenshots = MutableStateFlow(
+        prefs.getBoolean(KEY_ALLOW_SCREENSHOTS, false)
+    )
+    override val allowScreenshots: StateFlow<Boolean> = _allowScreenshots.asStateFlow()
+
     override fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
         _themeMode.value = mode
@@ -64,6 +71,11 @@ class AppPreferencesManager(context: Context) : IAppPreferencesManager {
         _maxSessionReceivers.value = validCount
     }
 
+    override fun setAllowScreenshots(allow: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_SCREENSHOTS, allow).apply()
+        _allowScreenshots.value = allow
+    }
+
     private fun loadThemeMode(): ThemeMode {
         val saved = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         return try {
@@ -78,6 +90,7 @@ class AppPreferencesManager(context: Context) : IAppPreferencesManager {
         private const val KEY_THEME_MODE = AppConstants.Preferences.KEY_THEME_MODE
         private const val KEY_REQUIRE_BIOMETRIC = AppConstants.Preferences.KEY_REQUIRE_BIOMETRIC
         private const val KEY_MAX_RECEIVERS = AppConstants.Preferences.KEY_MAX_RECEIVERS
+        private const val KEY_ALLOW_SCREENSHOTS = AppConstants.Preferences.KEY_ALLOW_SCREENSHOTS
 
         @Volatile
         private var instance: AppPreferencesManager? = null
