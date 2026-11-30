@@ -63,6 +63,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
 
             val host = localProperties.getProperty("RELAY_HOST")?.trim()?.ifBlank { null } ?: "10.0.2.2"
             val backupHost = localProperties.getProperty("BACKUP_RELAY_HOST")?.trim()?.ifBlank { null } ?: ""
@@ -79,6 +80,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("release")
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
 
             buildConfigField("String", "DEFAULT_RELAY_HOST", "\"relay.filetransfer.app\"")
             buildConfigField("String", "BACKUP_RELAY_HOST", "\"\"")
