@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.viewmodel
+package com.filetransfer.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -103,7 +103,9 @@ class ReceiverViewModel(
     fun validateShareCode(codeText: String): Result<SessionQrPayload> {
         return try {
             val payload = SessionQrPayload.parse(codeText)
-            if (payload.isExpired) {
+            if (!scanQrTokenUseCase.verifyPayloadSignature(payload)) {
+                Result.failure(DomainError.InvalidCredential)
+            } else if (payload.isExpired) {
                 Result.failure(DomainError.SessionExpired)
             } else {
                 Result.success(payload)
@@ -149,6 +151,7 @@ class ReceiverViewModel(
     fun requestConnection(
         targetDir: File,
         callback: com.filetransfer.app.core.transfer.TransferProgressCallback? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null,
         onConnected: ((File) -> Unit)? = null
     ) {
         val payload = _uiState.value.qrPayload ?: return
@@ -184,7 +187,8 @@ class ReceiverViewModel(
                 targetDirectory = targetDir,
                 lanEngine = engine ?: LanTransferEngine(),
                 relayEngineOverride = relayEngine,
-                callback = callback
+                callback = callback,
+                sasVerifier = sasVerifier
             )
 
             downloadResult.onSuccess { downloadedFile ->

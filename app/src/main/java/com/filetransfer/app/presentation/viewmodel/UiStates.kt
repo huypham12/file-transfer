@@ -40,6 +40,11 @@ data class ReceiverProgressInfo(
         }
 }
 
+data class PendingSasVerification(
+    val sessionId: String,
+    val sasCode: String
+)
+
 /**
  * Trạng thái giao diện Màn hình Người phát tệp (SenderHomeScreen & QrDisplayScreen).
  * Tuân thủ SDD Mục 4.2.2 (SenderSessionUiState).
@@ -58,6 +63,7 @@ data class SenderSessionUiState(
     val remainingTtlSeconds: Long = AppConstants.Timeout.QR_TTL_SECONDS,
     val isQrExpired: Boolean = false,
     val pendingApprovalDevice: DeviceProfile? = null,
+    val pendingSasVerification: PendingSasVerification? = null,
     val connectedDevices: List<DeviceProfile> = emptyList(),
     val receiverProgressMap: Map<String, ReceiverProgressInfo> = emptyMap(),
     val defaultMaxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
@@ -130,6 +136,7 @@ data class TransferUiState(
     val channel: TransferChannel = TransferChannel.DIRECT_LAN,
     val state: TransferEngineState = TransferEngineState.IDLE,
     val sasCode: String? = null,
+    val isWaitingSasConfirmation: Boolean = false,
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val etaSeconds: Long = 0L,

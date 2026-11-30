@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.viewmodel
+package com.filetransfer.app.presentation.viewmodel
 
 import com.filetransfer.app.core.platform.network.INetworkMonitor
 import com.filetransfer.app.core.platform.network.NetworkState
@@ -19,8 +19,10 @@ import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferProgress
 import com.filetransfer.app.domain.usecase.transfer.ControlSessionUseCase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -179,5 +181,28 @@ class TransferViewModelTest {
         assertEquals("img1.png", state.receivedFileList[1].name)
 
         tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun testAwaitSasConfirmation_blocksAndResolvesOnUserDecision() = runBlocking {
+        viewModel.initTransferSession(
+            sessionId = "sess_sas",
+            fileName = "secret.zip",
+            totalBytes = 1024L,
+            peerDeviceModel = "Pixel 8",
+            channel = TransferChannel.RELAY_E2EE
+        )
+
+        val deferredResult = async(start = CoroutineStart.UNDISPATCHED) {
+            viewModel.awaitSasConfirmation("482915")
+        }
+
+        assertTrue(viewModel.uiState.value.isWaitingSasConfirmation)
+        assertEquals("482915", viewModel.uiState.value.sasCode)
+        assertEquals(TransferEngineState.WAITING_SAS_VERIFICATION, viewModel.uiState.value.state)
+
+        viewModel.confirmSasMatch(true)
+        assertTrue(deferredResult.await())
+        assertFalse(viewModel.uiState.value.isWaitingSasConfirmation)
     }
 }

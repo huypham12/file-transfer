@@ -96,6 +96,7 @@ class SenderViewModel(
     private var serverJob: Job? = null
     private var relayJob: Job? = null
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
+    private var pendingSasDeferred: CompletableDeferred<Boolean>? = null
     private val approvedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val rejectedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val lastReceiverProgressTime = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
@@ -550,6 +551,9 @@ class SenderViewModel(
                             onPeerConnected = { peerProfile ->
                                 currentRelayPeer = peerProfile
                                 onDeviceConnectionRequested(peerProfile)
+                            },
+                            sasVerifier = { sasCode ->
+                                awaitSasVerification(sessionId, sasCode)
                             }
                         )
                         val totalDone = activeSessionRegistry?.getCompletedCount() ?: 0
@@ -560,9 +564,18 @@ class SenderViewModel(
                     } catch (e: java.util.concurrent.CancellationException) {
                         break
                     } catch (e: Exception) {
-                        val isRejection = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
-                                e.message?.contains("0x102") == true ||
-                                e.message?.contains("từ chối", ignoreCase = true) == true
+                        if (RelayClientEngine.isSasOrTamperError(e)) {
+                            _uiState.update {
+                                it.copy(
+                                    isRelayAvailable = false,
+                                    errorResId = R.string.err_sas_mismatch_relay,
+                                    errorMessage = e.message,
+                                    relayDiagnosticNote = e.message
+                                )
+                            }
+                            break
+                        }
+                        val isRejection = RelayClientEngine.isNonRetryableSecurityRejection(e)
                         val isSessionFull = e.message?.contains(ErrorCode.ERR_SESSION_FULL) == true ||
                                 e.message?.contains("0x105") == true ||
                                 e.message?.contains("đã đầy", ignoreCase = true) == true
@@ -583,6 +596,43 @@ class SenderViewModel(
                 // Zero staging buffer - không tạo tệp zip tạm trên đĩa
             }
         }
+    }
+
+    /**
+     * Tạm dừng luồng Relay chờ Người gửi đối chiếu mã SAS 6 chữ số với Người nhận.
+     */
+    private suspend fun awaitSasVerification(
+        sessionId: String,
+        sasCode: String
+    ): Boolean {
+        pendingSasDeferred?.complete(false)
+        val deferred = CompletableDeferred<Boolean>()
+        pendingSasDeferred = deferred
+        _uiState.update {
+            it.copy(
+                pendingSasVerification = PendingSasVerification(
+                    sessionId = sessionId,
+                    sasCode = sasCode
+                )
+            )
+        }
+        return try {
+            deferred.await()
+        } finally {
+            if (pendingSasDeferred === deferred) {
+                pendingSasDeferred = null
+                _uiState.update { it.copy(pendingSasVerification = null) }
+            }
+        }
+    }
+
+    /**
+     * Người gửi xác nhận mã SAS khớp (true) hoặc không khớp / nghi vấn MitM (false).
+     */
+    fun confirmSasVerification(matched: Boolean) {
+        _uiState.update { it.copy(pendingSasVerification = null) }
+        pendingSasDeferred?.complete(matched)
+        pendingSasDeferred = null
     }
 
     /**
@@ -968,6 +1018,8 @@ class SenderViewModel(
         relayEngine?.cancel()
         pendingApprovalDeferred?.complete(false)
         pendingApprovalDeferred = null
+        pendingSasDeferred?.complete(false)
+        pendingSasDeferred = null
         approvedPeerFingerprints.clear()
         rejectedPeerFingerprints.clear()
         try {
@@ -984,6 +1036,7 @@ class SenderViewModel(
                 qrBitmap = null,
                 qrPayload = null,
                 pendingApprovalDevice = null,
+                pendingSasVerification = null,
                 connectedDevices = emptyList(),
                 receiverProgressMap = emptyMap(),
                 maxReceivers = it.defaultMaxReceivers,
@@ -1025,6 +1078,8 @@ class SenderViewModel(
         relayEngine?.cancel()
         pendingApprovalDeferred?.complete(false)
         pendingApprovalDeferred = null
+        pendingSasDeferred?.complete(false)
+        pendingSasDeferred = null
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}

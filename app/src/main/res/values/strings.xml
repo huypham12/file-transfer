@@ -119,7 +119,7 @@
     <string name="storage_free_info">Bộ nhớ trống: %1$s (Yêu cầu: %2$s + 50MB đệm)</string>
     <string name="title_channel_details">Chi tiết kênh kết nối</string>
     <string name="label_channel_type">Kênh truyền:</string>
-    <string name="channel_wifi_lan">Wi-Fi LAN (TLS 1.3 Direct)</string>
+    <string name="channel_wifi_lan">Wi-Fi LAN (E2EE AES-256-GCM)</string>
     <string name="label_host">Máy chủ phát (Host):</string>
     <string name="label_session_token">Mã phiên (Session Token):</string>
     <string name="scanner_title">Quét mã QR để nhận tệp</string>
@@ -141,6 +141,17 @@
     <string name="transfer_status_paused">Đang tạm dừng</string>
     <string name="transfer_status_completed">Hoàn tất</string>
     <string name="transfer_status_failed">Đã hủy hoặc xảy ra lỗi</string>
+    <string name="transfer_status_waiting_sas">Đang chờ xác nhận mã SAS...</string>
+    <string name="transfer_waiting_sas_short">Chờ xác nhận SAS</string>
+    <string name="sas_dialog_title">Xác nhận mã bảo mật SAS (Relay)</string>
+    <string name="sas_dialog_sender_desc">Vui lòng đối chiếu mã 6 chữ số dưới đây với màn hình thiết bị nhận trước khi bắt đầu truyền dữ liệu qua Relay:</string>
+    <string name="sas_dialog_sender_warning">Nếu mã trên 2 máy không giống nhau, bấm \"Không khớp\" để chặn nguy cơ nghe lén trung gian (MitM).</string>
+    <string name="sas_dialog_receiver_desc">Hãy kiểm tra xem mã SAS 6 chữ số trên màn hình máy gửi có khớp hoàn toàn với mã này không trước khi tải dữ liệu:</string>
+    <string name="sas_dialog_receiver_warning">Nếu hai mã khác nhau, bấm \"Không khớp\" để hủy phiên ngay lập tức.</string>
+    <string name="sas_btn_confirm_sender">Khớp - Tiếp tục</string>
+    <string name="sas_btn_confirm_receiver">Khớp - Bắt đầu tải</string>
+    <string name="sas_btn_mismatch_cancel">Không khớp - Hủy</string>
+    <string name="err_sas_mismatch_relay">Cảnh báo bảo mật (0x305): Mã SAS không khớp hoặc đối tác đã hủy phiên Relay để phòng chống nghe lén (MitM). Kênh LAN cục bộ vẫn sẵn sàng.</string>
 
     <!-- ========================================================================= -->
     <!-- HỘP THOẠI & THÀNH PHẦN KHÁC (DIALOGS & COMPONENTS)                        -->

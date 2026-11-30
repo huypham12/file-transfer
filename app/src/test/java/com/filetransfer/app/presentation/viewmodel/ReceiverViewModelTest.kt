@@ -2,6 +2,8 @@ package com.filetransfer.app.presentation.viewmodel
 
 import com.filetransfer.app.core.platform.storage.IStorageAuditor
 import com.filetransfer.app.core.platform.storage.StorageAuditResult
+import com.filetransfer.app.core.security.keystore.IKeyManager
+import com.filetransfer.app.core.security.keystore.SoftwareKeyManager
 import com.filetransfer.app.data.local.db.dao.InMemoryAuditLogDao
 import com.filetransfer.app.data.repository.AuditRepositoryImpl
 import com.filetransfer.app.domain.model.SessionQrPayload
@@ -54,7 +56,10 @@ class ReceiverViewModelTest {
 
     private fun createValidQrPayload(fileSize: Long = 10 * 1024 * 1024L, isExpired: Boolean = false): SessionQrPayload {
         val ttl = if (isExpired) -60000L else 300000L
-        return SessionQrPayload(
+        val km = SoftwareKeyManager()
+        val pubKey = km.generateDeviceKeyPair()
+        val pkB64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(pubKey.encoded)
+        val base = SessionQrPayload(
             sessionId = "sess_test_123",
             sessionToken = "token_secret_abc",
             senderIp = "192.168.1.50",
@@ -66,6 +71,10 @@ class ReceiverViewModelTest {
             senderDeviceModel = "Xiaomi Redmi Turbo 4 Pro",
             expiresAt = System.currentTimeMillis() + ttl
         )
+        val sig = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            km.signData(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS, base.canonicalSigningBytes())
+        )
+        return base.copy(senderPublicKey = pkB64, signature = sig)
     }
 
     @Test
@@ -209,6 +218,11 @@ class ReceiverViewModelTest {
         val expiredResult = viewModel.validateShareCode(expiredPayload.toQrString())
         assertTrue(expiredResult.isFailure)
         assertTrue(expiredResult.exceptionOrNull()?.message?.contains("0x103") == true)
+
+        val tamperedPayload = validPayload.copy(senderPort = 9999)
+        val tamperedResult = viewModel.validateShareCode(tamperedPayload.toQrString())
+        assertTrue("Mã chia sẻ bị giả mạo phải bị từ chối ở validateShareCode", tamperedResult.isFailure)
+        assertTrue(tamperedResult.exceptionOrNull()?.message?.contains("0x101") == true)
     }
 
     @Test

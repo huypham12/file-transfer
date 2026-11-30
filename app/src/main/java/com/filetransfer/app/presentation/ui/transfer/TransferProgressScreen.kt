@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
@@ -102,6 +103,76 @@ fun TransferProgressScreen(
     var exportFeedbackMessage by remember { mutableStateOf<String?>(null) }
 
     val channelColor = if (uiState.channel == TransferChannel.DIRECT_LAN) LanBadgeColor else RelayBadgeColor
+
+    if (uiState.isWaitingSasConfirmation && !uiState.sasCode.isNullOrBlank()) {
+        val formattedSas = uiState.sasCode!!.chunked(3).joinToString(" ")
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.sas_dialog_title),
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sas_dialog_receiver_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    androidx.compose.material3.Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = formattedSas,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.sas_dialog_receiver_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmSasMatch(true) }) {
+                    Text(stringResource(R.string.sas_btn_confirm_receiver))
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { viewModel.confirmSasMatch(false) },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(R.string.sas_btn_mismatch_cancel))
+                }
+            },
+            shape = RoundedCornerShape(16.dp)
+        )
+    }
 
     if (showCancelDialog) {
         AlertDialog(
@@ -237,6 +308,21 @@ fun TransferProgressScreen(
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     when (uiState.state) {
+                        TransferEngineState.WAITING_SAS_VERIFICATION -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(56.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 4.dp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(R.string.transfer_waiting_sas_short),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                         TransferEngineState.WAITING_APPROVAL -> {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(56.dp),
@@ -430,7 +516,7 @@ fun TransferProgressScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = if (uiState.channel == TransferChannel.DIRECT_LAN) "Direct LAN (P2P TLS 1.3)" else "Zero-Knowledge Relay (E2EE)",
+                            text = if (uiState.channel == TransferChannel.DIRECT_LAN) "Direct LAN (P2P E2EE AES-256-GCM)" else "Zero-Knowledge Relay (E2EE)",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = channelColor
@@ -952,7 +1038,7 @@ fun TransferProgressScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (uiState.state) {
-                    TransferEngineState.WAITING_APPROVAL -> {
+                    TransferEngineState.WAITING_APPROVAL, TransferEngineState.WAITING_SAS_VERIFICATION -> {
                         OutlinedButton(
                             onClick = { showCancelDialog = true },
                             modifier = Modifier.fillMaxWidth()
@@ -1027,13 +1113,15 @@ fun formatSpeed(speedBytesPerSec: Long): String {
     }
 }
 
+@Composable
 fun formatTransferState(state: TransferEngineState): String {
     return when (state) {
         TransferEngineState.IDLE -> "Sẵn sàng"
         TransferEngineState.CONNECTING -> "Đang thiết lập kết nối..."
         TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại..."
         TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi phê duyệt..."
-        TransferEngineState.HANDSHAKING -> "Đang bắt tay TLS/E2EE..."
+        TransferEngineState.WAITING_SAS_VERIFICATION -> stringResource(R.string.transfer_status_waiting_sas)
+        TransferEngineState.HANDSHAKING -> "Đang bắt tay E2EE..."
         TransferEngineState.TRANSFERRING -> "Đang truyền dữ liệu..."
         TransferEngineState.PAUSED -> "Đã tạm dừng an toàn"
         TransferEngineState.VERIFYING -> "Đang đối chiếu SHA-256..."

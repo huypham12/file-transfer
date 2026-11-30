@@ -156,10 +156,13 @@ fun ReceiverHomeScreen(
                                 fileName = fileName
                             )
 
-                            // 3. Bắt đầu phiên tải tệp với callback tiến độ
+                            // 3. Bắt đầu phiên tải tệp với callback tiến độ và chặn xác nhận SAS trên kênh Relay
                             viewModel.requestConnection(
                                 targetDir = targetDir,
                                 callback = progressCallback,
+                                sasVerifier = if (transferViewModel != null) { sasCode ->
+                                    transferViewModel.awaitSasConfirmation(sasCode)
+                                } else null,
                                 onConnected = { downloadedFile ->
                                     transferViewModel?.onTransferFinished(downloadedFile)
                                 }

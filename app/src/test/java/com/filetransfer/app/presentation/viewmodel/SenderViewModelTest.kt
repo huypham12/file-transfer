@@ -481,4 +481,19 @@ class SenderViewModelTest {
         assertTrue(state.connectedDevices.any { it.fingerprint == "fp_s23" })
         assertTrue(state.receiverProgressMap.containsKey("fp_s23"))
     }
+
+    @Test
+    fun testPendingSasVerification_stopsClearsOnStopSharingSession() = runBlocking {
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+        vm.onFilesSelected(listOf(createSampleFile("sas_stop.bin", 512)))
+        vm.startSharingSession().join()
+
+        vm.stopSharingSession().join()
+        assertNull("Sau khi stopSharingSession, pendingSasVerification phải về null", vm.uiState.value.pendingSasVerification)
+    }
 }
