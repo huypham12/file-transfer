@@ -57,10 +57,44 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 
 		var attachMsg AttachStreamMessage
 		if err := json.Unmarshal(msgBytes, &attachMsg); err != nil || attachMsg.Action != "ATTACH_STREAM" || attachMsg.StreamId == "" {
-			log.Printf("[Handler] Bản tin ATTACH_STREAM không hợp lệ: %s", string(msgBytes))
+			log.Printf("[Handler] Bản tin ATTACH_STREAM không hợp lệ")
 			_ = conn.WriteJSON(AttachResponse{
 				Status:  "ERROR",
 				Message: "Bản tin ATTACH_STREAM không hợp lệ",
+			})
+			_ = conn.Close()
+			return
+		}
+
+		if attachMsg.Role != "SENDER" && attachMsg.Role != "RECEIVER" {
+			log.Printf("[Handler] Vai trò không hợp lệ: %s", attachMsg.Role)
+			_ = conn.WriteJSON(AttachResponse{
+				Status:  "ERROR",
+				Message: "Vai trò không hợp lệ (yêu cầu SENDER hoặc RECEIVER)",
+			})
+			_ = conn.Close()
+			return
+		}
+
+		cfg := hub.Config()
+		if cfg.RequireAuthTicket && len(strings.TrimSpace(attachMsg.AuthTicket)) < cfg.MinAuthTicketLength {
+			log.Printf("[Handler] Từ chối stream [%s] (%s): thiếu authTicket hợp lệ", attachMsg.StreamId, attachMsg.Role)
+			_ = conn.WriteJSON(AttachResponse{
+				Status:   "ERROR",
+				StreamId: attachMsg.StreamId,
+				Role:     attachMsg.Role,
+				Message:  "Yêu cầu authTicket hợp lệ để gắn kết nối vào Relay",
+			})
+			_ = conn.Close()
+			return
+		}
+		if cfg.RequireAuthTicket && !VerifySignedTicket(attachMsg.StreamId, attachMsg.AuthTicket, cfg.AuthTicketSecret) {
+			log.Printf("[Handler] Từ chối stream [%s] (%s): authTicket HMAC không hợp lệ", attachMsg.StreamId, attachMsg.Role)
+			_ = conn.WriteJSON(AttachResponse{
+				Status:   "ERROR",
+				StreamId: attachMsg.StreamId,
+				Role:     attachMsg.Role,
+				Message:  "Chữ ký authTicket không hợp lệ",
 			})
 			_ = conn.Close()
 			return
@@ -75,6 +109,22 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 			_ = conn.Close()
 			return
 		}
+
+		if cfg.RequireAuthTicket && !bridge.VerifyAndBindTicket(attachMsg.AuthTicket) {
+			log.Printf("[Handler] Cảnh báo an ninh: authTicket không khớp cho stream [%s] (%s) từ %s", attachMsg.StreamId, attachMsg.Role, r.RemoteAddr)
+			_ = conn.WriteJSON(AttachResponse{
+				Status:   "ERROR",
+				StreamId: attachMsg.StreamId,
+				Role:     attachMsg.Role,
+				Message:  "Xác thực authTicket thất bại hoặc vé ủy quyền không hợp lệ",
+			})
+			_ = conn.Close()
+			if isNew {
+				bridge.Close()
+			}
+			return
+		}
+
 		if attachMsg.TtlSeconds > 0 {
 			bridge.SetTTL(time.Duration(attachMsg.TtlSeconds) * time.Second)
 		}
@@ -86,14 +136,6 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 			attached = bridge.AttachSender(conn)
 		case "RECEIVER":
 			attached, isBusy = bridge.AttachReceiver(conn)
-		default:
-			log.Printf("[Handler] Vai trò không hợp lệ: %s", attachMsg.Role)
-			_ = conn.WriteJSON(AttachResponse{
-				Status:  "ERROR",
-				Message: "Vai trò không hợp lệ (yêu cầu SENDER hoặc RECEIVER)",
-			})
-			_ = conn.Close()
-			return
 		}
 
 		if !attached {

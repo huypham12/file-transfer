@@ -24,10 +24,18 @@ func main() {
 	}
 
 	hub := relay.NewHub(cfg)
+	rateLimiter := relay.NewIPRateLimiterWithOptions(
+		cfg.RateLimitRPS,
+		cfg.RateLimitBurst,
+		cfg.TrustProxyHeaders,
+		cfg.TrustLoopbackProxy,
+		cfg.RateLimitMaxBuckets,
+	)
+	defer rateLimiter.Stop()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/stream", relay.HandleStream(hub))
-	mux.HandleFunc("/health", relay.HandleHealth(hub))
+	mux.HandleFunc("/v1/stream", rateLimiter.Middleware(relay.HandleStream(hub)))
+	mux.HandleFunc("/health", rateLimiter.Middleware(relay.HandleHealth(hub)))
 
 	server := &http.Server{
 		Addr:         addr,

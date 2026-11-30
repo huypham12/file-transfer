@@ -3,6 +3,7 @@ package relay
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -18,6 +19,14 @@ type ServerConfig struct {
 	ReadTimeout         time.Duration
 	IdleTimeout         time.Duration
 	GracefulStopTimeout time.Duration
+	RequireAuthTicket   bool
+	MinAuthTicketLength int
+	AuthTicketSecret    string
+	RateLimitRPS        float64
+	RateLimitBurst      int
+	RateLimitMaxBuckets int
+	TrustProxyHeaders   bool
+	TrustLoopbackProxy  bool
 }
 
 // DefaultConfig nạp cấu hình mặc định, ưu tiên đọc biến môi trường nếu có.
@@ -26,6 +35,14 @@ func DefaultConfig() *ServerConfig {
 	maxBridges := getEnvAsInt("MAX_ACTIVE_BRIDGES", 200)
 	queueSize := getEnvAsInt("CHANNEL_QUEUE_SIZE", 80)
 	socketBuf := getEnvAsInt("SOCKET_BUFFER_BYTES", 64*1024)
+	requireTicket := getEnvAsBool("REQUIRE_AUTH_TICKET", true)
+	minTicketLen := getEnvAsInt("MIN_AUTH_TICKET_LENGTH", 16)
+	ticketSecret := strings.TrimSpace(getEnv("AUTH_TICKET_SECRET", ""))
+	rateRPS := getEnvAsFloat("RATE_LIMIT_RPS", 10.0)
+	rateBurst := getEnvAsInt("RATE_LIMIT_BURST", 20)
+	rateMaxBuckets := getEnvAsInt("RATE_LIMIT_MAX_BUCKETS", 10000)
+	trustProxy := getEnvAsBool("TRUST_PROXY_HEADERS", false)
+	trustLoopback := getEnvAsBool("TRUST_LOOPBACK_PROXY", true)
 
 	return &ServerConfig{
 		Port:                port,
@@ -37,6 +54,14 @@ func DefaultConfig() *ServerConfig {
 		ReadTimeout:         30 * time.Second,
 		IdleTimeout:         120 * time.Second,
 		GracefulStopTimeout: 10 * time.Second,
+		RequireAuthTicket:   requireTicket,
+		MinAuthTicketLength: minTicketLen,
+		AuthTicketSecret:    ticketSecret,
+		RateLimitRPS:        rateRPS,
+		RateLimitBurst:      rateBurst,
+		RateLimitMaxBuckets: rateMaxBuckets,
+		TrustProxyHeaders:   trustProxy,
+		TrustLoopbackProxy:  trustLoopback,
 	}
 }
 
@@ -56,3 +81,23 @@ func getEnvAsInt(key string, fallback int) int {
 	return fallback
 }
 
+func getEnvAsFloat(key string, fallback float64) float64 {
+	if valStr := os.Getenv(key); valStr != "" {
+		if val, err := strconv.ParseFloat(valStr, 64); err == nil {
+			return val
+		}
+	}
+	return fallback
+}
+
+func getEnvAsBool(key string, fallback bool) bool {
+	if valStr := os.Getenv(key); valStr != "" {
+		switch strings.ToLower(strings.TrimSpace(valStr)) {
+		case "true", "1", "yes":
+			return true
+		case "false", "0", "no":
+			return false
+		}
+	}
+	return fallback
+}

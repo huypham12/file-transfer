@@ -1,6 +1,10 @@
 package relay
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -39,6 +43,7 @@ func TestZeroKnowledge_FullTraffic_NoDiskWrites(t *testing.T) {
 	wsUrl := u.String()
 
 	streamId := "zk_audit_traffic_001"
+	authTicket := "zk_valid_auth_ticket_0123456789"
 
 	// 3. Kết nối Receiver vào Relay
 	receiverConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
@@ -48,9 +53,10 @@ func TestZeroKnowledge_FullTraffic_NoDiskWrites(t *testing.T) {
 	defer receiverConn.Close()
 
 	attachReceiver := AttachStreamMessage{
-		Action:   "ATTACH_STREAM",
-		StreamId: streamId,
-		Role:     "RECEIVER",
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "RECEIVER",
+		AuthTicket: authTicket,
 	}
 	if err := receiverConn.WriteJSON(attachReceiver); err != nil {
 		t.Fatalf("Gửi ATTACH_STREAM Receiver thất bại: %v", err)
@@ -68,9 +74,10 @@ func TestZeroKnowledge_FullTraffic_NoDiskWrites(t *testing.T) {
 	defer senderConn.Close()
 
 	attachSender := AttachStreamMessage{
-		Action:   "ATTACH_STREAM",
-		StreamId: streamId,
-		Role:     "SENDER",
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "SENDER",
+		AuthTicket: authTicket,
 	}
 	if err := senderConn.WriteJSON(attachSender); err != nil {
 		t.Fatalf("Gửi ATTACH_STREAM Sender thất bại: %v", err)
@@ -155,6 +162,7 @@ func TestRelay_SecondReceiverGetsBusyMessage(t *testing.T) {
 	wsUrl := u.String()
 
 	streamId := "busy_test_stream_001"
+	authTicket := "busy_valid_auth_ticket_0123456789"
 
 	// 1. Kết nối Receiver thứ nhất
 	receiver1, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
@@ -164,9 +172,10 @@ func TestRelay_SecondReceiverGetsBusyMessage(t *testing.T) {
 	defer receiver1.Close()
 
 	attach1 := AttachStreamMessage{
-		Action:   "ATTACH_STREAM",
-		StreamId: streamId,
-		Role:     "RECEIVER",
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "RECEIVER",
+		AuthTicket: authTicket,
 	}
 	if err := receiver1.WriteJSON(attach1); err != nil {
 		t.Fatalf("Gửi ATTACH_STREAM Receiver 1 thất bại: %v", err)
@@ -185,9 +194,10 @@ func TestRelay_SecondReceiverGetsBusyMessage(t *testing.T) {
 	defer receiver2.Close()
 
 	attach2 := AttachStreamMessage{
-		Action:   "ATTACH_STREAM",
-		StreamId: streamId,
-		Role:     "RECEIVER",
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "RECEIVER",
+		AuthTicket: authTicket,
 	}
 	if err := receiver2.WriteJSON(attach2); err != nil {
 		t.Fatalf("Gửi ATTACH_STREAM Receiver 2 thất bại: %v", err)
@@ -205,4 +215,206 @@ func TestRelay_SecondReceiverGetsBusyMessage(t *testing.T) {
 		t.Errorf("Kỳ vọng thông báo bận chứa 'đang bận', nhận được: %s", resp2.Message)
 	}
 	t.Logf("Xác nhận Receiver 2 nhận phản hồi BUSY thành công: status=%s, msg=%s", resp2.Status, resp2.Message)
+}
+
+// TestRelay_AuthTicket_MissingOrMismatchRejected kiểm chứng GAP-04:
+// Thiếu hoặc sai authTicket phải bị từ chối và không được chiếm quyền bridge của Sender hợp lệ.
+func TestRelay_AuthTicket_MissingOrMismatchRejected(t *testing.T) {
+	hub := NewHub()
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	streamId := "auth_ticket_stream_001"
+	validTicket := "valid_secret_ticket_1234567890"
+
+	// 1. Kết nối thiếu authTicket -> bị từ chối ERROR
+	missingConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Dial thất bại: %v", err)
+	}
+	defer missingConn.Close()
+	_ = missingConn.WriteJSON(AttachStreamMessage{
+		Action:   "ATTACH_STREAM",
+		StreamId: streamId,
+		Role:     "SENDER",
+	})
+	var missingResp AttachResponse
+	if err := missingConn.ReadJSON(&missingResp); err != nil {
+		t.Fatalf("Đọc phản hồi thất bại: %v", err)
+	}
+	if missingResp.Status != "ERROR" {
+		t.Errorf("Kỳ vọng ERROR khi thiếu authTicket, nhận được: %s", missingResp.Status)
+	}
+
+	// 2. Sender hợp lệ gắn kênh với validTicket
+	senderConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Sender dial thất bại: %v", err)
+	}
+	defer senderConn.Close()
+	_ = senderConn.WriteJSON(AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "SENDER",
+		AuthTicket: validTicket,
+	})
+	var senderResp AttachResponse
+	if err := senderConn.ReadJSON(&senderResp); err != nil || senderResp.Status != "ATTACHED" {
+		t.Fatalf("Sender hợp lệ phải gắn thành công: %v, %+v", err, senderResp)
+	}
+
+	// 3. Kẻ tấn công gửi sai authTicket (cố chiếm SENDER hoặc nghe trộm RECEIVER) -> phải bị từ chối ERROR
+	attackerConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Attacker dial thất bại: %v", err)
+	}
+	defer attackerConn.Close()
+	_ = attackerConn.WriteJSON(AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "RECEIVER",
+		AuthTicket: "forged_wrong_ticket_999999",
+	})
+	var attackerResp AttachResponse
+	if err := attackerConn.ReadJSON(&attackerResp); err != nil {
+		t.Fatalf("Đọc phản hồi attacker thất bại: %v", err)
+	}
+	if attackerResp.Status != "ERROR" {
+		t.Errorf("Kỳ vọng ERROR khi sai authTicket, nhận được: %s", attackerResp.Status)
+	}
+
+	// 4. Receiver hợp lệ dùng đúng validTicket vẫn phải gắn vào kênh thành công
+	receiverConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Receiver dial thất bại: %v", err)
+	}
+	defer receiverConn.Close()
+	_ = receiverConn.WriteJSON(AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "RECEIVER",
+		AuthTicket: validTicket,
+	})
+	var receiverResp AttachResponse
+	if err := receiverConn.ReadJSON(&receiverResp); err != nil || receiverResp.Status != "ATTACHED" {
+		t.Fatalf("Receiver hợp lệ phải gắn thành công sau khi chặn attacker: %v, %+v", err, receiverResp)
+	}
+}
+
+// TestRelay_RateLimiter_BlocksFlood kiểm chứng GAP-05:
+// Vượt quá ngưỡng burst từ cùng IP phải nhận HTTP 429 Too Many Requests.
+func TestRelay_RateLimiter_BlocksFlood(t *testing.T) {
+	hub := NewHub()
+	limiter := NewIPRateLimiter(1.0, 3, false)
+	defer limiter.Stop()
+
+	server := httptest.NewServer(limiter.Middleware(HandleHealth(hub)))
+	defer server.Close()
+
+	client := server.Client()
+	for i := 0; i < 3; i++ {
+		resp, err := client.Get(server.URL)
+		if err != nil {
+			t.Fatalf("Request #%d thất bại: %v", i, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("Request #%d trong ngưỡng burst kỳ vọng 200, nhận được: %d", i, resp.StatusCode)
+		}
+	}
+
+	blockedResp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("Request vượt ngưỡng lỗi mạng: %v", err)
+	}
+	_ = blockedResp.Body.Close()
+	if blockedResp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("Request vượt burst kỳ vọng HTTP 429, nhận được: %d", blockedResp.StatusCode)
+	}
+}
+
+// TestRelay_RateLimiter_HeaderValidationAndMaxBuckets kiểm chứng Finding 5:
+// Header proxy không phải IP hợp lệ phải bị bỏ qua và số bucket phải bị giới hạn theo maxBuckets.
+func TestRelay_RateLimiter_HeaderValidationAndMaxBuckets(t *testing.T) {
+	limiter := NewIPRateLimiterWithOptions(1.0, 2, false, true, 2)
+	defer limiter.Stop()
+
+	reqInvalidHeader := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqInvalidHeader.RemoteAddr = "127.0.0.1:50000"
+	reqInvalidHeader.Header.Set("CF-Connecting-IP", "not-an-ip-spoof")
+	if got := limiter.extractClientIP(reqInvalidHeader); got != "127.0.0.1" {
+		t.Errorf("Header không phải IP hợp lệ phải fallback về 127.0.0.1, nhận được: %s", got)
+	}
+
+	reqValidCf := httptest.NewRequest(http.MethodGet, "/health", nil)
+	reqValidCf.RemoteAddr = "127.0.0.1:50001"
+	reqValidCf.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	if got := limiter.extractClientIP(reqValidCf); got != "203.0.113.10" {
+		t.Errorf("CF-Connecting-IP hợp lệ qua loopback phải được trích xuất, nhận được: %s", got)
+	}
+
+	// Khi maxBuckets = 2, IP thứ 3 mới phải bị từ chối để tránh phình map vô hạn
+	if !limiter.Allow("203.0.113.1") || !limiter.Allow("203.0.113.2") {
+		t.Fatalf("Hai IP đầu tiên trong giới hạn maxBuckets phải được phép")
+	}
+	if limiter.Allow("203.0.113.3") {
+		t.Errorf("IP thứ 3 vượt ngưỡng maxBuckets=2 phải bị từ chối")
+	}
+}
+
+// TestRelay_AuthTicket_HMACSecret kiểm chứng chế độ chữ ký HMAC tùy chọn cho AuthTicket.
+func TestRelay_AuthTicket_HMACSecret(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.AuthTicketSecret = "super_secret_hmac_key_for_test"
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	streamId := "hmac_stream_001"
+	nonce := "client_nonce_123456"
+	mac := hmac.New(sha256.New, []byte(cfg.AuthTicketSecret))
+	mac.Write([]byte(streamId + "|" + nonce))
+	validHmacTicket := nonce + "." + hex.EncodeToString(mac.Sum(nil))
+
+	// Vé không có HMAC hợp lệ phải bị từ chối
+	badConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Dial thất bại: %v", err)
+	}
+	defer badConn.Close()
+	_ = badConn.WriteJSON(AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "SENDER",
+		AuthTicket: "unsigned_ticket_1234567890",
+	})
+	var badResp AttachResponse
+	if err := badConn.ReadJSON(&badResp); err != nil || badResp.Status != "ERROR" {
+		t.Fatalf("Vé sai HMAC phải bị từ chối ERROR, nhận được: err=%v, resp=%+v", err, badResp)
+	}
+
+	// Vé đúng HMAC phải được gắn thành công
+	goodConn, _, err := websocket.DefaultDialer.Dial(wsUrl, nil)
+	if err != nil {
+		t.Fatalf("Dial thất bại: %v", err)
+	}
+	defer goodConn.Close()
+	_ = goodConn.WriteJSON(AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   streamId,
+		Role:       "SENDER",
+		AuthTicket: validHmacTicket,
+	})
+	var goodResp AttachResponse
+	if err := goodConn.ReadJSON(&goodResp); err != nil || goodResp.Status != "ATTACHED" {
+		t.Fatalf("Vé đúng HMAC phải gắn ATTACHED, nhận được: err=%v, resp=%+v", err, goodResp)
+	}
 }

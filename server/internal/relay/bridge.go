@@ -1,7 +1,12 @@
 package relay
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,6 +62,7 @@ type ChannelBridge struct {
 	doneOnce      sync.Once
 	CreatedAt     time.Time
 	TtlDuration   time.Duration
+	ticketHash    []byte
 	mu            sync.Mutex
 	closeOnce     sync.Once
 	isClosed      bool
@@ -89,6 +95,46 @@ func (b *ChannelBridge) SetTTL(duration time.Duration) {
 	if duration > 0 {
 		b.TtlDuration = duration
 	}
+}
+
+// VerifySignedTicket kiểm tra chữ ký HMAC-SHA256 dạng "<nonce>.<hmacHex>" khi server cấu hình AUTH_TICKET_SECRET.
+func VerifySignedTicket(streamId string, authTicket string, secret string) bool {
+	if secret == "" {
+		return true
+	}
+	dotIdx := strings.LastIndex(authTicket, ".")
+	if dotIdx <= 0 || dotIdx >= len(authTicket)-1 {
+		return false
+	}
+	nonce := authTicket[:dotIdx]
+	sigHex := authTicket[dotIdx+1:]
+	sigBytes, err := hex.DecodeString(sigHex)
+	if err != nil || len(sigBytes) != sha256.Size {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(streamId))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(nonce))
+	expected := mac.Sum(nil)
+	return hmac.Equal(sigBytes, expected)
+}
+
+// VerifyAndBindTicket ràng buộc SHA-256(authTicket) ở lần kết nối đầu tiên (Zero-Knowledge)
+// và đối chiếu constant-time cho mọi kết nối tiếp theo vào cùng streamId.
+func (b *ChannelBridge) VerifyAndBindTicket(authTicket string) bool {
+	sum := sha256.Sum256([]byte(authTicket))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.isClosed {
+		return false
+	}
+	if len(b.ticketHash) == 0 {
+		b.ticketHash = make([]byte, len(sum))
+		copy(b.ticketHash, sum[:])
+		return true
+	}
+	return subtle.ConstantTimeCompare(b.ticketHash, sum[:]) == 1
 }
 
 // AttachSender gắn kết nối của Sender vào cầu nối và kích hoạt vòng đọc RAM tức thì.
