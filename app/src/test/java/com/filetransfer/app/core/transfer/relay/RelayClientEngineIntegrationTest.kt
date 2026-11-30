@@ -3,6 +3,7 @@ package com.filetransfer.app.core.transfer.relay
 import com.filetransfer.app.core.network.relay.AttachStreamRequest
 import com.filetransfer.app.core.network.relay.AttachStreamResponse
 import com.filetransfer.app.core.protocol.ChunkAckPayload
+import com.filetransfer.app.core.protocol.ChunkFrame
 import com.filetransfer.app.core.protocol.FrameSerializer
 import com.filetransfer.app.core.security.crypto.CryptoEngine
 import com.filetransfer.app.core.security.crypto.E2EEncryptionManager
@@ -1050,5 +1051,246 @@ class RelayClientEngineIntegrationTest {
 
         assertEquals(f1.readText(), File(extractDir, "photo1.txt").readText())
         assertEquals(f2.readText(), File(extractDir, "doc2.txt").readText())
+    }
+
+    @Test
+    fun testRelayTransfer_SasVerificationBlocksUntilConfirmedAndAbortsOnMismatch() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val sourceFile = tempFolder.newFile("sas_test_doc.dat")
+        sourceFile.writeBytes(ByteArray(32 * 1024) { 0x5A })
+        val sha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        // Kịch bản 1: Hai bên xác nhận SAS khớp -> chuyển sang WAITING_SAS_VERIFICATION rồi truyền thành công
+        val sessionIdOk = UUID.randomUUID().toString()
+        val tokenOk = "sas-ok-token-123456"
+        val senderSessionOk = TransferSession(
+            sessionId = sessionIdOk,
+            sessionToken = tokenOk,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
+        )
+        val receiverSessionOk = TransferSession(
+            sessionId = sessionIdOk,
+            sessionToken = tokenOk,
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
+        )
+
+        val senderStatesOk = CopyOnWriteArrayList<TransferEngineState>()
+        val receiverStatesOk = CopyOnWriteArrayList<TransferEngineState>()
+        val targetFileOk = File(tempFolder.root, "sas_ok_received.dat")
+
+        val senderEngineOk = RelayClientEngine()
+        val receiverEngineOk = RelayClientEngine()
+
+        val senderGate = CompletableDeferred<Boolean>()
+        val receiverGate = CompletableDeferred<Boolean>()
+        val senderSasSeen = CompletableDeferred<String>()
+        val receiverSasSeen = CompletableDeferred<String>()
+
+        val sJobOk = async {
+            RandomAccessFile(sourceFile, "r").use { raf ->
+                senderEngineOk.sendFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = senderSessionOk,
+                    fileChannel = raf.channel,
+                    expectedSha256 = sha,
+                    callback = object : TransferProgressCallback {
+                        override fun onStateChanged(newState: TransferEngineState) {
+                            senderStatesOk.add(newState)
+                        }
+                    },
+                    sasVerifier = { sas ->
+                        senderSasSeen.complete(sas)
+                        senderGate.await()
+                    }
+                )
+            }
+        }
+        val rJobOk = async {
+            receiverEngineOk.receiveFileViaRelayWithRetry(
+                relayWsUrl = relayUrl,
+                session = receiverSessionOk,
+                targetFile = targetFileOk,
+                expectedSha256 = sha,
+                callback = object : TransferProgressCallback {
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        receiverStatesOk.add(newState)
+                    }
+                },
+                sasVerifier = { sas ->
+                    receiverSasSeen.complete(sas)
+                    receiverGate.await()
+                }
+            )
+        }
+
+        val sasA = senderSasSeen.await()
+        val sasB = receiverSasSeen.await()
+        assertEquals("SAS 2 bên phải giống nhau trước khi xác nhận", sasA, sasB)
+        assertTrue(
+            "Chưa xác nhận SAS thì không được phép truyền DATA_CHUNK",
+            capturedBinaryFrames.none { it.size > 2 && it[2] == ChunkFrame.TYPE_DATA_CHUNK }
+        )
+
+        senderGate.complete(true)
+        receiverGate.complete(true)
+
+        assertTrue(sJobOk.await())
+        assertNotNull(rJobOk.await())
+        assertTrue(senderStatesOk.contains(TransferEngineState.WAITING_SAS_VERIFICATION))
+        assertTrue(receiverStatesOk.contains(TransferEngineState.WAITING_SAS_VERIFICATION))
+
+        // Kịch bản 2: Người dùng bấm "Không khớp" -> hủy ngay với 0x305, không retry, không ghi file đích
+        capturedBinaryFrames.clear()
+        val sessionIdFail = UUID.randomUUID().toString()
+        val tokenFail = "sas-fail-token-123456"
+        val senderSessionFail = senderSessionOk.copy(sessionId = sessionIdFail, sessionToken = tokenFail)
+        val receiverSessionFail = receiverSessionOk.copy(sessionId = sessionIdFail, sessionToken = tokenFail)
+        val targetFileFail = File(tempFolder.root, "sas_fail_received.dat")
+
+        val senderEngineFail = RelayClientEngine()
+        val receiverEngineFail = RelayClientEngine()
+
+        val sJobFail = async {
+            try {
+                RandomAccessFile(sourceFile, "r").use { raf ->
+                    senderEngineFail.sendFileViaRelayWithRetry(
+                        relayWsUrl = relayUrl,
+                        session = senderSessionFail,
+                        fileChannel = raf.channel,
+                        expectedSha256 = sha,
+                        sasVerifier = { true },
+                        maxRetries = 2
+                    )
+                }
+            } catch (e: Exception) {
+                false
+            }
+        }
+        val rJobFail = async {
+            try {
+                receiverEngineFail.receiveFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = receiverSessionFail,
+                    targetFile = targetFileFail,
+                    expectedSha256 = sha,
+                    sasVerifier = { false }, // Người nhận bấm Không khớp
+                    maxRetries = 2
+                )
+            } catch (e: Exception) {
+                e
+            }
+        }
+
+        val rRes = rJobFail.await()
+        assertTrue("Receiver từ chối SAS phải ném SecurityException 0x305", rRes is SecurityException)
+        assertFalse("Không được tạo file đích khi từ chối SAS", targetFileFail.exists())
+        assertFalse("Sender cũng phải dừng khi Receiver từ chối SAS", sJobFail.await())
+
+        // Kịch bản 3: Sender đang treo chờ dialog SAS (await) thì Receiver bấm Không khớp -> Sender tự hủy ngay không treo
+        val sessionIdAsyncAbort = UUID.randomUUID().toString()
+        val tokenAsyncAbort = "sas-async-abort-token"
+        val senderEngineAbort = RelayClientEngine()
+        val receiverEngineAbort = RelayClientEngine()
+        val targetFileAbort = File(tempFolder.root, "sas_async_abort.dat")
+        val senderBlockedInDialog = CompletableDeferred<Unit>()
+        val senderDialogUnreleasedGate = CompletableDeferred<Boolean>()
+        var senderUnblockedCleanly = false
+
+        val sJobAbort = async {
+            try {
+                RandomAccessFile(sourceFile, "r").use { raf ->
+                    senderEngineAbort.sendFileViaRelayWithRetry(
+                        relayWsUrl = relayUrl,
+                        session = senderSessionOk.copy(sessionId = sessionIdAsyncAbort, sessionToken = tokenAsyncAbort),
+                        fileChannel = raf.channel,
+                        expectedSha256 = sha,
+                        sasVerifier = {
+                            senderBlockedInDialog.complete(Unit)
+                            try {
+                                senderDialogUnreleasedGate.await()
+                            } finally {
+                                senderUnblockedCleanly = true
+                            }
+                        },
+                        maxRetries = 1
+                    )
+                }
+            } catch (e: Exception) {
+                e
+            }
+        }
+        val rJobAbort = async {
+            try {
+                receiverEngineAbort.receiveFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = receiverSessionOk.copy(sessionId = sessionIdAsyncAbort, sessionToken = tokenAsyncAbort),
+                    targetFile = targetFileAbort,
+                    expectedSha256 = sha,
+                    sasVerifier = {
+                        senderBlockedInDialog.await()
+                        false
+                    },
+                    maxRetries = 1
+                )
+            } catch (e: Exception) {
+                e
+            }
+        }
+
+        val rAbortRes = rJobAbort.await()
+        val sAbortRes = kotlinx.coroutines.withTimeout(5000L) { sJobAbort.await() }
+        assertTrue("Receiver phải ném SecurityException", rAbortRes is SecurityException)
+        assertTrue("Sender đang treo chờ SAS phải thoát ngay bằng SecurityException khi đối tác hủy", sAbortRes is SecurityException)
+        assertTrue("Coroutine dialog SAS của Sender phải được hủy sạch (khối finally chạy)", senderUnblockedCleanly)
+
+        // Kịch bản 4: Receiver bấm Khớp trước và gửi CONNECT_REQUEST trước khi Sender bấm Khớp -> không mất frame CONNECT_REQUEST
+        val sessionIdEarlyConfirm = UUID.randomUUID().toString()
+        val tokenEarlyConfirm = "sas-early-confirm-token"
+        val senderEngineEarly = RelayClientEngine()
+        val receiverEngineEarly = RelayClientEngine()
+        val targetFileEarly = File(tempFolder.root, "sas_early_confirm.dat")
+        val senderGateEarly = CompletableDeferred<Boolean>()
+        val receiverConfirmedEarly = CompletableDeferred<Unit>()
+
+        val sJobEarly = async {
+            RandomAccessFile(sourceFile, "r").use { raf ->
+                senderEngineEarly.sendFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = senderSessionOk.copy(sessionId = sessionIdEarlyConfirm, sessionToken = tokenEarlyConfirm),
+                    fileChannel = raf.channel,
+                    expectedSha256 = sha,
+                    sasVerifier = {
+                        receiverConfirmedEarly.await()
+                        kotlinx.coroutines.delay(150) // Đảm bảo Receiver đã gửi xong CONNECT_REQUEST lên Relay
+                        senderGateEarly.await()
+                    },
+                    maxRetries = 1
+                )
+            }
+        }
+        val rJobEarly = async {
+            receiverEngineEarly.receiveFileViaRelayWithRetry(
+                relayWsUrl = relayUrl,
+                session = receiverSessionOk.copy(sessionId = sessionIdEarlyConfirm, sessionToken = tokenEarlyConfirm),
+                targetFile = targetFileEarly,
+                expectedSha256 = sha,
+                sasVerifier = {
+                    receiverConfirmedEarly.complete(Unit)
+                    true
+                },
+                maxRetries = 1
+            )
+        }
+
+        senderGateEarly.complete(true)
+        assertTrue("Sender phải truyền thành công dù Receiver gửi CONNECT_REQUEST trước", sJobEarly.await())
+        assertNotNull("Receiver phải nhận file thành công", rJobEarly.await())
+        assertEquals(sha, Sha256StreamCalculator.calculateFileSha256(targetFileEarly))
     }
 }

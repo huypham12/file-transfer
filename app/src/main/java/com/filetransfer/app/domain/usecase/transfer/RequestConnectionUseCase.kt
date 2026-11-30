@@ -53,7 +53,8 @@ class RequestConnectionUseCase(
         targetDirectory: File,
         lanEngine: LanTransferEngine,
         relayEngineOverride: RelayClientEngine? = null,
-        callback: TransferProgressCallback? = null
+        callback: TransferProgressCallback? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null
     ): Result<File> {
         val effectiveRelay = relayEngineOverride ?: relayEngine
 
@@ -95,7 +96,7 @@ class RequestConnectionUseCase(
 
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier)
         }
 
         // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP (thời gian chờ nhanh LAN_FAST_PROBE_TIMEOUT_MS)
@@ -155,7 +156,7 @@ class RequestConnectionUseCase(
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier)
         }
 
         // Xử lý các lỗi khác không thể fallback (vd: người gửi bấm từ chối 0x102)
@@ -203,7 +204,8 @@ class RequestConnectionUseCase(
         myProfile: DeviceProfile,
         targetDirectory: File,
         relayEngine: RelayClientEngine,
-        callback: TransferProgressCallback? = null
+        callback: TransferProgressCallback? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null
     ): Result<File> {
         val targetRelayUrl = NetworkConfig.resolveRelayUrlForReceiver(payload.relayUrl)
 
@@ -240,7 +242,8 @@ class RequestConnectionUseCase(
                 session = relaySession,
                 targetFile = targetFile,
                 expectedSha256 = "",
-                callback = callback
+                callback = callback,
+                sasVerifier = sasVerifier
             )
 
             if (downloadedFile != null && downloadedFile.exists()) {

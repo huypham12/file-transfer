@@ -28,6 +28,7 @@ class RelayWebSocketConnection(
     private val isClosed = AtomicBoolean(false)
 
     private val connectDeferred = CompletableDeferred<Unit>()
+    private val closeDeferred = CompletableDeferred<Throwable?>()
     private val textChannel = Channel<String>(Channel.UNLIMITED)
     private val binaryChannel = Channel<ByteArray>(Channel.UNLIMITED)
 
@@ -61,7 +62,7 @@ class RelayWebSocketConnection(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                markClosed()
+                markClosed(null)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -70,7 +71,7 @@ class RelayWebSocketConnection(
                 }
                 textChannel.close(t)
                 binaryChannel.close(t)
-                markClosed()
+                markClosed(t)
             }
         }
 
@@ -117,6 +118,13 @@ class RelayWebSocketConnection(
     }
 
     /**
+     * Tạm dừng cho đến khi kết nối WebSocket đóng (trả về null nếu đóng bình thường, hoặc Throwable nếu lỗi).
+     */
+    suspend fun awaitClosed(): Throwable? {
+        return closeDeferred.await()
+    }
+
+    /**
      * Kiểm tra trạng thái kết nối đang mở.
      */
     fun isOpen(): Boolean {
@@ -129,9 +137,12 @@ class RelayWebSocketConnection(
         }
     }
 
-    private fun markClosed() {
+    private fun markClosed(cause: Throwable? = null) {
         isConnected.set(false)
         isClosed.set(true)
+        if (!closeDeferred.isCompleted) {
+            closeDeferred.complete(cause)
+        }
         textChannel.close()
         binaryChannel.close()
     }
@@ -139,6 +150,9 @@ class RelayWebSocketConnection(
     fun close(code: Int, reason: String) {
         if (isClosed.compareAndSet(false, true)) {
             isConnected.set(false)
+            if (!closeDeferred.isCompleted) {
+                closeDeferred.complete(null)
+            }
             try {
                 webSocket?.close(code, reason)
             } catch (_: Exception) {}

@@ -36,9 +36,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
@@ -69,6 +72,25 @@ class RelayClientEngine(
     private val e2eManager: E2EEncryptionManager = E2EEncryptionManager(),
     private val okHttpClient: OkHttpClient = RelayWebSocketConnection.defaultClient
 ) {
+    companion object {
+        fun isSasOrTamperError(error: Throwable): Boolean {
+            val msg = error.message ?: return false
+            return msg.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
+                msg.contains("0x305") ||
+                msg.contains("SAS", ignoreCase = true)
+        }
+
+        fun isNonRetryableSecurityRejection(error: Throwable): Boolean {
+            val msg = error.message ?: return false
+            return msg.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
+                msg.contains("0x102") ||
+                msg.contains("từ chối", ignoreCase = true) ||
+                isSasOrTamperError(error)
+        }
+    }
+
+    private data class PeerSasAbort(val errorCode: String, val errorMessage: String)
+
     private val serializer = FrameSerializer()
     private val parser = BinaryFrameParser()
 
@@ -79,6 +101,68 @@ class RelayClientEngine(
 
     @Volatile
     private var currentState: TransferEngineState = TransferEngineState.IDLE
+
+    private suspend fun awaitSasVerificationWithPeerMonitor(
+        connection: RelayWebSocketConnection,
+        sas: String,
+        sasVerifier: suspend (String) -> Boolean,
+        localAlertMessage: String,
+        localThrowMessage: String,
+        callback: TransferProgressCallback?,
+        streamIdInt: Int
+    ): ByteArray? = coroutineScope {
+        var preReadFrame: ByteArray? = null
+        val userDecision = async { sasVerifier.invoke(sas) }
+        val peerAbort = async {
+            while (isActive) {
+                val frameBytes = try {
+                    connection.receiveBinary(AppConstants.Timeout.QR_TTL_MS)
+                } catch (_: Exception) {
+                    return@async PeerSasAbort(
+                        errorCode = ErrorCode.ERR_CRYPTO_TAMPERED,
+                        errorMessage = "Đối tác đã ngắt kết nối hoặc quá thời gian chờ xác nhận SAS."
+                    )
+                }
+                val frame = parseFrame(frameBytes)
+                if (frame.msgType == ChunkFrame.TYPE_ERROR_ALERT) {
+                    val errPayload = ErrorAlertPayload.fromBytes(frame.payload)
+                    return@async PeerSasAbort(errPayload.errorCode, errPayload.errorMessage)
+                }
+                preReadFrame = frameBytes
+                connection.awaitClosed()
+                return@async PeerSasAbort(
+                    errorCode = ErrorCode.ERR_CRYPTO_TAMPERED,
+                    errorMessage = "Đối tác đã đóng kết nối trong khi chờ xác nhận SAS."
+                )
+            }
+            PeerSasAbort(ErrorCode.ERR_CRYPTO_TAMPERED, "Phiên chờ SAS đã bị hủy.")
+        }
+
+        val matched = select<Boolean> {
+            userDecision.onAwait { decision ->
+                peerAbort.cancel()
+                decision
+            }
+            peerAbort.onAwait { abort ->
+                userDecision.cancel()
+                callback?.onError(abort.errorCode, abort.errorMessage)
+                throw SecurityException("${abort.errorCode}: ${abort.errorMessage}")
+            }
+        }
+
+        if (!matched) {
+            try {
+                val alertPayload = ErrorAlertPayload(
+                    errorCode = ErrorCode.ERR_CRYPTO_TAMPERED,
+                    errorMessage = localAlertMessage
+                )
+                connection.sendBinary(serializeFrame(serializer.buildErrorAlertFrame(streamIdInt, alertPayload)))
+            } catch (_: Exception) {}
+            callback?.onError(ErrorCode.ERR_CRYPTO_TAMPERED, localThrowMessage)
+            throw SecurityException("${ErrorCode.ERR_CRYPTO_TAMPERED}: $localThrowMessage")
+        }
+        preReadFrame
+    }
 
     fun getState(): TransferEngineState = currentState
 
@@ -138,9 +222,11 @@ class RelayClientEngine(
         try {
             withTimeout(timeoutMs) {
                 probeConn.connect(relayWsUrl, timeoutMs)
+                val probeStreamId = "probe-${UUID.randomUUID()}"
                 val probeReq = AttachStreamRequest(
-                    streamId = "probe-${UUID.randomUUID()}",
+                    streamId = probeStreamId,
                     role = "SENDER",
+                    authTicket = "probe-ticket-${UUID.randomUUID()}",
                     ttlSeconds = 10
                 )
                 probeConn.sendText(probeReq.toJson())
@@ -184,6 +270,7 @@ class RelayClientEngine(
         callback: TransferProgressCallback? = null,
         peerValidator: (suspend (ConnectRequestPayload) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null,
         ttlSeconds: Int = 0,
         maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES
     ): Boolean {
@@ -200,14 +287,12 @@ class RelayClientEngine(
                     callback = callback,
                     peerValidator = peerValidator,
                     onPeerConnected = onPeerConnected,
+                    sasVerifier = sasVerifier,
                     ttlSeconds = ttlSeconds
                 )
             } catch (e: Exception) {
                 if (isCancelled.get()) return false
-                val isRejection = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
-                        e.message?.contains("0x102") == true ||
-                        e.message?.contains("từ chối", ignoreCase = true) == true
-                if (isRejection) {
+                if (isNonRetryableSecurityRejection(e)) {
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     throw e
@@ -240,6 +325,7 @@ class RelayClientEngine(
         callback: TransferProgressCallback? = null,
         peerValidator: (suspend (ConnectRequestPayload) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null,
         ttlSeconds: Int = 0
     ): Boolean = withContext(Dispatchers.IO) {
         isCancelled.set(false)
@@ -290,6 +376,24 @@ class RelayClientEngine(
             val sas = e2eManager.completeKeyExchange(peerE2ePayload)
             callback?.onSasGenerated(sas)
 
+            // Chặn luồng chờ người dùng xác nhận khớp mã SAS 6 chữ số (chống MitM chủ động trên kênh Relay)
+            var preReadPeerAuthBytes: ByteArray? = null
+            if (sasVerifier != null) {
+                currentState = TransferEngineState.WAITING_SAS_VERIFICATION
+                callback?.onStateChanged(currentState)
+                preReadPeerAuthBytes = awaitSasVerificationWithPeerMonitor(
+                    connection = connection,
+                    sas = sas,
+                    sasVerifier = sasVerifier,
+                    localAlertMessage = "Người gửi hủy phiên: Mã xác thực SAS không trùng khớp.",
+                    localThrowMessage = "Mã xác thực SAS không trùng khớp. Đã hủy truyền qua Relay để phòng chống MitM.",
+                    callback = callback,
+                    streamIdInt = streamIdInt
+                )
+                currentState = TransferEngineState.HANDSHAKING
+                callback?.onStateChanged(currentState)
+            }
+
             // 3. Trao đổi xác thực hai chiều qua Binary Frames
             val myManufacturer = try {
                 android.os.Build.MANUFACTURER?.takeIf { it.isNotBlank() } ?: "Android"
@@ -312,8 +416,13 @@ class RelayClientEngine(
             val authFrame = serializer.buildConnectRequestFrame(streamIdInt, connectPayload)
             connection.sendBinary(serializeFrame(authFrame))
 
-            val peerAuthBytes = connection.receiveBinary()
+            val peerAuthBytes = preReadPeerAuthBytes ?: connection.receiveBinary()
             val peerAuthFrame = parseFrame(peerAuthBytes)
+            if (peerAuthFrame.msgType == ChunkFrame.TYPE_ERROR_ALERT) {
+                val errPayload = ErrorAlertPayload.fromBytes(peerAuthFrame.payload)
+                callback?.onError(errPayload.errorCode, errPayload.errorMessage)
+                throw SecurityException("${errPayload.errorCode}: ${errPayload.errorMessage}")
+            }
             val peerAuthPayload = ConnectRequestPayload.fromBytes(peerAuthFrame.payload)
 
             // Thẩm định sessionToken của bên nhận
@@ -550,6 +659,7 @@ class RelayClientEngine(
         expectedSha256: String,
         callback: TransferProgressCallback? = null,
         peerValidator: ((ConnectRequestPayload) -> Boolean)? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null,
         maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES
     ): File? {
         var attempt = 0
@@ -563,7 +673,8 @@ class RelayClientEngine(
                     targetFile = targetFile,
                     expectedSha256 = expectedSha256,
                     callback = callback,
-                    peerValidator = peerValidator
+                    peerValidator = peerValidator,
+                    sasVerifier = sasVerifier
                 )
             } catch (e: Exception) {
                 if (isCancelled.get()) return null
@@ -576,10 +687,7 @@ class RelayClientEngine(
                     callback?.onError(ErrorCode.ERR_RELAY_CHANNEL_BUSY, e.message ?: "Kênh chuyển tiếp Relay hiện đang bận.")
                     throw e
                 }
-                val isRejection = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
-                        e.message?.contains("0x102") == true ||
-                        e.message?.contains("từ chối", ignoreCase = true) == true
-                if (isRejection) {
+                if (isNonRetryableSecurityRejection(e)) {
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     throw e
@@ -610,7 +718,8 @@ class RelayClientEngine(
         targetFile: File,
         expectedSha256: String,
         callback: TransferProgressCallback? = null,
-        peerValidator: ((ConnectRequestPayload) -> Boolean)? = null
+        peerValidator: ((ConnectRequestPayload) -> Boolean)? = null,
+        sasVerifier: (suspend (String) -> Boolean)? = null
     ): File? = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
@@ -661,6 +770,24 @@ class RelayClientEngine(
             val sas = e2eManager.completeKeyExchange(peerE2ePayload)
             callback?.onSasGenerated(sas)
 
+            // Chặn luồng chờ người nhận xác nhận khớp mã SAS 6 chữ số với màn hình người gửi
+            var preReadPeerAuthBytes: ByteArray? = null
+            if (sasVerifier != null) {
+                currentState = TransferEngineState.WAITING_SAS_VERIFICATION
+                callback?.onStateChanged(currentState)
+                preReadPeerAuthBytes = awaitSasVerificationWithPeerMonitor(
+                    connection = connection,
+                    sas = sas,
+                    sasVerifier = sasVerifier,
+                    localAlertMessage = "Người nhận hủy phiên: Mã xác thực SAS không trùng khớp.",
+                    localThrowMessage = "Mã xác thực SAS không trùng khớp. Phiên nhận đã bị hủy để phòng chống MitM.",
+                    callback = callback,
+                    streamIdInt = streamIdInt
+                )
+                currentState = TransferEngineState.HANDSHAKING
+                callback?.onStateChanged(currentState)
+            }
+
             // 3. Trao đổi xác thực hai chiều Handshake Auth
             val myManufacturer = try {
                 android.os.Build.MANUFACTURER?.takeIf { it.isNotBlank() } ?: "Android"
@@ -683,8 +810,13 @@ class RelayClientEngine(
             val authFrame = serializer.buildConnectRequestFrame(streamIdInt, connectPayload)
             connection.sendBinary(serializeFrame(authFrame))
 
-            val peerAuthBytes = connection.receiveBinary()
+            val peerAuthBytes = preReadPeerAuthBytes ?: connection.receiveBinary()
             val peerAuthFrame = parseFrame(peerAuthBytes)
+            if (peerAuthFrame.msgType == ChunkFrame.TYPE_ERROR_ALERT) {
+                val errPayload = ErrorAlertPayload.fromBytes(peerAuthFrame.payload)
+                callback?.onError(errPayload.errorCode, errPayload.errorMessage)
+                throw SecurityException("${errPayload.errorCode}: ${errPayload.errorMessage}")
+            }
             val peerAuthPayload = ConnectRequestPayload.fromBytes(peerAuthFrame.payload)
 
             if (peerAuthPayload.sessionToken != session.sessionToken && peerValidator?.invoke(peerAuthPayload) != true) {
@@ -731,9 +863,9 @@ class RelayClientEngine(
             connection.sendBinary(serializeFrame(responseFrame))
 
             // 5. Chuẩn bị file `.part` và vị trí ghi
-            raf = RandomAccessFile(partFile, "rw")
-            raf.seek(startOffset)
-            fileChannel = raf.channel
+            val openRaf = RandomAccessFile(partFile, "rw").also { raf = it }
+            openRaf.seek(startOffset)
+            val openChannel = openRaf.channel.also { fileChannel = it }
 
             val checkpointTracker = CheckpointTracker(
                 sessionId = session.sessionId,
@@ -774,8 +906,10 @@ class RelayClientEngine(
                     )
                 } catch (e: AEADBadTagException) {
                     SafeLogger.e("RelayClientEngine", "CẢNH BÁO AN NINH: Phát hiện can thiệp dữ liệu trái phép (Sai AEAD Tag) tại chunk #${dataChunk.chunkSeq}")
-                    checkpointTracker.flushFinal(fileChannel)
-                    SafeFileDeleter.wipeAndSanitizeFile(partFile)
+                    checkpointTracker.flushFinal(openChannel)
+                    SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
+                    fileChannel = null
+                    raf = null
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     callback?.onError(
@@ -785,8 +919,10 @@ class RelayClientEngine(
                     throw SecurityException("Phát hiện tấn công can thiệp dữ liệu mã hóa (AEAD Tag verification failed)")
                 } catch (e: IllegalArgumentException) {
                     SafeLogger.e("RelayClientEngine", "Lỗi gói tin mã hóa sai định dạng tại chunk #${dataChunk.chunkSeq}: ${e.message}")
-                    checkpointTracker.flushFinal(fileChannel)
-                    SafeFileDeleter.wipeAndSanitizeFile(partFile)
+                    checkpointTracker.flushFinal(openChannel)
+                    SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
+                    fileChannel = null
+                    raf = null
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     callback?.onError(
@@ -796,10 +932,10 @@ class RelayClientEngine(
                     throw e
                 }
 
-                fileChannel.write(ByteBuffer.wrap(decryptedChunk))
+                openChannel.write(ByteBuffer.wrap(decryptedChunk))
                 totalBytesReceived += decryptedChunk.size
 
-                val ackOffset = checkpointTracker.recordBytesWritten(fileChannel, decryptedChunk.size)
+                val ackOffset = checkpointTracker.recordBytesWritten(openChannel, decryptedChunk.size)
                 if (ackOffset != null) {
                     val ackFrame = serializer.buildChunkAckFrame(
                         streamIdInt,
@@ -814,7 +950,9 @@ class RelayClientEngine(
             }
 
             if (isCancelled.get()) {
-                SafeFileDeleter.wipeAndSanitizeFile(partFile)
+                SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
+                fileChannel = null
+                raf = null
                 currentState = TransferEngineState.CANCELLED
                 callback?.onStateChanged(currentState)
                 return@withContext null
@@ -822,7 +960,7 @@ class RelayClientEngine(
 
             // Xử lý khi bị mất kết nối tới Relay Server giữa chừng (Bảo toàn tệp .part để Resume)
             if (connectionFailed || totalBytesReceived < totalBytes) {
-                checkpointTracker.flushFinal(fileChannel)
+                checkpointTracker.flushFinal(openChannel)
                 currentState = TransferEngineState.FAILED
                 callback?.onStateChanged(currentState)
                 callback?.onError(
@@ -833,10 +971,10 @@ class RelayClientEngine(
             }
 
             // 7. Flush dữ liệu cuối cùng và thẩm định SHA-256 (chỉ khi đã nhận đủ 100% dữ liệu)
-            checkpointTracker.flushFinal(fileChannel)
-            fileChannel.close()
+            checkpointTracker.flushFinal(openChannel)
+            openChannel.close()
             fileChannel = null
-            raf.close()
+            openRaf.close()
             raf = null
 
             currentState = TransferEngineState.VERIFYING
