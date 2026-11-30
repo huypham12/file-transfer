@@ -68,7 +68,9 @@ class SessionApprovalFlowIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false
+                useTls = false,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1
             )
         }
 
@@ -131,7 +133,9 @@ class SessionApprovalFlowIntegrationTest {
                     // Kiểm tra model thiết bị và đồng ý phê duyệt
                     profile.model == targetModel && profile.manufacturer == targetManufacturer
                 },
-                useTls = false
+                useTls = false,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1
             )
         }
 

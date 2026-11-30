@@ -23,10 +23,14 @@ import com.filetransfer.app.core.protocol.RequestStreamPayload
 import com.filetransfer.app.core.protocol.VerifyResultPayload
 import com.filetransfer.app.core.platform.storage.IStorageAuditor
 import com.filetransfer.app.core.platform.storage.StatFsStorageAuditor
+import com.filetransfer.app.core.security.crypto.E2EEncryptionManager
+import com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
 import com.filetransfer.app.core.security.keystore.IKeyManager
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
+import com.filetransfer.app.core.security.sanitizer.SafeLogger
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
+import javax.crypto.AEADBadTagException
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
 import com.filetransfer.app.core.transfer.checkpoint.CheckpointTracker
 import com.filetransfer.app.core.transfer.zip.SafeStreamExtractor
@@ -158,6 +162,7 @@ class LanTransferEngine(
         onDeviceApproval: (suspend (DeviceProfile) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
         useTls: Boolean = false,
+        requireE2ee: Boolean = true,
         serverTimeoutMs: Int = DEFAULT_SERVER_TIMEOUT_MS,
         maxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
         callback: TransferProgressCallback? = null,
@@ -231,6 +236,7 @@ class LanTransferEngine(
                                 sessionId = sessionId,
                                 expectedSha256 = expectedSha256,
                                 approvalMode = approvalMode,
+                                requireE2ee = requireE2ee,
                                 onDeviceApproval = onDeviceApproval,
                                 onPeerConnected = onPeerConnected,
                                 callback = callback,
@@ -283,6 +289,7 @@ class LanTransferEngine(
         sessionId: String,
         expectedSha256: String?,
         approvalMode: ApprovalMode,
+        requireE2ee: Boolean = true,
         onDeviceApproval: (suspend (DeviceProfile) -> Boolean)?,
         onPeerConnected: ((DeviceProfile) -> Unit)?,
         callback: TransferProgressCallback?,
@@ -295,6 +302,7 @@ class LanTransferEngine(
         var connectionGen: Long = 1L
         val clientCancelled = AtomicBoolean(false)
         val clientPaused = AtomicBoolean(false)
+        val clientE2e = E2EEncryptionManager()
         try {
             val inputStream = BufferedInputStream(socket.getInputStream(), AppConstants.Buffer.STREAM_INPUT_BUFFER_BYTES)
             val outputStream = BufferedOutputStream(socket.getOutputStream(), AppConstants.Buffer.STREAM_INPUT_BUFFER_BYTES)
@@ -327,6 +335,44 @@ class LanTransferEngine(
                 val err = "Session token không khớp: nhận được ${connectReq.sessionToken}"
                 callback?.onError(ErrorCode.ERR_INVALID_CREDENTIAL, err)
                 throw SecurityException(err)
+            }
+
+            // Kiểm tra thông số trao đổi khóa Ephemeral ECDH từ Receiver
+            val peerE2ePayload: E2EKeyExchangePayload? = if (connectReq.e2ePublicKeyHex.isNotBlank() && connectReq.e2eNonceHex.isNotBlank()) {
+                try {
+                    E2EKeyExchangePayload(
+                        streamId = sessionId,
+                        ephemeralPublicKeyBytes = E2EKeyExchangePayload.hexToBytes(connectReq.e2ePublicKeyHex),
+                        clientNonce = E2EKeyExchangePayload.hexToBytes(connectReq.e2eNonceHex),
+                        timestamp = System.currentTimeMillis()
+                    )
+                } catch (e: Exception) {
+                    val rejectFrame = serializer.buildConnectAcceptedFrame(
+                        streamId,
+                        ConnectAcceptedPayload(
+                            status = ConnectAcceptedPayload.STATUS_REJECTED,
+                            rejectionReason = "${ErrorCode.ERR_CRYPTO_MALFORMED}: Thông số khóa E2EE từ máy nhận không hợp lệ",
+                            reasonCode = ErrorCode.ERR_CRYPTO_MALFORMED
+                        )
+                    )
+                    serializer.serializeTo(rejectFrame, outputStream)
+                    callback?.onError(ErrorCode.ERR_CRYPTO_MALFORMED, "Thông số khóa E2EE không hợp lệ")
+                    throw SecurityException("${ErrorCode.ERR_CRYPTO_MALFORMED}: Thông số khóa E2EE không hợp lệ", e)
+                }
+            } else if (requireE2ee) {
+                val rejectFrame = serializer.buildConnectAcceptedFrame(
+                    streamId,
+                    ConnectAcceptedPayload(
+                        status = ConnectAcceptedPayload.STATUS_REJECTED,
+                        rejectionReason = "${ErrorCode.ERR_CRYPTO_MALFORMED}: Kênh Direct LAN bắt buộc trao đổi khóa E2EE",
+                        reasonCode = ErrorCode.ERR_CRYPTO_MALFORMED
+                    )
+                )
+                serializer.serializeTo(rejectFrame, outputStream)
+                callback?.onError(ErrorCode.ERR_CRYPTO_MALFORMED, "Thiếu thông số trao đổi khóa E2EE trên LAN")
+                throw SecurityException("${ErrorCode.ERR_CRYPTO_MALFORMED}: Thiếu thông số trao đổi khóa E2EE")
+            } else {
+                null
             }
 
             val profile = DeviceProfile(
@@ -432,12 +478,39 @@ class LanTransferEngine(
                 sha256 = calculatedSha
             )
 
+            // Thiết lập khóa phiên E2EE Ephemeral ECDH cho client LAN này
+            var senderE2ePubHex = ""
+            var senderE2eNonceHex = ""
+            if (peerE2ePayload != null) {
+                try {
+                    val localE2e = clientE2e.initSession(sessionId)
+                    val sas = clientE2e.completeKeyExchange(peerE2ePayload)
+                    senderE2ePubHex = E2EKeyExchangePayload.bytesToHex(localE2e.ephemeralPublicKeyBytes)
+                    senderE2eNonceHex = E2EKeyExchangePayload.bytesToHex(localE2e.clientNonce)
+                    callback?.onSasGenerated(sas)
+                } catch (e: Exception) {
+                    val rejectFrame = serializer.buildConnectAcceptedFrame(
+                        streamId,
+                        ConnectAcceptedPayload(
+                            status = ConnectAcceptedPayload.STATUS_REJECTED,
+                            rejectionReason = "${ErrorCode.ERR_CRYPTO_MALFORMED}: Không thể thiết lập khóa phiên E2EE",
+                            reasonCode = ErrorCode.ERR_CRYPTO_MALFORMED
+                        )
+                    )
+                    serializer.serializeTo(rejectFrame, outputStream)
+                    callback?.onError(ErrorCode.ERR_CRYPTO_MALFORMED, "Lỗi đàm phán khóa E2EE: ${e.message}")
+                    throw SecurityException("${ErrorCode.ERR_CRYPTO_MALFORMED}: Lỗi đàm phán khóa E2EE", e)
+                }
+            }
+
             val acceptFrame = serializer.buildConnectAcceptedFrame(
                 streamId,
                 ConnectAcceptedPayload(
                     status = ConnectAcceptedPayload.STATUS_APPROVED,
                     transferType = transferType,
-                    manifest = listOf(manifestItem)
+                    manifest = listOf(manifestItem),
+                    e2ePublicKeyHex = senderE2ePubHex,
+                    e2eNonceHex = senderE2eNonceHex
                 )
             )
             serializer.serializeTo(acceptFrame, outputStream)
@@ -555,10 +628,19 @@ class LanTransferEngine(
 
                         if (dataToSend == null) break
 
+                        val currentSeq = chunkSeq++
+                        val chunkBytes = if (clientE2e.isEstablished()) {
+                            clientE2e.encryptChunk(
+                                chunkIndex = currentSeq.toLong(),
+                                plaintext = dataToSend
+                            )
+                        } else {
+                            dataToSend
+                        }
                         val chunkPayload = DataChunkPayload(
-                            chunkSeq = chunkSeq++,
+                            chunkSeq = currentSeq,
                             chunkOffset = currentOffset,
-                            chunkData = dataToSend
+                            chunkData = chunkBytes
                         )
                         val chunkFrame = serializer.buildDataChunkFrame(streamId, chunkPayload)
                         serializer.serializeTo(chunkFrame, outputStream, autoFlush = false)
@@ -635,6 +717,7 @@ class LanTransferEngine(
             callback?.onStateChanged(currentState)
             Result.failure(e)
         } finally {
+            clientE2e.clear()
             peerProfile?.let { prof ->
                 activeSockets.remove(prof.fingerprint)
                 getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
@@ -658,6 +741,7 @@ class LanTransferEngine(
         deviceManufacturer: String = "Generic",
         deviceFingerprint: String = "fingerprint",
         useTls: Boolean = false,
+        requireE2ee: Boolean = true,
         timeoutMs: Int = com.filetransfer.app.core.platform.network.NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS,
         callback: TransferProgressCallback? = null
     ): Result<File> = withContext(Dispatchers.IO) {
@@ -688,22 +772,26 @@ class LanTransferEngine(
         }
 
         var tempFile: File? = null
+        val receiverE2e = E2EEncryptionManager()
 
         try {
             val inputStream = BufferedInputStream(socket.getInputStream(), AppConstants.Buffer.STREAM_INPUT_BUFFER_BYTES)
             val outputStream = BufferedOutputStream(socket.getOutputStream(), AppConstants.Buffer.STREAM_INPUT_BUFFER_BYTES)
             val streamId = 1
 
-            // 1. Gửi 0x01 CONNECT_REQUEST tới Sender
+            // 1. Gửi 0x01 CONNECT_REQUEST tới Sender kèm khóa công khai Ephemeral ECDH
             currentState = TransferEngineState.HANDSHAKING
             callback?.onStateChanged(currentState)
 
+            val localE2e = receiverE2e.initSession(sessionId)
             val connectReq = ConnectRequestPayload(
                 sessionToken = sessionToken,
                 deviceModel = deviceModel,
                 deviceManufacturer = deviceManufacturer,
                 deviceFingerprint = deviceFingerprint,
-                clientNonce = System.currentTimeMillis().toString()
+                clientNonce = System.currentTimeMillis().toString(),
+                e2ePublicKeyHex = E2EKeyExchangePayload.bytesToHex(localE2e.ephemeralPublicKeyBytes),
+                e2eNonceHex = E2EKeyExchangePayload.bytesToHex(localE2e.clientNonce)
             )
             val reqFrame = serializer.buildConnectRequestFrame(streamId, connectReq)
             serializer.serializeTo(reqFrame, outputStream)
@@ -732,6 +820,26 @@ class LanTransferEngine(
                 val reason = acceptedPayload.rejectionReason ?: "$errorCode: ${DomainError.DeviceRejected.technicalMessage}"
                 callback?.onError(errorCode, reason)
                 throw SecurityException(reason)
+            }
+
+            if (acceptedPayload.e2ePublicKeyHex.isNotBlank() && acceptedPayload.e2eNonceHex.isNotBlank()) {
+                try {
+                    val peerE2e = E2EKeyExchangePayload(
+                        streamId = sessionId,
+                        ephemeralPublicKeyBytes = E2EKeyExchangePayload.hexToBytes(acceptedPayload.e2ePublicKeyHex),
+                        clientNonce = E2EKeyExchangePayload.hexToBytes(acceptedPayload.e2eNonceHex),
+                        timestamp = System.currentTimeMillis()
+                    )
+                    val sas = receiverE2e.completeKeyExchange(peerE2e)
+                    callback?.onSasGenerated(sas)
+                } catch (e: Exception) {
+                    callback?.onError(ErrorCode.ERR_CRYPTO_MALFORMED, "Thông số khóa E2EE từ máy gửi không hợp lệ")
+                    throw SecurityException("${ErrorCode.ERR_CRYPTO_MALFORMED}: Thông số khóa E2EE không hợp lệ", e)
+                }
+            } else if (requireE2ee) {
+                val err = "${ErrorCode.ERR_CRYPTO_MALFORMED}: Máy gửi không hỗ trợ trao đổi khóa E2EE bắt buộc trên LAN"
+                callback?.onError(ErrorCode.ERR_CRYPTO_MALFORMED, err)
+                throw SecurityException(err)
             }
 
             val manifestItem = acceptedPayload.manifest.firstOrNull()
@@ -796,6 +904,7 @@ class LanTransferEngine(
             val fileChannel = raf.channel
 
             var receivedBytesTotal = startOffset
+            var expectedChunkSeq = (startOffset / bufferPool.bufferSize).toInt()
             var lastSpeedTimestamp = System.currentTimeMillis()
             var bytesSinceLastSpeed = 0L
 
@@ -812,10 +921,56 @@ class LanTransferEngine(
                     when (frame.msgType) {
                         ChunkFrame.TYPE_DATA_CHUNK -> {
                             val chunk = DataChunkPayload.fromBytes(frame.payload)
-                            val byteBuffer = ByteBuffer.wrap(chunk.chunkData)
+                            val plaintextData = if (receiverE2e.isEstablished()) {
+                                if (chunk.chunkSeq != expectedChunkSeq) {
+                                    SafeLogger.e("LanTransferEngine", "CẢNH BÁO AN NINH: Sai thứ tự chunk LAN (nhận #${chunk.chunkSeq}, kỳ vọng #$expectedChunkSeq)")
+                                    checkpointTracker.flushFinal(fileChannel)
+                                    SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
+                                    currentState = TransferEngineState.FAILED
+                                    callback?.onStateChanged(currentState)
+                                    callback?.onError(
+                                        ErrorCode.ERR_CRYPTO_TAMPERED,
+                                        "Phát hiện chèn hoặc hoán đổi gói tin trên đường truyền LAN"
+                                    )
+                                    throw SecurityException("${ErrorCode.ERR_CRYPTO_TAMPERED}: Chunk sequence mismatch")
+                                }
+                                expectedChunkSeq++
+                                try {
+                                    receiverE2e.decryptChunk(
+                                        chunkIndex = chunk.chunkSeq.toLong(),
+                                        encryptedPacket = chunk.chunkData
+                                    )
+                                } catch (e: AEADBadTagException) {
+                                    SafeLogger.e("LanTransferEngine", "CẢNH BÁO AN NINH: Sai AEAD Tag trên kênh LAN tại chunk #${chunk.chunkSeq}")
+                                    checkpointTracker.flushFinal(fileChannel)
+                                    SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
+                                    currentState = TransferEngineState.FAILED
+                                    callback?.onStateChanged(currentState)
+                                    callback?.onError(
+                                        ErrorCode.ERR_CRYPTO_TAMPERED,
+                                        "Phát hiện can thiệp dữ liệu trái phép trên kênh LAN (chunk #${chunk.chunkSeq})"
+                                    )
+                                    throw SecurityException("${ErrorCode.ERR_CRYPTO_TAMPERED}: AEAD Tag verification failed", e)
+                                } catch (e: IllegalArgumentException) {
+                                    SafeLogger.e("LanTransferEngine", "Lỗi gói tin mã hóa LAN sai định dạng tại chunk #${chunk.chunkSeq}: ${e.message}")
+                                    checkpointTracker.flushFinal(fileChannel)
+                                    SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
+                                    currentState = TransferEngineState.FAILED
+                                    callback?.onStateChanged(currentState)
+                                    callback?.onError(
+                                        ErrorCode.ERR_CRYPTO_MALFORMED,
+                                        "Gói tin mã hóa LAN bị sai cấu trúc tại chunk #${chunk.chunkSeq}"
+                                    )
+                                    throw e
+                                }
+                            } else {
+                                chunk.chunkData
+                            }
+
+                            val byteBuffer = ByteBuffer.wrap(plaintextData)
                             fileChannel.write(byteBuffer)
 
-                            val dataLen = chunk.chunkData.size
+                            val dataLen = plaintextData.size
                             receivedBytesTotal += dataLen
                             bytesSinceLastSpeed += dataLen
 
@@ -928,6 +1083,7 @@ class LanTransferEngine(
             }
             Result.failure(e)
         } finally {
+            receiverE2e.clear()
             try { socket.close() } catch (_: Exception) {}
             activeSocket = null
         }

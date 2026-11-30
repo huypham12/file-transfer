@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.e2e
+package com.filetransfer.app.e2e
 
 import com.filetransfer.app.core.network.tls.TlsSocketFactory
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Stage 8 E2E Test: Kiểm thử Tích hợp Toàn diện Luồng truyền trực tiếp LAN P2P Bảo mật (Port 8889).
  * Bao quát toàn bộ chu trình sống:
  * Chọn tệp -> Sinh QR Token ngoài băng -> Quét QR -> Kiểm tra StatFs -> Bắt tay DeviceProfile ->
- * Phê duyệt Auto/Manual -> Streaming TLS 1.3 / Socket -> Đối chiếu SHA-256 -> Ghi vết Kiểm toán.
+ * Phê duyệt Auto/Manual -> Streaming E2EE AES-256-GCM / Socket -> Đối chiếu SHA-256 -> Ghi vết Kiểm toán.
  */
 class LanTransferE2ETest {
 
@@ -103,6 +103,8 @@ class LanTransferE2ETest {
                 expectedSha256 = expectedSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
                 useTls = false,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1,
                 callback = object : TransferProgressCallback {
                     override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
                     override fun onStateChanged(newState: TransferEngineState) {
@@ -185,7 +187,9 @@ class LanTransferE2ETest {
                     profile.manufacturer.equals("Samsung", ignoreCase = true) &&
                             profile.model.contains("S23", ignoreCase = true)
                 },
-                useTls = false
+                useTls = false,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1
             )
         }
 
@@ -247,7 +251,9 @@ class LanTransferE2ETest {
                     // Người dùng bấm "Từ chối" trên giao diện
                     false
                 },
-                useTls = false
+                useTls = false,
+                serverTimeoutMs = 2000,
+                maxReceivers = 1
             )
         }
 
@@ -304,7 +310,7 @@ class LanTransferE2ETest {
                 actorDevice = "LOCAL_SENDER",
                 eventType = AuditEventType.TRANSFER_STARTED,
                 severity = AuditSeverity.INFO,
-                details = "Bắt đầu phiên truyền tải trực tiếp LAN bảo mật P2P TLS 1.3"
+                details = "Bắt đầu phiên truyền tải trực tiếp LAN bảo mật P2P E2EE AES-256-GCM"
             )
         )
 
@@ -321,7 +327,9 @@ class LanTransferE2ETest {
                 sessionId = sessionId,
                 expectedSha256 = expectedSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false
+                useTls = false,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1
             )
         }
 

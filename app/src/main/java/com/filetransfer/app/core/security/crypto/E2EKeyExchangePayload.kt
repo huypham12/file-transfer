@@ -81,13 +81,21 @@ data class E2EKeyExchangePayload(
             return fromJson(String(bytes, StandardCharsets.UTF_8))
         }
 
-        private fun hexToBytes(hex: String): ByteArray {
-            val len = hex.length
+        fun bytesToHex(bytes: ByteArray): String {
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun hexToBytes(hex: String): ByteArray {
+            val clean = hex.trim()
+            require(clean.length % 2 == 0) { "Chuỗi hex không hợp lệ (độ dài lẻ)" }
+            val len = clean.length
             val data = ByteArray(len / 2)
             var i = 0
             while (i < len) {
-                data[i / 2] = ((Character.digit(hex[i], 16) shl 4) +
-                        Character.digit(hex[i + 1], 16)).toByte()
+                val hi = Character.digit(clean[i], 16)
+                val lo = Character.digit(clean[i + 1], 16)
+                require(hi >= 0 && lo >= 0) { "Chuỗi hex chứa ký tự không hợp lệ" }
+                data[i / 2] = ((hi shl 4) + lo).toByte()
                 i += 2
             }
             return data

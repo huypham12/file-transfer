@@ -20,7 +20,9 @@ data class ConnectRequestPayload(
     val deviceFingerprint: String,
     val clientNonce: String,
     val clientPublicKey: String = "",
-    val authSignature: String = ""
+    val authSignature: String = "",
+    val e2ePublicKeyHex: String = "",
+    val e2eNonceHex: String = ""
 ) {
     fun toBytes(): ByteArray {
         val json = JSONObject().apply {
@@ -34,6 +36,12 @@ data class ConnectRequestPayload(
             }
             if (authSignature.isNotBlank()) {
                 put("authSignature", authSignature)
+            }
+            if (e2ePublicKeyHex.isNotBlank()) {
+                put("e2ePublicKeyHex", e2ePublicKeyHex)
+            }
+            if (e2eNonceHex.isNotBlank()) {
+                put("e2eNonceHex", e2eNonceHex)
             }
         }
         return json.toString().toByteArray(Charsets.UTF_8)
@@ -49,7 +57,9 @@ data class ConnectRequestPayload(
                 deviceFingerprint = json.optString("deviceFingerprint", ""),
                 clientNonce = json.optString("clientNonce", ""),
                 clientPublicKey = json.optString("clientPublicKey", ""),
-                authSignature = json.optString("authSignature", "")
+                authSignature = json.optString("authSignature", ""),
+                e2ePublicKeyHex = json.optString("e2ePublicKeyHex", ""),
+                e2eNonceHex = json.optString("e2eNonceHex", "")
             )
         }
     }
@@ -112,7 +122,9 @@ data class ConnectAcceptedPayload(
     val rejectionReason: String? = null,
     val reasonCode: String? = null, // e.g. "0x105" for ERR_SESSION_FULL
     val transferType: String = "SINGLE_FILE", // "SINGLE_FILE" | "BATCH_FILES" | "FOLDER_ZIP"
-    val manifest: List<ManifestItemPayload> = emptyList()
+    val manifest: List<ManifestItemPayload> = emptyList(),
+    val e2ePublicKeyHex: String = "",
+    val e2eNonceHex: String = ""
 ) {
     val isApproved: Boolean get() = status.equals("APPROVED", ignoreCase = true)
 
@@ -129,6 +141,12 @@ data class ConnectAcceptedPayload(
             val manifestArray = JSONArray()
             manifest.forEach { manifestArray.put(it.toJson()) }
             put("manifest", manifestArray)
+            if (e2ePublicKeyHex.isNotBlank()) {
+                put("e2ePublicKeyHex", e2ePublicKeyHex)
+            }
+            if (e2eNonceHex.isNotBlank()) {
+                put("e2eNonceHex", e2eNonceHex)
+            }
         }
         return json.toString().toByteArray(Charsets.UTF_8)
     }
@@ -155,7 +173,9 @@ data class ConnectAcceptedPayload(
                     json.getString("reasonCode")
                 } else null,
                 transferType = json.optString("transferType", "SINGLE_FILE"),
-                manifest = manifestList
+                manifest = manifestList,
+                e2ePublicKeyHex = json.optString("e2ePublicKeyHex", ""),
+                e2eNonceHex = json.optString("e2eNonceHex", "")
             )
         }
     }

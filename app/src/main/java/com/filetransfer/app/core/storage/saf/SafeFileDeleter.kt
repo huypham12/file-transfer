@@ -1,6 +1,7 @@
 package com.filetransfer.app.core.storage.saf
 
 import com.filetransfer.app.core.constant.AppConstants
+import java.io.Closeable
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.Arrays
@@ -61,6 +62,18 @@ object SafeFileDeleter {
             // Cố gắng xóa inode dù ghi đè thất bại
             file.delete()
         }
+    }
+
+    /**
+     * Đóng toàn bộ tài nguyên đang giữ file handle (FileChannel, RandomAccessFile...) rồi tiêu hủy file an toàn.
+     */
+    fun closeAndWipe(file: File, vararg closeables: Closeable?): Boolean {
+        for (resource in closeables) {
+            try {
+                resource?.close()
+            } catch (_: Exception) {}
+        }
+        return wipeAndSanitizeFile(file)
     }
 
     /**
