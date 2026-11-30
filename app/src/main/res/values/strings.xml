@@ -85,7 +85,7 @@
     <string name="sender_btn_start_sharing">Bắt đầu phát (Tạo mã QR)</string>
     <string name="sender_total_files">Tổng số: %1$d tệp</string>
     <string name="sender_approval_mode_title">Chế độ phê duyệt kết nối</string>
-    <string name="sender_approval_manual_title">Phê duyệt từng máy (Thủ công)</string>
+    <string name="sender_approval_manual_title">Phê duyệt từng máy</string>
     <string name="sender_approval_manual_desc">Hiển thị tên model máy nhận (vd: Xiaomi) để bạn duyệt</string>
     <string name="sender_approval_auto_title">Tự động cho phép (Nhanh)</string>
     <string name="sender_approval_auto_desc">Mọi thiết bị quét mã QR hợp lệ đều được tải ngay lập tức</string>
