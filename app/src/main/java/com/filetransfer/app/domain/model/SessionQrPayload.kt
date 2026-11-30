@@ -22,7 +22,8 @@ import java.util.Base64
  * @property relayUrl URL máy chủ Go Relay nếu dùng kênh chuyển tiếp
  * @property streamId Định danh luồng Relay (streamId)
  * @property expiresAt Dấu thời gian hết hạn hiệu lực (TTL mặc định 5 phút)
- * @property signature Chữ ký số từ Keystore TEE (tùy chọn)
+ * @property senderPublicKey Khóa công khai ECDSA P-256 (Base64URL X.509) của máy phát
+ * @property signature Chữ ký số ECDSA từ Keystore TEE trên toàn bộ payload chuẩn hóa
  */
 data class SessionQrPayload(
     val sessionId: String,
@@ -38,6 +39,7 @@ data class SessionQrPayload(
     val streamId: String = "",
     val fileName: String = "",
     val expiresAt: Long = System.currentTimeMillis() + DEFAULT_TTL_MS,
+    val senderPublicKey: String = "",
     val signature: String = ""
 ) {
     companion object {
@@ -108,6 +110,7 @@ data class SessionQrPayload(
             val streamId = json.optString("streamId", "")
             val fileName = json.optString("fn", json.optString("fileName", ""))
             val exp = if (json.has("exp")) json.optLong("exp", 0L) else json.optLong("expiresAt", 0L)
+            val pk = json.optString("pk", json.optString("senderPublicKey", ""))
             val sig = json.optString("sig", json.optString("signature", ""))
 
             return SessionQrPayload(
@@ -124,9 +127,32 @@ data class SessionQrPayload(
                 streamId = streamId,
                 fileName = fileName,
                 expiresAt = if (exp > 0L) exp else System.currentTimeMillis() + DEFAULT_TTL_MS,
+                senderPublicKey = pk,
                 signature = sig
             )
         }
+    }
+
+    /**
+     * Chuỗi byte chuẩn tắc bao phủ toàn bộ trường dữ liệu bảo mật của mã QR để ký/xác minh ECDSA.
+     */
+    fun canonicalSigningBytes(): ByteArray {
+        val canonical = listOf(
+            sessionId,
+            sessionToken,
+            senderIp,
+            senderPort.toString(),
+            channel.name,
+            transferType.name,
+            totalBytes.toString(),
+            itemCount.toString(),
+            senderDeviceModel,
+            relayUrl,
+            streamId,
+            fileName,
+            expiresAt.toString()
+        ).joinToString("|")
+        return canonical.toByteArray(StandardCharsets.UTF_8)
     }
 
     /**
@@ -152,6 +178,7 @@ data class SessionQrPayload(
             if (streamId.isNotBlank()) put("streamId", streamId)
             if (fileName.isNotBlank()) put("fn", fileName)
             put("exp", expiresAt)
+            if (senderPublicKey.isNotBlank()) put("pk", senderPublicKey)
             if (signature.isNotBlank()) put("sig", signature)
         }.toString()
     }

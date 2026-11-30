@@ -84,7 +84,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             createSenderSessionUseCase = CreateSenderSessionUseCase(
                 transferRepository = transferRepo,
                 deviceIdentityManager = deviceIdentityManager,
-                auditRepository = auditRepo
+                auditRepository = auditRepo,
+                keyManager = keyManager
             ),
             manageApprovalModeUseCase = ManageApprovalModeUseCase(
                 transferRepository = transferRepo,

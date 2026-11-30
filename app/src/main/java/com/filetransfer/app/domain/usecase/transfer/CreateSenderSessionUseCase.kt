@@ -4,6 +4,8 @@ import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.device.IDeviceIdentityManager
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
+import com.filetransfer.app.core.security.keystore.IKeyManager
+import com.filetransfer.app.core.security.keystore.SoftwareKeyManager
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.SecurityAuditLog
@@ -23,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -34,13 +37,14 @@ data class CreateSenderSessionResult(
 )
 
 /**
- * FR-SND-03: Khởi tạo phiên chia sẻ & Sinh Dynamic QR Payload.
+ * FR-SND-03: Khởi tạo phiên chia sẻ & Sinh Dynamic QR Payload có chữ ký số ECDSA.
  * Tuân thủ SDD Mục 8.1 và Bảng 12.1.
  */
 class CreateSenderSessionUseCase(
     private val transferRepository: ITransferRepository,
     private val deviceIdentityManager: IDeviceIdentityManager,
-    private val auditRepository: IAuditRepository? = null
+    private val auditRepository: IAuditRepository? = null,
+    private val keyManager: IKeyManager = SoftwareKeyManager()
 ) {
     private val secureRandom = SecureRandom()
 
@@ -89,7 +93,7 @@ class CreateSenderSessionUseCase(
             val expiresAt = System.currentTimeMillis() + (ttlSeconds * 1000L)
             val primaryFileName = if (files.isNotEmpty()) files.first().name else ""
 
-            val qrPayload = SessionQrPayload(
+            val unsignedPayload = SessionQrPayload(
                 sessionId = sessionId,
                 sessionToken = sessionToken,
                 senderIp = senderIp,
@@ -103,6 +107,21 @@ class CreateSenderSessionUseCase(
                 streamId = streamId,
                 fileName = primaryFileName,
                 expiresAt = expiresAt
+            )
+
+            // Ký số ECDSA secp256r1 trên toàn bộ payload chuẩn tắc bằng khóa định danh thiết bị trong Keystore
+            val publicKey = keyManager.getPublicKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
+                ?: keyManager.generateDeviceKeyPair()
+            val pubKeyB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(publicKey.encoded)
+            val sigBytes = keyManager.signData(
+                IKeyManager.DEVICE_IDENTITY_KEY_ALIAS,
+                unsignedPayload.canonicalSigningBytes()
+            )
+            val sigB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(sigBytes)
+
+            val qrPayload = unsignedPayload.copy(
+                senderPublicKey = pubKeyB64,
+                signature = sigB64
             )
 
             val session = TransferSession(
