@@ -43,15 +43,9 @@ object SafeLogger {
     private var customSink: LogSink? = null
 
     /**
-     * Bật/tắt chế độ ghi log debug. Mặc định đồng bộ với BuildConfig.DEBUG.
+     * Bật/tắt chế độ ghi log debug. Mặc định đồng bộ trực tiếp với BuildConfig.DEBUG.
      */
-    var isDebugEnabled: Boolean = try {
-        val clazz = Class.forName("com.filetransfer.app.BuildConfig")
-        val field = clazz.getField("DEBUG")
-        field.getBoolean(null)
-    } catch (_: Throwable) {
-        true
-    }
+    var isDebugEnabled: Boolean = com.filetransfer.app.BuildConfig.DEBUG
 
     /**
      * Thiết lập Sink ghi log tùy chỉnh (phục vụ Unit Test kiểm tra dữ liệu khử độc).
