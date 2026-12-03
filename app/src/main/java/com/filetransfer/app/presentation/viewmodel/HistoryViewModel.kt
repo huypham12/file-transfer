@@ -116,11 +116,6 @@ class HistoryViewModel(
                 val completedDir = File(context.filesDir, "${AppConstants.StorageDirectory.TRANSFERS}/${AppConstants.StorageDirectory.COMPLETED}")
                 val f = File(completedDir, manifestName)
                 if (f.exists()) return f
-
-                // Thử tìm trong outgoing cache nếu là máy gửi
-                val outgoingDir = File(context.cacheDir, "outgoing_shares")
-                val outgoingFile = File(outgoingDir, manifestName)
-                if (outgoingFile.exists()) return outgoingFile
             }
         }
 

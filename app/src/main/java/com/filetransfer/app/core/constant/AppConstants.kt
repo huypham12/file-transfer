@@ -134,6 +134,7 @@ object AppConstants {
 
     object StorageDirectory {
         const val TRANSFERS = "transfers"
+        const val TEMP = "temp"
         const val COMPLETED = "completed"
         const val LOGS = "logs"
         const val KEYSTORE_META = ".keystore_meta"

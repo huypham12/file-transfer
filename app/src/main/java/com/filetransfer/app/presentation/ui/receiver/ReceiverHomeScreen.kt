@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkConfig
+import com.filetransfer.app.core.storage.saf.StorageDirectoryManager
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
 import com.filetransfer.app.presentation.ui.components.formatFileSize
@@ -125,7 +126,10 @@ fun ReceiverHomeScreen(
 
                     Button(
                         onClick = {
-                            val targetDir = File(context.filesDir, "${AppConstants.StorageDirectory.TRANSFERS}/${AppConstants.StorageDirectory.COMPLETED}").apply { mkdirs() }
+                            val dirManager = StorageDirectoryManager(context)
+                            dirManager.ensureDirectoriesExist()
+                            val tempDir = dirManager.tempRootDir
+                            val targetDir = dirManager.completedRootDir
                             val sId = uiState.pendingSessionId ?: payload?.sessionId ?: "session_recv"
                             val fileName = if (payload != null && payload.fileName.isNotBlank()) {
                                 if (payload.itemCount > 1 && payload.transferType == TransferType.BATCH_FILES) {
@@ -165,7 +169,8 @@ fun ReceiverHomeScreen(
                                 } else null,
                                 onConnected = { downloadedFile ->
                                     transferViewModel?.onTransferFinished(downloadedFile)
-                                }
+                                },
+                                tempDir = tempDir
                             )
 
                             // 4. Chuyển hướng sang màn hình theo dõi tiến trình

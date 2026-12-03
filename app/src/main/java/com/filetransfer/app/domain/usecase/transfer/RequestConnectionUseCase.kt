@@ -3,6 +3,7 @@ package com.filetransfer.app.domain.usecase.transfer
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
+import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
@@ -54,7 +55,8 @@ class RequestConnectionUseCase(
         lanEngine: LanTransferEngine,
         relayEngineOverride: RelayClientEngine? = null,
         callback: TransferProgressCallback? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null
+        sasVerifier: (suspend (String) -> Boolean)? = null,
+        tempDirectory: File? = null
     ): Result<File> {
         val effectiveRelay = relayEngineOverride ?: relayEngine
 
@@ -96,7 +98,7 @@ class RequestConnectionUseCase(
 
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory)
         }
 
         // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP (thời gian chờ nhanh LAN_FAST_PROBE_TIMEOUT_MS)
@@ -110,7 +112,8 @@ class RequestConnectionUseCase(
             deviceManufacturer = myProfile.manufacturer,
             deviceFingerprint = myProfile.fingerprint,
             timeoutMs = NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS,
-            callback = callback
+            callback = callback,
+            tempDirectory = tempDirectory
         )
 
         if (transferResult.isSuccess) {
@@ -156,7 +159,7 @@ class RequestConnectionUseCase(
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory)
         }
 
         // Xử lý các lỗi khác không thể fallback (vd: người gửi bấm từ chối 0x102)
@@ -205,7 +208,8 @@ class RequestConnectionUseCase(
         targetDirectory: File,
         relayEngine: RelayClientEngine,
         callback: TransferProgressCallback? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null
+        sasVerifier: (suspend (String) -> Boolean)? = null,
+        tempDirectory: File? = null
     ): Result<File> {
         val targetRelayUrl = NetworkConfig.resolveRelayUrlForReceiver(payload.relayUrl)
 
@@ -230,7 +234,12 @@ class RequestConnectionUseCase(
                 }
             }
         }
-        val targetFile = File(targetDirectory, targetFileName)
+        val effectiveTempDir = tempDirectory?.apply { mkdirs() }
+        val targetFile = if (isArchive && effectiveTempDir != null) {
+            File(effectiveTempDir, targetFileName)
+        } else {
+            File(targetDirectory, targetFileName)
+        }
 
         val relaySession = session.copy(
             channel = TransferChannel.RELAY_E2EE
@@ -243,11 +252,12 @@ class RequestConnectionUseCase(
                 targetFile = targetFile,
                 expectedSha256 = "",
                 callback = callback,
-                sasVerifier = sasVerifier
+                sasVerifier = sasVerifier,
+                tempDirectory = effectiveTempDir
             )
 
             if (downloadedFile != null && downloadedFile.exists()) {
-                // Nếu là gói nhiều tệp (batch), tự động giải nén an toàn
+                // Nếu là gói nhiều tệp (batch), tự động giải nén an toàn vào completed/ và xóa sạch tệp nén tạm
                 val finalFile = if (isArchive) {
                     val folderPrefix = AppConstants.StorageDirectory.BATCH_DIR_PREFIX
                     val targetFolderName = if (payload.fileName.isNotBlank()) {
@@ -261,10 +271,23 @@ class RequestConnectionUseCase(
                             zipFile = downloadedFile,
                             destinationDir = extractDir
                         )
-                        downloadedFile.delete()
+                        SafeFileDeleter.wipeAndSanitizeFile(downloadedFile)
                         extractDir
-                    } catch (_: Exception) {
-                        downloadedFile
+                    } catch (e: Exception) {
+                        SafeFileDeleter.wipeAndSanitizeFile(downloadedFile)
+                        SafeFileDeleter.wipeDirectory(extractDir)
+                        if (e is SecurityException) {
+                            auditRepository?.logEvent(
+                                SecurityAuditLog(
+                                    sessionId = payload.sessionId,
+                                    actorDevice = myProfile.model,
+                                    eventType = AuditEventType.SECURITY_ALERT,
+                                    severity = AuditSeverity.SECURITY_ALERT,
+                                    details = "Chặn giải nén gói tệp nguy hiểm qua Relay: ${e.message}"
+                                )
+                            )
+                        }
+                        throw e
                     }
                 } else {
                     downloadedFile

@@ -743,7 +743,8 @@ class LanTransferEngine(
         useTls: Boolean = false,
         requireE2ee: Boolean = true,
         timeoutMs: Int = com.filetransfer.app.core.platform.network.NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS,
-        callback: TransferProgressCallback? = null
+        callback: TransferProgressCallback? = null,
+        tempDirectory: File? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
@@ -862,8 +863,14 @@ class LanTransferEngine(
             }
 
             val sanitizedName = FilenameSanitizer.sanitize(manifestItem.relativePath)
+            val effectiveTempDir = (tempDirectory ?: targetDirectory).apply { mkdirs() }
+            val tempFileName = if (tempDirectory != null) {
+                "${sessionId.take(8)}_$sanitizedName.tmp"
+            } else {
+                "$sanitizedName.tmp"
+            }
             val finalTargetFile = File(targetDirectory, sanitizedName)
-            val tempTargetFile = File(targetDirectory, "$sanitizedName.tmp").also { tempFile = it }
+            val tempTargetFile = File(effectiveTempDir, tempFileName).also { tempFile = it }
 
             // Kiểm tra khả năng Resume: Sử dụng giá trị nhỏ hơn giữa confirmed offset trong CSDL và kích thước tệp vật lý thực tế
             val confirmedDbOffset = sessionDao?.getSessionById(sessionId)?.confirmedOffset ?: 0L
@@ -1040,7 +1047,12 @@ class LanTransferEngine(
                         if (finalTargetFile.exists()) finalTargetFile.delete()
                         val renameSuccess = tempTargetFile.renameTo(finalTargetFile)
                         if (!renameSuccess) {
-                            throw IOException("Không thể đổi tên tệp tạm thành: ${finalTargetFile.absolutePath}")
+                            tempTargetFile.inputStream().use { input ->
+                                finalTargetFile.outputStream().use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            SafeFileDeleter.wipeAndSanitizeFile(tempTargetFile)
                         }
                         finalResultFile = finalTargetFile
                     }

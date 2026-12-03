@@ -152,7 +152,8 @@ class ReceiverViewModel(
         targetDir: File,
         callback: com.filetransfer.app.core.transfer.TransferProgressCallback? = null,
         sasVerifier: (suspend (String) -> Boolean)? = null,
-        onConnected: ((File) -> Unit)? = null
+        onConnected: ((File) -> Unit)? = null,
+        tempDir: File? = null
     ) {
         val payload = _uiState.value.qrPayload ?: return
         if (!_uiState.value.isStorageSufficient) {
@@ -188,7 +189,8 @@ class ReceiverViewModel(
                 lanEngine = engine ?: LanTransferEngine(),
                 relayEngineOverride = relayEngine,
                 callback = callback,
-                sasVerifier = sasVerifier
+                sasVerifier = sasVerifier,
+                tempDirectory = tempDir
             )
 
             downloadResult.onSuccess { downloadedFile ->

@@ -14,6 +14,8 @@ class StorageDirectoryManager(private val context: Context) {
 
     val transfersDir: File get() = File(rootFilesDir, AppConstants.StorageDirectory.TRANSFERS).apply { mkdirs() }
 
+    val tempRootDir: File get() = File(transfersDir, AppConstants.StorageDirectory.TEMP).apply { mkdirs() }
+
     val completedRootDir: File get() = File(transfersDir, AppConstants.StorageDirectory.COMPLETED).apply { mkdirs() }
 
     val logsDir: File get() = File(rootFilesDir, AppConstants.StorageDirectory.LOGS).apply { mkdirs() }
@@ -35,7 +37,7 @@ class StorageDirectoryManager(private val context: Context) {
     fun getTempPartFile(sessionId: String, fileName: String = ""): File {
         val sanitizedSession = sessionId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val suffix = if (fileName.isNotBlank()) "_${fileName.replace(Regex("[^a-zA-Z0-9_.-]"), "_")}" else ""
-        return File(transfersDir, "${AppConstants.StorageDirectory.PART_FILE_PREFIX}${sanitizedSession}${suffix}")
+        return File(tempRootDir, "${AppConstants.StorageDirectory.PART_FILE_PREFIX}${sanitizedSession}${suffix}")
     }
 
     /**
@@ -43,6 +45,7 @@ class StorageDirectoryManager(private val context: Context) {
      */
     fun ensureDirectoriesExist() {
         transfersDir
+        tempRootDir
         completedRootDir
         logsDir
         keystoreMetaDir

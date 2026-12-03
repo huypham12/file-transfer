@@ -7,6 +7,7 @@ import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkAddressHelper
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
+import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.lan.AdmissionResult
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.lan.ReceiverRegistry
@@ -39,6 +40,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +48,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * ViewModel quản lý phiên phát chia sẻ 1-N phía Người gửi (FR-SND-01..04).
@@ -100,8 +105,32 @@ class SenderViewModel(
     private val approvedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val rejectedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val lastReceiverProgressTime = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+    private val stagedCacheFiles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val cleanupMutex = Mutex()
+    @Volatile
+    private var outgoingSharesDir: File? = null
     private var activePreparedFile: File? = null
     private var activeRelayZipFile: File? = null
+
+    private data class SessionCleanupSnapshot(
+        val batchDir: File?,
+        val relayZip: File?,
+        val stagedFiles: List<File>
+    )
+
+    /**
+     * Ghi nhận tệp được sao chép vào thư mục tạm outgoing_shares để dọn dẹp an toàn sau phiên.
+     */
+    internal fun registerStagedCacheFile(file: File, sharesDir: File? = file.parentFile) {
+        if (sharesDir != null && sharesDir.name == OUTGOING_SHARES_DIR) {
+            outgoingSharesDir = sharesDir
+        }
+        stagedCacheFiles.add(file.absolutePath)
+    }
+
+    companion object {
+        private const val OUTGOING_SHARES_DIR = "outgoing_shares"
+    }
 
     /**
      * Cập nhật danh sách tệp tin được người dùng chọn qua SAF.
@@ -132,12 +161,14 @@ class SenderViewModel(
     fun onUrisSelected(uris: List<android.net.Uri>, context: android.content.Context) {
         scope.launch(Dispatchers.IO) {
             val safGateway = com.filetransfer.app.core.storage.saf.SafStorageGateway(context)
-            val cacheFolder = File(context.cacheDir, "outgoing_shares").apply { mkdirs() }
+            val cacheFolder = File(context.cacheDir, OUTGOING_SHARES_DIR).apply { mkdirs() }
+            outgoingSharesDir = cacheFolder
             val resolvedFiles = mutableListOf<File>()
 
             for (uri in uris) {
                 val metadata = safGateway.queryMetadata(uri) ?: continue
-                val targetFile = File(cacheFolder, metadata.fileName)
+                val stagingSubDir = File(cacheFolder, UUID.randomUUID().toString().take(8)).apply { mkdirs() }
+                val targetFile = File(stagingSubDir, metadata.fileName)
                 try {
                     safGateway.openInputStream(uri)?.use { input ->
                         targetFile.outputStream().use { output ->
@@ -145,9 +176,17 @@ class SenderViewModel(
                         }
                     }
                     if (targetFile.exists() && targetFile.length() > 0) {
+                        stagedCacheFiles.add(targetFile.absolutePath)
                         resolvedFiles.add(targetFile)
+                    } else {
+                        if (targetFile.exists()) SafeFileDeleter.wipeAndSanitizeFile(targetFile)
+                        stagingSubDir.delete()
                     }
                 } catch (_: Throwable) {
+                    if (targetFile.exists()) {
+                        SafeFileDeleter.wipeAndSanitizeFile(targetFile)
+                    }
+                    stagingSubDir.delete()
                 }
             }
 
@@ -155,7 +194,7 @@ class SenderViewModel(
                 val current = _uiState.value.selectedFiles.toMutableList()
                 current.addAll(resolvedFiles)
                 val distinct = current.distinctBy { it.absolutePath }
-                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) {
                     onFilesSelected(distinct)
                 }
             }
@@ -163,7 +202,7 @@ class SenderViewModel(
     }
 
     /**
-     * Xóa một tệp khỏi danh sách đã chọn.
+     * Xóa một tệp khỏi danh sách đã chọn và tiêu hủy bản sao tạm nếu nằm trong outgoing_shares.
      */
     fun removeSelectedFile(file: File) {
         val updatedFiles = _uiState.value.selectedFiles.filterNot { it.absolutePath == file.absolutePath }
@@ -174,18 +213,43 @@ class SenderViewModel(
                 totalBytes = totalBytes
             )
         }
+        if (stagedCacheFiles.remove(file.absolutePath) || isInsideOutgoingShares(file)) {
+            scope.launch(Dispatchers.IO) {
+                cleanupMutex.withLock {
+                    wipeStagedFileAndEmptySubdir(file)
+                }
+            }
+        }
     }
 
     /**
-     * Dọn sạch toàn bộ danh sách tệp đã chọn.
+     * Dọn sạch toàn bộ danh sách tệp đã chọn và tiêu hủy các bản sao tạm trong outgoing_shares.
      */
     fun clearSelectedFiles() {
+        val currentFiles = _uiState.value.selectedFiles
         _uiState.update {
             it.copy(
                 selectedFiles = emptyList(),
                 totalBytes = 0L
             )
         }
+        val toWipe = currentFiles.filter { stagedCacheFiles.remove(it.absolutePath) || isInsideOutgoingShares(it) }
+        if (toWipe.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                cleanupMutex.withLock {
+                    toWipe.forEach { wipeStagedFileAndEmptySubdir(it) }
+                }
+            }
+        }
+    }
+
+    private fun isInsideOutgoingShares(file: File): Boolean {
+        val dir = outgoingSharesDir
+        val parent = file.parentFile
+        val grandParent = parent?.parentFile
+        return (dir != null && (parent?.absolutePath == dir.absolutePath || grandParent?.absolutePath == dir.absolutePath)) ||
+            parent?.name == OUTGOING_SHARES_DIR ||
+            grandParent?.name == OUTGOING_SHARES_DIR
     }
 
     /**
@@ -965,22 +1029,47 @@ class SenderViewModel(
         }
     }
 
-    private fun cleanupSessionCache(sessionId: String) {
-        try {
-            activePreparedFile?.let { file ->
-                if (file.isDirectory && file.name.startsWith(AppConstants.StorageDirectory.BATCH_DIR_PREFIX)) {
-                    file.deleteRecursively()
-                }
-            }
-            activeRelayZipFile?.let { zip ->
-                if (zip.exists()) {
-                    zip.delete()
-                }
-            }
-        } catch (_: Exception) {}
+    private fun snapshotSessionFilesToWipe(): SessionCleanupSnapshot {
+        val batchDir = activePreparedFile?.takeIf {
+            it.isDirectory && it.name.startsWith(AppConstants.StorageDirectory.BATCH_DIR_PREFIX)
+        }
+        val relayZip = activeRelayZipFile
+        val stagedSnapshot = stagedCacheFiles.toList()
+        stagedSnapshot.forEach { stagedCacheFiles.remove(it) }
         activePreparedFile = null
         activeRelayZipFile = null
         lastReceiverProgressTime.clear()
+        return SessionCleanupSnapshot(
+            batchDir = batchDir,
+            relayZip = relayZip,
+            stagedFiles = stagedSnapshot.map { File(it) }
+        )
+    }
+
+    private fun wipeStagedFileAndEmptySubdir(file: File) {
+        SafeFileDeleter.wipeAndSanitizeFile(file)
+        val parent = file.parentFile
+        if (parent != null && parent.parentFile?.name == OUTGOING_SHARES_DIR && (parent.listFiles()?.isEmpty() == true)) {
+            parent.delete()
+        }
+    }
+
+    private suspend fun wipeSnapshotSafely(snapshot: SessionCleanupSnapshot) {
+        cleanupMutex.withLock {
+            try {
+                snapshot.batchDir?.let { dir ->
+                    SafeFileDeleter.wipeDirectory(dir)
+                }
+                snapshot.relayZip?.let { zip ->
+                    if (zip.exists()) {
+                        SafeFileDeleter.wipeAndSanitizeFile(zip)
+                    }
+                }
+                snapshot.stagedFiles.forEach { staged ->
+                    wipeStagedFileAndEmptySubdir(staged)
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     /**
@@ -1025,11 +1114,17 @@ class SenderViewModel(
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}
-        cleanupSessionCache(sessionId)
 
+        val cleanupSnapshot = snapshotSessionFilesToWipe()
+        val stagedSnapshot = cleanupSnapshot.stagedFiles.map { it.absolutePath }.toSet()
         activeSessionRegistry = null
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val remainingSelected = current.selectedFiles.filterNot {
+                stagedSnapshot.contains(it.absolutePath) || isInsideOutgoingShares(it)
+            }
+            current.copy(
+                selectedFiles = remainingSelected,
+                totalBytes = remainingSelected.sumOf { calculateTotalBytes(it) },
                 isSharing = false,
                 isQrExpired = false,
                 sessionId = "",
@@ -1039,13 +1134,14 @@ class SenderViewModel(
                 pendingSasVerification = null,
                 connectedDevices = emptyList(),
                 receiverProgressMap = emptyMap(),
-                maxReceivers = it.defaultMaxReceivers,
+                maxReceivers = current.defaultMaxReceivers,
                 isRelayAvailable = true,
                 relayDiagnosticNote = null
             )
         }
         onStopped?.invoke()
-        return scope.launch {
+        return scope.launch(Dispatchers.IO) {
+            wipeSnapshotSafely(cleanupSnapshot)
             if (sessionId.isNotBlank()) {
                 if (stopSharingSessionUseCase != null) {
                     stopSharingSessionUseCase(sessionId, isExpired = false)
@@ -1083,6 +1179,9 @@ class SenderViewModel(
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}
-        cleanupSessionCache(_uiState.value.sessionId)
+        val cleanupSnapshot = snapshotSessionFilesToWipe()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            wipeSnapshotSafely(cleanupSnapshot)
+        }
     }
 }

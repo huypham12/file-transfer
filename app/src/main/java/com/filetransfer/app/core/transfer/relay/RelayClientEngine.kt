@@ -660,7 +660,8 @@ class RelayClientEngine(
         callback: TransferProgressCallback? = null,
         peerValidator: ((ConnectRequestPayload) -> Boolean)? = null,
         sasVerifier: (suspend (String) -> Boolean)? = null,
-        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES
+        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
+        tempDirectory: File? = null
     ): File? {
         var attempt = 0
         val backoffDelays = AppConstants.Retry.BACKOFF_DELAYS_MS
@@ -674,7 +675,8 @@ class RelayClientEngine(
                     expectedSha256 = expectedSha256,
                     callback = callback,
                     peerValidator = peerValidator,
-                    sasVerifier = sasVerifier
+                    sasVerifier = sasVerifier,
+                    tempDirectory = tempDirectory
                 )
             } catch (e: Exception) {
                 if (isCancelled.get()) return null
@@ -719,7 +721,8 @@ class RelayClientEngine(
         expectedSha256: String,
         callback: TransferProgressCallback? = null,
         peerValidator: ((ConnectRequestPayload) -> Boolean)? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null
+        sasVerifier: (suspend (String) -> Boolean)? = null,
+        tempDirectory: File? = null
     ): File? = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
@@ -729,7 +732,13 @@ class RelayClientEngine(
         val connection = RelayWebSocketConnection(okHttpClient)
         activeConnection = connection
 
-        val partFile = File(targetFile.parentFile, "${targetFile.name}.part").also {
+        val effectiveTempDir = (tempDirectory ?: targetFile.parentFile)?.apply { mkdirs() }
+        val partFileName = if (tempDirectory != null) {
+            "${session.sessionId.take(8)}_${targetFile.name}.part"
+        } else {
+            "${targetFile.name}.part"
+        }
+        val partFile = File(effectiveTempDir, partFileName).also {
             activePartFile = it
         }
 
@@ -1010,7 +1019,12 @@ class RelayClientEngine(
                 }
                 val renamed = partFile.renameTo(finalTargetFile)
                 if (!renamed) {
-                    throw IOException("Không thể đổi tên tệp tạm ${partFile.name} thành ${finalTargetFile.name}")
+                    partFile.inputStream().use { input ->
+                        finalTargetFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    SafeFileDeleter.wipeAndSanitizeFile(partFile)
                 }
                 sessionDao?.updateSessionFile(session.sessionId, finalTargetFile.absolutePath)
                 currentState = TransferEngineState.COMPLETED
