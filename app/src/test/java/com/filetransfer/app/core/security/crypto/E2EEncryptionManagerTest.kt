@@ -146,12 +146,16 @@ class E2EEncryptionManagerTest {
         senderA.completeKeyExchange(pA2)
         receiverA.completeKeyExchange(pA1)
 
+        val senderB = E2EEncryptionManager()
         val receiverB = E2EEncryptionManager()
-        receiverB.initSession(streamIdB)
+        val pB1 = senderB.initSession(streamIdB)
+        val pB2 = receiverB.initSession(streamIdB)
+        senderB.completeKeyExchange(pB2)
+        receiverB.completeKeyExchange(pB1)
 
         val chunkIndex = 5L
         val plaintext = "Dữ liệu phiên A".toByteArray(StandardCharsets.UTF_8)
-        senderA.encryptChunk(chunkIndex, plaintext)
+        val packetFromSessionA = senderA.encryptChunk(chunkIndex, plaintext)
 
         // Kiểm tra AAD giữa 2 phiên khác nhau được ràng buộc theo streamId
         val aadA = senderA.buildChunkAad(chunkIndex)
@@ -159,6 +163,11 @@ class E2EEncryptionManagerTest {
         assertFalse("AAD giữa hai phiên khác nhau bắt buộc phải khác nhau", aadA.contentEquals(aadB))
         assertTrue(String(aadA, StandardCharsets.UTF_8).contains(streamIdA))
         assertTrue(String(aadB, StandardCharsets.UTF_8).contains(streamIdB))
+
+        // Tấn công phát lại chéo phiên: đưa gói tin đã mã hóa của phiên A vào giải mã ở phiên B
+        assertThrows(AEADBadTagException::class.java) {
+            receiverB.decryptChunk(chunkIndex, packetFromSessionA)
+        }
     }
 
     @Test
