@@ -78,10 +78,9 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         private fun buildEncryptedDatabase(context: Context, keyManager: IKeyManager): AppDatabase {
-            val passphraseBytes = try {
-                keyManager.getOrCreateDatabasePassphrase()
-            } catch (_: Throwable) {
-                ByteArray(32) { 0x42.toByte() }
+            val passphraseBytes = keyManager.getOrCreateDatabasePassphrase()
+            require(passphraseBytes.size == 32) {
+                "Passphrase cơ sở dữ liệu không đạt chuẩn 256-bit (32 bytes)"
             }
             return buildEncryptedDatabaseWithPassphrase(context, passphraseBytes)
         }

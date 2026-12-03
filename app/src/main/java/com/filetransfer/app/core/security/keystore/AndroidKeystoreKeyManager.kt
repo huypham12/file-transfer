@@ -14,6 +14,7 @@ import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.Arrays
 
 /**
  * Hiện thực hóa [IKeyManager] kết nối trực tiếp với phần cứng Android Keystore (TEE / StrongBox).
@@ -70,32 +71,26 @@ class AndroidKeystoreKeyManager(
     }
 
     override fun getOrCreateDatabasePassphrase(): ByteArray {
-        cachedPassphrase?.let { return it.copyOf() }
-
         return synchronized(this) {
             cachedPassphrase?.let { return@synchronized it.copyOf() }
 
             val sharedPreferences = getSafeSharedPreferences()
-
-            var passphraseHex = try {
-                sharedPreferences.getString(PREF_DB_PASSPHRASE_HEX, null)
-            } catch (_: Exception) {
-                null
-            }
+            var passphraseHex = sharedPreferences.getString(PREF_DB_PASSPHRASE_HEX, null)
 
             if (passphraseHex.isNullOrBlank()) {
                 val newPassphrase = ByteArray(32)
                 secureRandom.nextBytes(newPassphrase)
                 passphraseHex = newPassphrase.joinToString("") { "%02x".format(it) }
-                try {
-                    sharedPreferences.edit().putString(PREF_DB_PASSPHRASE_HEX, passphraseHex).commit()
-                } catch (_: Exception) {}
+                Arrays.fill(newPassphrase, 0.toByte())
+                val saved = sharedPreferences.edit().putString(PREF_DB_PASSPHRASE_HEX, passphraseHex).commit()
+                if (!saved) {
+                    throw IllegalStateException("Không thể lưu trữ khóa cơ sở dữ liệu vào EncryptedSharedPreferences")
+                }
             }
 
-            val key = try {
-                hexToBytes(passphraseHex)
-            } catch (_: Exception) {
-                ByteArray(32) { 0x42.toByte() }
+            val key = hexToBytes(passphraseHex)
+            require(key.size == 32) {
+                "Passphrase cơ sở dữ liệu không hợp lệ (kỳ vọng 32 bytes, thực tế ${key.size} bytes)"
             }
             cachedPassphrase = key
             key.copyOf()
@@ -115,12 +110,18 @@ class AndroidKeystoreKeyManager(
 
                 // 3. Cập nhật an toàn passphrase mới vào EncryptedSharedPreferences
                 val sharedPreferences = getSafeSharedPreferences()
-                sharedPreferences.edit()
+                val committed = sharedPreferences.edit()
                     .putString(PREF_DB_PASSPHRASE_HEX, newPassphraseHex)
                     .commit()
+                if (!committed) {
+                    Arrays.fill(newPassphrase, 0.toByte())
+                    throw IllegalStateException("Không thể ghi nhận khóa mới vào EncryptedSharedPreferences sau PRAGMA rekey")
+                }
 
-                // 4. Cập nhật bộ đệm RAM
+                // 4. Cập nhật bộ đệm RAM trước khi xóa trắng bản cũ
+                val oldPassphrase = cachedPassphrase
                 cachedPassphrase = newPassphrase
+                oldPassphrase?.let { Arrays.fill(it, 0.toByte()) }
                 Result.success(newPassphrase.copyOf())
             } catch (e: Throwable) {
                 Result.failure(e)
@@ -142,11 +143,18 @@ class AndroidKeystoreKeyManager(
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Throwable) {
-            // Khi cài đè hoặc khôi phục từ backup, Keystore bị lệch key gây crash giải mã SharedPreferences
+            // Khi cài đè hoặc khôi phục từ backup gây lệch Keystore, xóa prefs hỏng và thử khởi tạo lại 1 lần
             try {
                 val prefsFile = java.io.File(context.filesDir.parent, "shared_prefs/$PREFS_FILE.xml")
                 if (prefsFile.exists()) {
                     prefsFile.delete()
+                }
+                val dbFile = context.getDatabasePath(com.filetransfer.app.data.local.db.AppDatabase.DATABASE_NAME)
+                listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+                    val f = java.io.File(dbFile.absolutePath + suffix)
+                    if (f.exists()) {
+                        com.filetransfer.app.core.storage.saf.SafeFileDeleter.wipeAndSanitizeFile(f)
+                    }
                 }
                 try {
                     keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
@@ -163,9 +171,12 @@ class AndroidKeystoreKeyManager(
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
-            } catch (_: Throwable) {
-                // Fallback cấp 3: dùng SharedPreferences nội bộ an toàn (Context.MODE_PRIVATE)
-                context.getSharedPreferences("${PREFS_FILE}_fallback", Context.MODE_PRIVATE)
+            } catch (recoveryError: Throwable) {
+                // Fail-closed: tuyệt đối không fallback sang SharedPreferences plaintext hay khóa tĩnh
+                throw IllegalStateException(
+                    "Không thể khởi tạo EncryptedSharedPreferences từ AndroidKeyStore (fail-closed)",
+                    recoveryError
+                )
             }
         }
     }
