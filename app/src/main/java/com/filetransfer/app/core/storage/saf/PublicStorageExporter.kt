@@ -11,9 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.util.zip.ZipInputStream
 
 enum class ExportOverwriteMode {
     OVERWRITE,      // Ghi đè tệp cũ nếu đã tồn tại
@@ -192,62 +190,6 @@ class PublicStorageExporter(private val context: Context) {
         }
 
         Result.success(exportedCount)
-    }
-
-    /**
-     * Giải nén trực tiếp tệp .zip vào thư mục công cộng Downloads/filetransfer/[targetFolderName].
-     */
-    suspend fun extractZipToDownloads(zipFile: File, targetFolderName: String): Result<Int> = withContext(Dispatchers.IO) {
-        if (!zipFile.exists()) {
-            return@withContext Result.failure(IOException("Tệp zip không tồn tại"))
-        }
-
-        val sanitizedFolder = FilenameSanitizer.sanitize(targetFolderName)
-        var count = 0
-
-        try {
-            ZipInputStream(FileInputStream(zipFile)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory && !entry.name.startsWith("__MACOSX") && !entry.name.startsWith(".")) {
-                        val entryFile = File(entry.name)
-                        val fileName = FilenameSanitizer.sanitize(entryFile.name)
-                        val entryParent = entryFile.parent?.replace('\\', '/')
-                        val subDir = if (!entryParent.isNullOrBlank()) "$sanitizedFolder/$entryParent" else sanitizedFolder
-                        val relativeSubPath = buildRelativePath(subDir)
-
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val contentValues = ContentValues().apply {
-                                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeSubPath)
-                            }
-                            val resolver = context.contentResolver
-                            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                            if (uri != null) {
-                                resolver.openOutputStream(uri)?.use { out ->
-                                    zis.copyTo(out)
-                                }
-                                count++
-                            }
-                        } else {
-                            @Suppress("DEPRECATION")
-                            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                            val targetDir = File(downloadsDir, "${AppConstants.StorageDirectory.PUBLIC_DOWNLOAD_SUBFOLDER}/$subDir").apply { mkdirs() }
-                            val dest = File(targetDir, fileName)
-                            FileOutputStream(dest).use { fos ->
-                                zis.copyTo(fos)
-                            }
-                            count++
-                        }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
-                }
-            }
-            Result.success(count)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
     }
 
     private fun buildRelativePath(subDir: String?): String {
