@@ -72,8 +72,11 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
+import com.filetransfer.app.core.security.sanitizer.FileRiskAssessment
+import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.domain.model.TransferChannel
+import com.filetransfer.app.presentation.ui.components.FileRiskWarningDialog
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.ui.components.getFileIcon
 import com.filetransfer.app.presentation.ui.mapper.UiErrorMapper
@@ -94,7 +97,8 @@ import java.io.File
 fun TransferProgressScreen(
     sessionId: String,
     viewModel: TransferViewModel,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onReturnHome: () -> Unit = onBackClick
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -252,7 +256,7 @@ fun TransferProgressScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Đối tác: ${uiState.peerDeviceModel}",
+                            text = "Thiết bị gửi: ${uiState.peerDeviceModel}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -276,7 +280,7 @@ fun TransferProgressScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Mã xác thực SAS: ${uiState.sasCode}",
+                            text = "Mã đối chiếu: ${uiState.sasCode}",
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
@@ -347,7 +351,7 @@ fun TransferProgressScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "HOÀN TẤT",
+                                text = "Đã nhận xong",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LanBadgeColor
@@ -371,10 +375,25 @@ fun TransferProgressScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "THẤT BẠI",
+                                text = "Không nhận được tệp",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        TransferEngineState.CANCELLED -> {
+                            Icon(
+                                imageVector = Icons.Default.Cancel,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Đã hủy",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.outline
                             )
                         }
                         else -> {
@@ -410,7 +429,7 @@ fun TransferProgressScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Đã chuyển:",
+                            text = "Đã nhận:",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -452,7 +471,7 @@ fun TransferProgressScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Thời gian còn lại (ETA):",
+                                text = "Còn khoảng:",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -472,7 +491,7 @@ fun TransferProgressScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Tổng thời gian thực tế:",
+                                text = "Thời gian nhận:",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -516,7 +535,7 @@ fun TransferProgressScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = if (uiState.channel == TransferChannel.DIRECT_LAN) "Direct LAN (P2P E2EE AES-256-GCM)" else "Zero-Knowledge Relay (E2EE)",
+                            text = if (uiState.channel == TransferChannel.DIRECT_LAN) "Trực tiếp qua mạng Wi-Fi" else "Qua Internet",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
                             color = channelColor
@@ -619,7 +638,7 @@ fun TransferProgressScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Tiến trình lưu vào Downloads:",
+                                            text = "Đã lưu vào Tải xuống:",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -688,9 +707,9 @@ fun TransferProgressScreen(
                                                     )
                                                     Text(
                                                         text = when (item.storageState) {
-                                                            FileStorageState.SAVED_TO_PUBLIC -> "• Đã lưu Downloads"
-                                                            FileStorageState.SANDBOX_CLEANED -> "• Đã dọn Sandbox"
-                                                            else -> "• Trong App"
+                                                            FileStorageState.SAVED_TO_PUBLIC -> "• Đã lưu vào Tải xuống"
+                                                            FileStorageState.SANDBOX_CLEANED -> "• Đã xóa bản trong ứng dụng"
+                                                            else -> "• Trong ứng dụng"
                                                         },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = if (item.storageState == FileStorageState.SAVED_TO_PUBLIC) LanBadgeColor else MaterialTheme.colorScheme.secondary
@@ -699,14 +718,39 @@ fun TransferProgressScreen(
                                             }
 
                                             // Nút mở bảo mật qua vân tay
+                                            var pendingChildRisk by remember { mutableStateOf<Pair<File, FileRiskAssessment>?>(null) }
+                                            pendingChildRisk?.let { (riskFile, assessment) ->
+                                                FileRiskWarningDialog(
+                                                    assessment = assessment,
+                                                    onConfirmOpen = {
+                                                        pendingChildRisk = null
+                                                        if (activity != null) {
+                                                            viewModel.openFileSecurely(activity, riskFile) { success, err ->
+                                                                if (!success) {
+                                                                    biometricFeedbackMessage = err ?: "Xác thực không thành công"
+                                                                } else if (err != null) {
+                                                                    biometricFeedbackMessage = err
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    onDismiss = { pendingChildRisk = null }
+                                                )
+                                            }
                                             FilledTonalButton(
                                                 onClick = {
                                                     if (activity != null) {
-                                                        viewModel.openFileSecurely(activity, File(item.absolutePath)) { success, err ->
-                                                            if (!success) {
-                                                                biometricFeedbackMessage = err ?: "Xác thực không thành công"
-                                                            } else if (err != null) {
-                                                                biometricFeedbackMessage = err
+                                                        val childFile = File(item.absolutePath)
+                                                        val risk = FileRiskInspector.inspectFile(childFile)
+                                                        if (risk.isRisky) {
+                                                            pendingChildRisk = Pair(childFile, risk)
+                                                        } else {
+                                                            viewModel.openFileSecurely(activity, childFile) { success, err ->
+                                                                if (!success) {
+                                                                    biometricFeedbackMessage = err ?: "Xác thực không thành công"
+                                                                } else if (err != null) {
+                                                                    biometricFeedbackMessage = err
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -742,9 +786,9 @@ fun TransferProgressScreen(
                             // Nút lưu tất cả các tệp vào Downloads (Smart Idempotent)
                             val remainingToSave = totalBatchCount - savedCount
                             val actionBtnText = if (remainingToSave > 0) {
-                                "Lưu tất cả vào Downloads ($remainingToSave tệp chưa lưu)"
+                                "Lưu tất cả vào Tải xuống ($remainingToSave tệp chưa lưu)"
                             } else {
-                                "Lưu lại toàn bộ vào Downloads"
+                                "Lưu lại toàn bộ vào Tải xuống"
                             }
 
                             Button(
@@ -778,7 +822,7 @@ fun TransferProgressScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Dọn dẹp bản sao tạm trong App ($savedCount tệp đã có ở Downloads)")
+                                    Text("Xóa bản trong ứng dụng ($savedCount tệp đã có ở Tải xuống)")
                                 }
                             }
 
@@ -821,9 +865,9 @@ fun TransferProgressScreen(
                         ) {
                             Text(
                                 text = when (uiState.singleFileStorageState) {
-                                    FileStorageState.SAVED_TO_PUBLIC -> "Tệp đã được lưu an toàn vào Downloads"
-                                    FileStorageState.SANDBOX_CLEANED -> "Đã giải phóng Sandbox (Tệp sẵn sàng tại Downloads)"
-                                    else -> "Tệp tin đã được lưu an toàn trong Sandbox"
+                                    FileStorageState.SAVED_TO_PUBLIC -> "Đã lưu vào Tải xuống/filetransfer"
+                                    FileStorageState.SANDBOX_CLEANED -> "Đã xóa bản trong ứng dụng. Bản trong Tải xuống vẫn còn."
+                                    else -> "Tệp được lưu trong ứng dụng"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -833,14 +877,43 @@ fun TransferProgressScreen(
                             Spacer(modifier = Modifier.height(4.dp))
 
                             // Nút 1: Xác thực vân tay mở tệp (Bảo mật cao)
+                            var pendingSingleRisk by remember { mutableStateOf<FileRiskAssessment?>(null) }
+                            pendingSingleRisk?.let { assessment ->
+                                FileRiskWarningDialog(
+                                    assessment = assessment,
+                                    onConfirmOpen = {
+                                        pendingSingleRisk = null
+                                        if (activity != null) {
+                                            viewModel.openFileSecurely(activity, targetFile) { success, err ->
+                                                if (!success) {
+                                                    biometricFeedbackMessage = err ?: "Xác thực không thành công"
+                                                } else if (err != null) {
+                                                    biometricFeedbackMessage = err
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDismiss = { pendingSingleRisk = null }
+                                )
+                            }
+                            val prefsManager = remember { com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context) }
+                            val requireBioPref by prefsManager.requireBiometricForOpen.collectAsState()
+                            val canAuthBio = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context).canAuthenticate() }
+                            val isBioRequired = requireBioPref && canAuthBio
+
                             Button(
                                 onClick = {
                                     if (activity != null) {
-                                        viewModel.openFileSecurely(activity, targetFile) { success, err ->
-                                            if (!success) {
-                                                biometricFeedbackMessage = err ?: "Xác thực không thành công"
-                                            } else if (err != null) {
-                                                biometricFeedbackMessage = err
+                                        val risk = FileRiskInspector.inspectFile(targetFile)
+                                        if (risk.isRisky) {
+                                            pendingSingleRisk = risk
+                                        } else {
+                                            viewModel.openFileSecurely(activity, targetFile) { success, err ->
+                                                if (!success) {
+                                                    biometricFeedbackMessage = err ?: "Chưa mở được tệp"
+                                                } else if (err != null) {
+                                                    biometricFeedbackMessage = err
+                                                }
                                             }
                                         }
                                     }
@@ -850,12 +923,12 @@ fun TransferProgressScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Security,
-                                    contentDescription = "Bảo mật",
+                                    imageVector = if (isBioRequired) Icons.Default.Security else Icons.Default.Folder,
+                                    contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Xác thực bảo mật để mở tệp")
+                                Text(if (isBioRequired) "Mở tệp (Cần xác nhận khóa máy)" else "Mở tệp")
                             }
 
                             // Nút 2: Lưu vào thư mục Downloads của máy (Luôn cho phép bấm, hỏi xác nhận nếu trùng)
@@ -874,9 +947,9 @@ fun TransferProgressScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = if (uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC || uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED) {
-                                        "Đã có trong Downloads (Bấm để tải lại)"
+                                        "Lưu lại vào Tải xuống"
                                     } else {
-                                        "Lưu vào thư mục Tải về (Downloads)"
+                                        "Lưu vào thư mục Tải xuống"
                                     }
                                 )
                             }
@@ -895,7 +968,7 @@ fun TransferProgressScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "Gợi ý: Tệp đã có trong thư mục Downloads của máy. Bạn có muốn dọn dẹp bản lưu tạm trong filetransfer để giải phóng ${formatFileSize(targetFile.length())} bộ nhớ không?",
+                                            text = "Đã lưu vào Tải xuống. Xóa bản trong ứng dụng để giải phóng ${formatFileSize(targetFile.length())}?",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -909,7 +982,7 @@ fun TransferProgressScreen(
                                             ) {
                                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Xóa bản tạm", style = MaterialTheme.typography.labelMedium)
+                                                Text("Xóa bản trong ứng dụng", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
                                     }
@@ -946,9 +1019,9 @@ fun TransferProgressScreen(
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissDuplicateDialog() },
                         icon = { Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                        title = { Text("Tệp đã có trong máy") },
+                        title = { Text("Thay thế tệp đã có?") },
                         text = {
-                            Text("Tệp '$targetName' đã có sẵn trong thư mục Download/filetransfer. Bạn có muốn lưu lần nữa không?")
+                            Text("Tệp '$targetName' đã có trong Tải xuống/filetransfer. Bản hiện có sẽ bị thay thế.")
                         },
                         confirmButton = {
                             Button(
@@ -960,12 +1033,12 @@ fun TransferProgressScreen(
                                     }
                                 }
                             ) {
-                                Text("Lưu lần nữa")
+                                Text("Thay thế tệp")
                             }
                         },
                         dismissButton = {
                             OutlinedButton(onClick = { viewModel.dismissDuplicateDialog() }) {
-                                Text("Hủy")
+                                Text("Giữ bản hiện có")
                             }
                         }
                     )
@@ -976,9 +1049,9 @@ fun TransferProgressScreen(
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissDuplicateDialog() },
                         icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = SecurityWarningColor) },
-                        title = { Text("Phát hiện tệp trùng lặp") },
+                        title = { Text("Có ${uiState.pendingBatchDuplicates.size} tệp trùng tên") },
                         text = {
-                            Text("Phát hiện ${uiState.pendingBatchDuplicates.size} tệp đã có sẵn trong thư mục Downloads/filetransfer. Bạn muốn bỏ qua các tệp đã có hay tải lại toàn bộ?")
+                            Text("Có ${uiState.pendingBatchDuplicates.size} tệp đã có trong Tải xuống/filetransfer. Bạn muốn chỉ lưu các tệp chưa có hay thay thế các bản hiện có?")
                         },
                         confirmButton = {
                             Button(
@@ -986,7 +1059,7 @@ fun TransferProgressScreen(
                                     viewModel.exportAllBatchSmart(context, targetFile, forceOverwriteAll = false, onlyNewFiles = true)
                                 }
                             ) {
-                                Text("Chỉ tải tệp mới")
+                                Text("Chỉ lưu tệp chưa có")
                             }
                         },
                         dismissButton = {
@@ -999,7 +1072,7 @@ fun TransferProgressScreen(
                                         viewModel.exportAllBatchSmart(context, targetFile, forceOverwriteAll = true, onlyNewFiles = false)
                                     }
                                 ) {
-                                    Text("Tải lại tất cả")
+                                    Text("Thay thế các tệp đã có")
                                 }
                             }
                         }
@@ -1011,21 +1084,22 @@ fun TransferProgressScreen(
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissCleanupDialog() },
                         icon = { Icon(Icons.Default.CheckCircle, contentDescription = null, tint = LanBadgeColor) },
-                        title = { Text("Giải phóng bộ nhớ ứng dụng?") },
+                        title = { Text("Xóa bản sao trong ứng dụng?") },
                         text = {
                             val cleanSize = if (uiState.cleanableBytes > 0) formatFileSize(uiState.cleanableBytes) else formatFileSize(uiState.totalBytes)
-                            Text("Các tệp đã được lưu an toàn vào thư mục Downloads của thiết bị!\n\nBản sao tạm trong ứng dụng đang chiếm $cleanSize bộ nhớ. Bạn có muốn xóa sạch các bản tạm này để giải phóng bộ nhớ không?")
+                            val savedCount = uiState.receivedFileList.count { it.storageState == FileStorageState.SAVED_TO_PUBLIC }
+                            Text("Đã lưu $savedCount tệp vào Tải xuống. Xóa bản sao trong ứng dụng để giải phóng $cleanSize? Bản trong Tải xuống vẫn còn.")
                         },
                         confirmButton = {
                             Button(
                                 onClick = { viewModel.cleanupExportedSandboxFiles(context) }
                             ) {
-                                Text("Xóa bản tạm")
+                                Text("Xóa bản sao")
                             }
                         },
                         dismissButton = {
                             OutlinedButton(onClick = { viewModel.dismissCleanupDialog() }) {
-                                Text("Để lại trong App")
+                                Text("Giữ lại")
                             }
                         }
                     )
@@ -1090,7 +1164,7 @@ fun TransferProgressScreen(
                     }
                     else -> {
                         Button(
-                            onClick = onBackClick,
+                            onClick = onReturnHome,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.btn_return_home))
@@ -1117,17 +1191,17 @@ fun formatSpeed(speedBytesPerSec: Long): String {
 fun formatTransferState(state: TransferEngineState): String {
     return when (state) {
         TransferEngineState.IDLE -> "Sẵn sàng"
-        TransferEngineState.CONNECTING -> "Đang thiết lập kết nối..."
-        TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại..."
-        TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi phê duyệt..."
+        TransferEngineState.CONNECTING -> "Đang thiết lập kết nối…"
+        TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại…"
+        TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi xác nhận…"
         TransferEngineState.WAITING_SAS_VERIFICATION -> stringResource(R.string.transfer_status_waiting_sas)
-        TransferEngineState.HANDSHAKING -> "Đang bắt tay E2EE..."
-        TransferEngineState.TRANSFERRING -> "Đang truyền dữ liệu..."
-        TransferEngineState.PAUSED -> "Đã tạm dừng an toàn"
-        TransferEngineState.VERIFYING -> "Đang đối chiếu SHA-256..."
-        TransferEngineState.COMPLETED -> "Truyền nhận thành công"
-        TransferEngineState.FAILED -> "Lỗi truyền tải"
-        TransferEngineState.CANCELLED -> "Đã hủy phiên"
+        TransferEngineState.HANDSHAKING -> "Đang thiết lập kết nối…"
+        TransferEngineState.TRANSFERRING -> "Đang nhận tệp…"
+        TransferEngineState.PAUSED -> "Đã tạm dừng"
+        TransferEngineState.VERIFYING -> "Đang kiểm tra tệp…"
+        TransferEngineState.COMPLETED -> "Đã nhận xong"
+        TransferEngineState.FAILED -> "Không nhận được tệp"
+        TransferEngineState.CANCELLED -> "Đã hủy"
     }
 }
 

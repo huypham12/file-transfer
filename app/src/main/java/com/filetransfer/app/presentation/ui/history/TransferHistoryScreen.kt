@@ -72,11 +72,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.filetransfer.app.R
+import com.filetransfer.app.core.security.sanitizer.FileRiskAssessment
+import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.domain.model.SessionReceiver
 import com.filetransfer.app.domain.model.SessionReceiverStatus
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
+import com.filetransfer.app.presentation.ui.components.FileRiskWarningDialog
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.ui.components.getFileIcon
 import com.filetransfer.app.presentation.ui.theme.LanBadgeColor
@@ -116,6 +119,26 @@ fun TransferHistoryScreen(
     var folderDialogSession by remember { mutableStateOf<Pair<TransferSession, List<File>>?>(null) }
     var duplicateConfirmTarget by remember { mutableStateOf<DuplicateSaveTarget?>(null) }
     var selectedDetailSession by remember { mutableStateOf<TransferSession?>(null) }
+    var pendingHistoryRisk by remember { mutableStateOf<Pair<File, FileRiskAssessment>?>(null) }
+
+    pendingHistoryRisk?.let { (riskFile, assessment) ->
+        FileRiskWarningDialog(
+            assessment = assessment,
+            onConfirmOpen = {
+                pendingHistoryRisk = null
+                if (activity != null) {
+                    viewModel.openFileSecurely(activity, riskFile) { _, msg ->
+                        if (msg != null) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { pendingHistoryRisk = null }
+        )
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -190,6 +213,32 @@ fun TransferHistoryScreen(
                 ) {
                     CircularProgressIndicator()
                 }
+            } else if (uiState.errorMessage != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.Error,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Chưa tải được lịch sử.",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(onClick = { viewModel.loadHistory() }) {
+                            Text("Thử lại")
+                        }
+                    }
+                }
             } else if (currentList.isEmpty()) {
                 val emptyTitle = if (uiState.selectedTab == HistoryTab.RECEIVED) {
                     stringResource(R.string.history_empty_received)
@@ -248,10 +297,15 @@ fun TransferHistoryScreen(
                                     folderDialogSession = Pair(session, childFiles)
                                 } else {
                                     if (activity != null) {
-                                        viewModel.openFileSecurely(activity, session) { _, msg ->
-                                            if (msg != null) {
-                                                coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(msg)
+                                        val risk = resolvedFile?.let { FileRiskInspector.inspectFile(it) }
+                                        if (resolvedFile != null && risk != null && risk.isRisky) {
+                                            pendingHistoryRisk = Pair(resolvedFile, risk)
+                                        } else {
+                                            viewModel.openFileSecurely(activity, session) { _, msg ->
+                                                if (msg != null) {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.showSnackbar(msg)
+                                                    }
                                                 }
                                             }
                                         }
@@ -262,7 +316,7 @@ fun TransferHistoryScreen(
                                 val resolvedFile = viewModel.resolveSessionFile(context, session)
                                 if (resolvedFile == null || !resolvedFile.exists()) {
                                     coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Không tìm thấy tệp tin nguồn trong ứng dụng")
+                                        snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
                                     }
                                 } else {
                                     coroutineScope.launch {
@@ -394,10 +448,15 @@ fun TransferHistoryScreen(
                                             onClick = {
                                                 folderDialogSession = null
                                                 if (activity != null) {
-                                                    viewModel.openFileSecurely(activity, subFile) { _, msg ->
-                                                        if (msg != null) {
-                                                            coroutineScope.launch {
-                                                                snackbarHostState.showSnackbar(msg)
+                                                    val risk = FileRiskInspector.inspectFile(subFile)
+                                                    if (risk.isRisky) {
+                                                        pendingHistoryRisk = Pair(subFile, risk)
+                                                    } else {
+                                                        viewModel.openFileSecurely(activity, subFile) { _, msg ->
+                                                            if (msg != null) {
+                                                                coroutineScope.launch {
+                                                                    snackbarHostState.showSnackbar(msg)
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -479,14 +538,14 @@ fun TransferHistoryScreen(
                 },
                 title = {
                     Text(
-                        text = "Tệp đã có trong máy",
+                        text = "Lưu thêm bản sao?",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
                     Text(
-                        text = "Tệp \"$fileName\" đã có sẵn trong thư mục Download/filetransfer. Bạn có muốn lưu lần nữa không?",
+                        text = "Tệp \"$fileName\" đã có trong Tải xuống/filetransfer. Bạn có muốn lưu thêm bản sao không?",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -514,7 +573,7 @@ fun TransferHistoryScreen(
                             }
                         }
                     ) {
-                        Text("Lưu lần nữa")
+                        Text("Lưu bản sao")
                     }
                 },
                 dismissButton = {
@@ -699,7 +758,7 @@ private fun HistorySessionCard(
                     }
                     val saveBtnText = when {
                         isFolder -> "Giải nén tệp"
-                        isBatch -> "Lưu tất cả"
+                        isBatch -> "Lưu tất cả vào Tải xuống"
                         else -> stringResource(R.string.history_btn_save_download)
                     }
 
@@ -769,12 +828,12 @@ private fun SessionDetailDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Mã phiên
+                // Mã tham chiếu
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Mã phiên:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Mã tham chiếu:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         text = session.sessionId.take(16) + "...",
                         style = MaterialTheme.typography.bodySmall,
@@ -803,14 +862,14 @@ private fun SessionDetailDialog(
                     )
                 }
 
-                // Kênh & Chiều
+                // Cách kết nối & Chiều
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Kênh & Chiều:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Cách kết nối & Chiều:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        text = "${if (session.channel.isLan) "LAN" else "Relay"} • ${if (session.direction.isSender) "Gửi" else "Nhận"}",
+                        text = "${if (session.channel.isLan) "Wi-Fi nội bộ" else "Qua Internet"} • ${if (session.direction.isSender) "Đã gửi" else "Đã nhận"}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -924,13 +983,13 @@ private fun SessionDetailDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                     val (badgeText, badgeColor) = when (recv.status) {
-                                        SessionReceiverStatus.COMPLETED -> "Hoàn tất" to LanBadgeColor
-                                        SessionReceiverStatus.TRANSFERRING -> "Đang tải" to MaterialTheme.colorScheme.primary
-                                        SessionReceiverStatus.WAITING_APPROVAL -> "Chờ duyệt" to SecurityWarningColor
-                                        SessionReceiverStatus.DISCONNECTED -> "Ngắt kết nối" to MaterialTheme.colorScheme.outline
-                                        SessionReceiverStatus.REJECTED -> "Từ chối" to MaterialTheme.colorScheme.error
-                                        SessionReceiverStatus.REVOKED -> "Đã thu hồi" to MaterialTheme.colorScheme.error
-                                        SessionReceiverStatus.FAILED -> "Lỗi" to MaterialTheme.colorScheme.error
+                                        SessionReceiverStatus.COMPLETED -> "Đã nhận xong" to LanBadgeColor
+                                        SessionReceiverStatus.TRANSFERRING -> "Đang nhận" to MaterialTheme.colorScheme.primary
+                                        SessionReceiverStatus.WAITING_APPROVAL -> "Chờ xác nhận" to SecurityWarningColor
+                                        SessionReceiverStatus.DISCONNECTED -> "Đã mất kết nối" to MaterialTheme.colorScheme.outline
+                                        SessionReceiverStatus.REJECTED -> "Đã từ chối" to MaterialTheme.colorScheme.error
+                                        SessionReceiverStatus.REVOKED -> "Đã dừng gửi" to MaterialTheme.colorScheme.error
+                                        SessionReceiverStatus.FAILED -> "Không gửi được" to MaterialTheme.colorScheme.error
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(4.dp),

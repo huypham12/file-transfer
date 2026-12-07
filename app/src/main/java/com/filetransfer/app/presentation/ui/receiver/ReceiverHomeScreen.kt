@@ -54,9 +54,11 @@ import androidx.compose.ui.unit.sp
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkConfig
+import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.core.storage.saf.StorageDirectoryManager
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
+import com.filetransfer.app.presentation.ui.components.FileRiskBanner
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.viewmodel.ReceiverConnectionState
 import com.filetransfer.app.presentation.viewmodel.ReceiverViewModel
@@ -216,7 +218,13 @@ fun ReceiverHomeScreen(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            val activeError = uiState.errorResId?.let { stringResource(it) } ?: uiState.errorMessage
+            val activeError = uiState.errorResId?.let { resId ->
+                if (resId == R.string.err_unknown) {
+                    stringResource(resId, uiState.errorMessage ?: "")
+                } else {
+                    stringResource(resId)
+                }
+            } ?: uiState.errorMessage
             if (activeError != null) {
                 ErrorBanner(
                     message = activeError,
@@ -247,7 +255,7 @@ fun ReceiverHomeScreen(
                         val isBatch = payload?.transferType == TransferType.BATCH_FILES || (payload != null && payload.itemCount > 1)
                         Icon(
                             imageVector = if (isBatch) Icons.Default.FolderZip else Icons.Default.InsertDriveFile,
-                            contentDescription = "File Type",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
                                 .padding(12.dp)
@@ -256,18 +264,27 @@ fun ReceiverHomeScreen(
                     }
                     Spacer(modifier = Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        val displayName = if (payload != null && payload.itemCount > 1) {
-                            stringResource(R.string.receiver_batch_files, payload.itemCount)
-                        } else if (payload?.transferType == TransferType.BATCH_FILES) {
-                            stringResource(R.string.receiver_batch_files, 1)
-                        } else {
-                            stringResource(R.string.receiver_single_file)
+                        val displayName = when {
+                            payload != null && payload.itemCount > 1 -> {
+                                val firstFile = payload.fileName.takeIf { it.isNotBlank() }
+                                if (firstFile != null) "${payload.itemCount} tệp ($firstFile…)" else "${payload.itemCount} tệp"
+                            }
+                            payload != null && payload.fileName.isNotBlank() -> payload.fileName
+                            else -> "Tệp được chia sẻ"
                         }
                         Text(
                             text = displayName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        if (payload != null && payload.senderDeviceModel.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Thiết bị gửi: ${payload.senderDeviceModel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = stringResource(R.string.label_file_size, formatFileSize(payload?.totalBytes ?: 0L)),
@@ -277,6 +294,14 @@ fun ReceiverHomeScreen(
                         )
                     }
                 }
+            }
+
+            // Cảnh báo đỏ nếu tên tệp trong QR thuộc nhóm thực thi / cài đặt rủi ro cao
+            val previewRisk = payload?.fileName?.takeIf { it.isNotBlank() }?.let {
+                FileRiskInspector.inspectFileName(it)
+            }
+            if (previewRisk != null && previewRisk.isRisky) {
+                FileRiskBanner(assessment = previewRisk)
             }
 
             // Card Đo đạc bộ nhớ máy nhận (StatFs)
@@ -313,8 +338,14 @@ fun ReceiverHomeScreen(
                             color = if (isSufficient) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onErrorContainer
                         )
                         Spacer(modifier = Modifier.height(2.dp))
+                        val storageDetailText = if (isSufficient) {
+                            stringResource(R.string.storage_free_info, formatFileSize(uiState.availableBytes), formatFileSize(payload?.totalBytes ?: 0L))
+                        } else {
+                            val shortfallText = if (uiState.shortfallBytes > 0L) formatFileSize(uiState.shortfallBytes) else formatFileSize(payload?.totalBytes ?: 0L)
+                            "Còn trống ${formatFileSize(uiState.availableBytes)}. Giải phóng thêm $shortfallText rồi thử lại."
+                        }
                         Text(
-                            text = stringResource(R.string.storage_free_info, formatFileSize(uiState.availableBytes), formatFileSize(payload?.totalBytes ?: 0L)),
+                            text = storageDetailText,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isSufficient) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f)
                         )
@@ -347,9 +378,14 @@ fun ReceiverHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(stringResource(R.string.label_channel_type), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Kết nối dự kiến:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val channelDisplayText = if (payload?.channel == com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE) {
+                            "Qua Internet (Máy chủ trung chuyển)"
+                        } else {
+                            "Cùng mạng Wi-Fi (Trực tiếp)"
+                        }
                         Text(
-                            text = stringResource(R.string.channel_wifi_lan),
+                            text = channelDisplayText,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -359,12 +395,11 @@ fun ReceiverHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(stringResource(R.string.label_host), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Thiết bị gửi:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = "${payload?.senderIp ?: NetworkConfig.DEFAULT_FALLBACK_IP}:${payload?.senderPort ?: NetworkConfig.DEFAULT_LAN_PORT}",
+                            text = payload?.senderDeviceModel?.ifBlank { "Thiết bị gửi" } ?: "Thiết bị gửi",
                             style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
@@ -372,11 +407,11 @@ fun ReceiverHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(stringResource(R.string.label_session_token), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Số lượng:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = "${payload?.sessionToken?.take(16)}...",
+                            text = "${payload?.itemCount ?: 1} tệp • ${formatFileSize(payload?.totalBytes ?: 0L)}",
                             style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
