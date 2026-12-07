@@ -442,12 +442,12 @@ class TransferViewModel(
                         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         bio.authenticate(
                             activity = activity,
-                            title = "Xác thực mở tài liệu bảo mật",
-                            subtitle = "Vui lòng xác thực vân tay hoặc mã khóa để mở tệp ${file.name}",
-                            negativeButtonText = "Hủy bỏ",
+                            title = "Xác nhận để mở tệp",
+                            subtitle = "Dùng vân tay hoặc mã khóa màn hình để mở ${file.name}.",
+                            negativeButtonText = "Hủy",
                             onSuccess = { deferred.complete(true) },
                             onError = { _, errString -> deferred.completeExceptionally(SecurityException(errString)) },
-                            onFailed = { deferred.completeExceptionally(SecurityException("Xác thực không trùng khớp")) }
+                            onFailed = { deferred.completeExceptionally(SecurityException("Chưa xác nhận được")) }
                         )
                         deferred.await()
                     }
@@ -470,17 +470,17 @@ class TransferViewModel(
                     onResult(true, feedbackMsg)
                 }.onFailure { err ->
                     val userFriendlyMsg = if (err.message?.contains("0x401") == true) {
-                        "Xác thực danh tính không thành công hoặc đã bị hủy"
+                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
                     } else {
-                        err.message ?: "Không thể mở tệp tin an toàn"
+                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                     }
                     onResult(false, userFriendlyMsg)
                 }
             } catch (e: Exception) {
                 val userFriendlyMsg = if (e.message?.contains("0x401") == true) {
-                    "Xác thực danh tính không thành công hoặc đã bị hủy"
+                    "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
                 } else {
-                    e.message ?: "Không thể mở tệp tin an toàn"
+                    "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                 }
                 onResult(false, userFriendlyMsg)
             }
@@ -539,11 +539,11 @@ class TransferViewModel(
                             exportFeedbackMessage = "Đã lưu an toàn vào $path"
                         )
                     }
-                }.onFailure { err ->
+                }.onFailure {
                     _uiState.update {
                         it.copy(
                             singleFileStorageState = FileStorageState.SANDBOX_ONLY,
-                            exportFeedbackMessage = "Lỗi khi lưu tệp: ${err.message}"
+                            exportFeedbackMessage = "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại."
                         )
                     }
                 }
@@ -596,8 +596,8 @@ class TransferViewModel(
                         showSingleDuplicateDialog = false,
                         duplicateFileToConfirm = null,
                         exportFeedbackMessage = result.fold(
-                            onSuccess = { "Đã lưu ${item.name} vào Downloads" },
-                            onFailure = { "Lỗi lưu ${item.name}: ${it.message}" }
+                            onSuccess = { "Đã lưu ${item.name} vào Tải xuống" },
+                            onFailure = { "Chưa lưu được ${item.name}. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại." }
                         )
                     )
                 }
@@ -662,13 +662,21 @@ class TransferViewModel(
             }
 
             withContext(Dispatchers.Main) {
+                val totalToExport = filesToExport.size
+                val failedCount = (totalToExport - successCount).coerceAtLeast(0)
+                val feedback = when {
+                    totalToExport == 0 -> "Không có tệp mới nào cần lưu"
+                    failedCount == 0 -> "Đã lưu $successCount tệp vào Tải xuống/filetransfer"
+                    successCount == 0 -> "Chưa lưu được $failedCount tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại."
+                    else -> "Đã lưu $successCount/$totalToExport tệp. $failedCount tệp chưa lưu được. Thử lưu lại các tệp đó."
+                }
                 _uiState.update {
                     it.copy(
                         showBatchDuplicateDialog = false,
                         pendingBatchDuplicates = emptyList(),
                         cleanableBytes = totalExportedBytes,
                         showCleanupSuggestionDialog = (successCount > 0),
-                        exportFeedbackMessage = "Đã lưu thành công $successCount/${filesToExport.size} tệp vào Downloads"
+                        exportFeedbackMessage = feedback
                     )
                 }
             }
@@ -685,39 +693,54 @@ class TransferViewModel(
 
             if (state.isDirectoryOrBatch) {
                 val savedItems = state.receivedFileList.filter { it.storageState == FileStorageState.SAVED_TO_PUBLIC }
+                var failedCount = 0
                 for (item in savedItems) {
                     val f = File(item.absolutePath)
-                    if (f.exists()) {
-                        SafeFileDeleter.wipeAndSanitizeFile(f)
+                    if (!f.exists() || SafeFileDeleter.wipeAndSanitizeFile(f)) {
                         cleanedCount++
+                    } else {
+                        failedCount++
                     }
                 }
                 withContext(Dispatchers.Main) {
                     _uiState.update { s ->
-                        val updated = s.receivedFileList.map {
-                            if (it.storageState == FileStorageState.SAVED_TO_PUBLIC) it.copy(storageState = FileStorageState.SANDBOX_CLEANED) else it
+                        val updated = s.receivedFileList.map { item ->
+                            val f = File(item.absolutePath)
+                            if (item.storageState == FileStorageState.SAVED_TO_PUBLIC && !f.exists()) {
+                                item.copy(storageState = FileStorageState.SANDBOX_CLEANED)
+                            } else {
+                                item
+                            }
+                        }
+                        val feedback = when {
+                            failedCount == 0 && cleanedCount > 0 -> "Đã xóa $cleanedCount bản trong ứng dụng"
+                            failedCount > 0 && cleanedCount > 0 -> "Đã xóa $cleanedCount bản. Chưa xóa được $failedCount bản trong ứng dụng. Thử lại."
+                            failedCount > 0 -> "Chưa xóa được $failedCount bản trong ứng dụng. Thử lại."
+                            else -> "Không có bản nào trong ứng dụng cần xóa"
                         }
                         s.copy(
                             receivedFileList = updated,
                             showCleanupSuggestionDialog = false,
-                            cleanableBytes = 0L,
-                            exportFeedbackMessage = "Đã giải phóng bộ nhớ cho $cleanedCount tệp trong ứng dụng"
+                            cleanableBytes = if (failedCount == 0) 0L else s.cleanableBytes,
+                            exportFeedbackMessage = feedback
                         )
                     }
                 }
             } else {
                 val filePath = state.completedFilePath
                 val targetFile = if (!filePath.isNullOrBlank()) File(filePath) else File(context.filesDir, "${com.filetransfer.app.core.constant.AppConstants.StorageDirectory.TRANSFERS}/${com.filetransfer.app.core.constant.AppConstants.StorageDirectory.COMPLETED}/${state.fileName}")
-                if (targetFile.exists()) {
-                    SafeFileDeleter.wipeAndSanitizeFile(targetFile)
-                }
+                val deleted = !targetFile.exists() || SafeFileDeleter.wipeAndSanitizeFile(targetFile)
                 withContext(Dispatchers.Main) {
                     _uiState.update {
                         it.copy(
-                            singleFileStorageState = FileStorageState.SANDBOX_CLEANED,
+                            singleFileStorageState = if (deleted) FileStorageState.SANDBOX_CLEANED else it.singleFileStorageState,
                             showCleanupSuggestionDialog = false,
-                            cleanableBytes = 0L,
-                            exportFeedbackMessage = "Đã giải phóng bộ nhớ bản sao tạm trong ứng dụng"
+                            cleanableBytes = if (deleted) 0L else it.cleanableBytes,
+                            exportFeedbackMessage = if (deleted) {
+                                "Đã xóa bản trong ứng dụng"
+                            } else {
+                                "Chưa xóa được bản trong ứng dụng. Thử lại."
+                            }
                         )
                     }
                 }
@@ -745,9 +768,9 @@ class TransferViewModel(
                     val result = exporter.exportFolder(file)
                     withContext(Dispatchers.Main) {
                         result.onSuccess { count ->
-                            onResult(true, "Đã lưu $count tệp vào Downloads/filetransfer/${file.name}")
-                        }.onFailure { err ->
-                            onResult(false, "Lỗi khi lưu tệp vào Downloads: ${err.message}")
+                            onResult(true, "Đã lưu $count tệp vào Tải xuống/filetransfer/${file.name}")
+                        }.onFailure {
+                            onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                         }
                     }
                 } else {
@@ -755,14 +778,14 @@ class TransferViewModel(
                     withContext(Dispatchers.Main) {
                         result.onSuccess { path ->
                             onResult(true, "Đã lưu vào $path")
-                        }.onFailure { err ->
-                            onResult(false, "Lỗi khi lưu tệp: ${err.message}")
+                        }.onFailure {
+                            onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                         }
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    onResult(false, "Lỗi khi lưu tệp: ${e.message}")
+                    onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                 }
             }
         }

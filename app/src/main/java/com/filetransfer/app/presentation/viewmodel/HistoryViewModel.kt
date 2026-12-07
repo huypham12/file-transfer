@@ -132,7 +132,7 @@ class HistoryViewModel(
     ) {
         val file = resolveSessionFile(activity, session)
         if (file == null || !file.exists()) {
-            onResult(false, "Không tìm thấy tệp tin trên bộ nhớ thiết bị")
+            onResult(false, "Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
             return
         }
         openFileSecurely(activity, file, onResult)
@@ -147,7 +147,7 @@ class HistoryViewModel(
         onResult: (Boolean, String?) -> Unit
     ) {
         if (!file.exists()) {
-            onResult(false, "Không tìm thấy tệp tin trên bộ nhớ thiết bị")
+            onResult(false, "Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
             return
         }
 
@@ -177,12 +177,12 @@ class HistoryViewModel(
                         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         bio.authenticate(
                             activity = activity,
-                            title = "Xác thực mở tài liệu bảo mật",
-                            subtitle = "Vui lòng xác thực vân tay hoặc mã khóa để mở tệp ${file.name}",
-                            negativeButtonText = "Hủy bỏ",
+                            title = "Xác nhận để mở tệp",
+                            subtitle = "Dùng vân tay hoặc mã khóa màn hình để mở ${file.name}.",
+                            negativeButtonText = "Hủy",
                             onSuccess = { deferred.complete(true) },
                             onError = { _, errString -> deferred.completeExceptionally(SecurityException(errString)) },
-                            onFailed = { deferred.completeExceptionally(SecurityException("Xác thực không trùng khớp")) }
+                            onFailed = { deferred.completeExceptionally(SecurityException("Chưa xác nhận được")) }
                         )
                         deferred.await()
                     }
@@ -205,17 +205,17 @@ class HistoryViewModel(
                     onResult(true, feedbackMsg)
                 }.onFailure { err ->
                     val userFriendlyMsg = if (err.message?.contains("0x401") == true) {
-                        "Xác thực danh tính không thành công hoặc đã bị hủy"
+                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
                     } else {
-                        err.message ?: "Không thể mở tệp"
+                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                     }
                     onResult(false, userFriendlyMsg)
                 }
             } catch (e: Exception) {
                 val userFriendlyMsg = if (e.message?.contains("0x401") == true) {
-                    "Xác thực danh tính không thành công hoặc đã bị hủy"
+                    "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
                 } else {
-                    e.message ?: "Không thể mở tệp"
+                    "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                 }
                 onResult(false, userFriendlyMsg)
             }
@@ -233,7 +233,7 @@ class HistoryViewModel(
     ) {
         val file = resolveSessionFile(context, session)
         if (file == null || !file.exists()) {
-            onResult(false, "Không tìm thấy tệp tin nguồn")
+            onResult(false, "Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
             return
         }
 
@@ -244,9 +244,9 @@ class HistoryViewModel(
                     val result = exporter.exportFolder(file)
                     withContext(Dispatchers.Main) {
                         result.onSuccess { count ->
-                            onResult(true, "Đã lưu $count tệp vào Downloads/filetransfer/${file.name}")
-                        }.onFailure { err ->
-                            onResult(false, "Lỗi khi lưu tệp vào Downloads: ${err.message}")
+                            onResult(true, "Đã lưu $count tệp vào Tải xuống/filetransfer/${file.name}")
+                        }.onFailure {
+                            onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                         }
                     }
                 } else {
@@ -256,14 +256,14 @@ class HistoryViewModel(
                         result.onSuccess { path ->
                             val msg = if (alreadyExisted) "Đã lưu thêm bản sao tại $path" else "Đã lưu tệp vào $path"
                             onResult(true, msg)
-                        }.onFailure { err ->
-                            onResult(false, "Lỗi khi lưu tệp: ${err.message}")
+                        }.onFailure {
+                            onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                         }
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    onResult(false, "Lỗi khi lưu tệp: ${e.message}")
+                    onResult(false, "Chưa lưu được tệp. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                 }
             }
         }
@@ -287,7 +287,7 @@ class HistoryViewModel(
         onResult: (Boolean, String?) -> Unit
     ) {
         if (!childFile.exists()) {
-            onResult(false, "Tệp nguồn không tồn tại")
+            onResult(false, "Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
             return
         }
 
@@ -299,8 +299,8 @@ class HistoryViewModel(
                 result.onSuccess { path ->
                     val msg = if (alreadyExisted) "Đã lưu thêm bản sao ${childFile.name} tại $path" else "Đã lưu ${childFile.name} vào $path"
                     onResult(true, msg)
-                }.onFailure { err ->
-                    onResult(false, "Lỗi khi lưu tệp: ${err.message}")
+                }.onFailure {
+                    onResult(false, "Chưa lưu được ${childFile.name}. Kiểm tra dung lượng và quyền lưu tệp rồi thử lại.")
                 }
             }
         }

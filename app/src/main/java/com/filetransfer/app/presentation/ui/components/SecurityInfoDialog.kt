@@ -59,7 +59,9 @@ fun SecurityInfoDialog(
     val context = LocalContext.current
     val prefsManager = remember { AppPreferencesManager.getInstance(context) }
     val requireBiometric by prefsManager.requireBiometricForOpen.collectAsState()
-    val canAuth = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context).canAuthenticate() }
+    val bioManager = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context) }
+    val canAuth = remember { bioManager.canAuthenticate() }
+    val bioStatusEnum = remember { bioManager.getBiometricStatus() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -93,55 +95,65 @@ fun SecurityInfoDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // 1. Bảo vệ danh tính thiết bị
+                // 1. Khóa nhận diện thiết bị
                 SecurityItemCard(
                     icon = Icons.Default.Key,
-                    title = "Bảo vệ danh tính thiết bị",
-                    status = "Đang bảo vệ",
+                    title = "Khóa nhận diện thiết bị",
+                    status = "Đang bật",
                     isHighlight = true,
-                    description = "Thông tin xác thực của máy được lưu trữ trong vùng bảo mật của hệ điều hành, ngăn chặn nguy cơ bị trích xuất hoặc giả mạo."
+                    description = "Android quản lý và bảo vệ khóa dùng để nhận diện thiết bị."
                 )
 
-                // 2. Bảo vệ khi truyền
+                // 2. Bảo vệ tệp khi truyền
                 SecurityItemCard(
                     icon = Icons.Default.Lock,
                     title = "Bảo vệ tệp khi truyền",
                     status = "Mã hóa đầu cuối",
                     isHighlight = true,
-                    description = "Dữ liệu được mã hóa trực tiếp giữa hai thiết bị. Máy chủ trung gian hoàn toàn không thể đọc và không lưu trữ nội dung tệp của bạn."
+                    description = "Nội dung tệp được mã hóa giữa thiết bị gửi và nhận. Máy chủ chỉ chuyển tiếp dữ liệu đã mã hóa, không lưu tệp để tải lại sau."
                 )
 
-                // 3. Bảo vệ lưu trữ
+                // 3. Lịch sử chia sẻ được mã hóa
                 SecurityItemCard(
                     icon = Icons.Default.Storage,
-                    title = "Bảo vệ dữ liệu trên máy",
+                    title = "Lịch sử chia sẻ được mã hóa",
                     status = "Đã mã hóa",
                     isHighlight = true,
-                    description = "Lịch sử chia sẻ và dữ liệu cục bộ được mã hóa an toàn, hạn chế tối đa nguy cơ bị truy cập trái phép khi thiết bị bị thất lạc."
+                    description = "Lịch sử chia sẻ và nhật ký hoạt động được mã hóa. Tính năng này không mã hóa tệp đã nhận hoặc bản lưu trong Tải xuống."
                 )
 
-                // 4. Khóa mở tệp bằng sinh trắc học
+                // 4. Xác nhận khi mở tệp
                 val (bioStatus, bioHighlight, bioDesc) = when {
                     canAuth && requireBiometric -> Triple(
                         "Đang bật",
                         true,
-                        "Yêu cầu quét vân tay hoặc mã khóa máy trước khi mở các tệp tin đã nhận nhằm bảo vệ sự riêng tư."
+                        "Dùng vân tay hoặc mã khóa màn hình để mở tệp trong FileTransfer. Không áp dụng cho bản đã lưu vào Tải xuống."
                     )
                     canAuth && !requireBiometric -> Triple(
-                        "Chưa kích hoạt",
+                        "Đang tắt",
                         false,
-                        "Bạn có thể kích hoạt tính năng khóa mở tệp trong mục Cài đặt & Giao diện."
+                        "Bật xác nhận khi mở tệp trong Cài đặt."
+                    )
+                    bioStatusEnum == com.filetransfer.app.core.security.biometric.BiometricStatus.NO_HARDWARE -> Triple(
+                        "Không hỗ trợ",
+                        false,
+                        "Thiết bị này không có phần cứng hỗ trợ xác nhận bằng khóa bảo mật."
+                    )
+                    bioStatusEnum == com.filetransfer.app.core.security.biometric.BiometricStatus.HW_UNAVAILABLE -> Triple(
+                        "Tạm không khả dụng",
+                        false,
+                        "Tính năng xác nhận bằng vân tay hoặc khóa màn hình hiện tạm thời không khả dụng."
                     )
                     else -> Triple(
                         "Chưa thiết lập khóa máy",
                         false,
-                        "Thiết bị chưa có mã PIN hoặc vân tay bảo vệ màn hình khóa. Cần cài đặt khóa màn hình để kích hoạt."
+                        "Thiết bị chưa cài đặt mã PIN hoặc vân tay bảo vệ màn hình khóa. Cần cài đặt khóa màn hình để kích hoạt."
                     )
                 }
 
                 SecurityItemCard(
                     icon = Icons.Default.Fingerprint,
-                    title = "Khóa mở tệp an toàn",
+                    title = "Xác nhận khi mở tệp",
                     status = bioStatus,
                     isHighlight = bioHighlight,
                     description = bioDesc

@@ -63,12 +63,12 @@ class OpenFileSecurelyUseCase(
         }
 
         val (eventType, details) = if (file.isDirectory) {
-            AuditEventType.FILE_OPENED to "Đã mở thư mục tệp tin an toàn"
+            AuditEventType.FILE_OPENED to "Đã xác nhận quyền mở thư mục"
         } else {
             if (requireBiometric) {
-                AuditEventType.BIOMETRIC_AUTHENTICATED to "Đã xác thực thành công và mở tệp an toàn"
+                AuditEventType.BIOMETRIC_AUTHENTICATED to "Đã xác nhận quyền mở tệp"
             } else {
-                AuditEventType.FILE_OPENED to "Đã mở tệp tin an toàn"
+                AuditEventType.FILE_OPENED to "Đã xác nhận quyền mở tệp"
             }
         }
         logAudit(file.name, eventType, AuditSeverity.INFO, details)

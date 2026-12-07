@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.ui.components
+package com.filetransfer.app.presentation.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +83,13 @@ fun EnterCodeBottomSheet(
                 validationError = null
             }.onFailure { error ->
                 validatedPayload = null
-                validationError = error.message ?: "Mã chia sẻ không đúng định dạng hoặc đã hết hạn"
+                validationError = when (error) {
+                    is com.filetransfer.app.domain.model.DomainError.SessionExpired ->
+                        "Mã đã hết hạn. Nhờ người gửi tạo mã mới."
+                    is com.filetransfer.app.domain.model.DomainError.InvalidCredential ->
+                        "Không xác minh được mã. Lấy lại mã trực tiếp từ người gửi."
+                    else -> "Không đọc được mã. Dán đầy đủ mã từ người gửi."
+                }
             }
         } else {
             validatedPayload = null
@@ -193,7 +199,7 @@ fun EnterCodeBottomSheet(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Mã chia sẻ hợp lệ! Sẵn sàng nhận tệp:",
+                                text = "Mã hợp lệ. Kiểm tra tệp trước khi nhận.",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -237,9 +243,12 @@ fun EnterCodeBottomSheet(
                         }
 
                         // Thời gian hết hạn
-                        val remainingSec = ((payload.expiresAt - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+                        val expireTimeText = remember(payload.expiresAt) {
+                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date(payload.expiresAt))
+                        }
                         Text(
-                            text = "Thời hạn còn lại: %02d:%02d".format(remainingSec / 60, remainingSec % 60),
+                            text = "Mã hết hạn lúc $expireTimeText",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.primary
@@ -300,7 +309,7 @@ fun EnterCodeBottomSheet(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.btn_accept_download),
+                        text = "Xem tệp",
                         fontWeight = FontWeight.Bold
                     )
                 }

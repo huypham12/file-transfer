@@ -1,130 +1,123 @@
 <resources>
-    <string name="app_name">filetransfer</string>
-    <string name="title_share_target">filetransfer - Chia sẻ tệp tin</string>
-    <string name="notification_channel_transfer_name">Tiến trình truyền tệp</string>
-    <string name="notification_channel_transfer_desc">Hiển thị tiến độ truyền tải tệp tin P2P và Relay thời gian thực</string>
-    <string name="notification_channel_events_name">Thông báo hoàn tất &amp; Sự kiện</string>
-    <string name="notification_channel_events_desc">Thông báo sự kiện hoàn tất hoặc lỗi truyền tệp</string>
-    <string name="notification_completed_title">Truyền tệp hoàn tất: %1$s</string>
-    <string name="notification_completed_content">Đã nhận %1$s • SHA-256: %2$s…</string>
-    <string name="notification_error_title">Lỗi truyền tệp: %1$s</string>
-    <string name="notification_error_content">[%1$s] %2$s</string>
+    <string name="app_name">FileTransfer</string>
+    <string name="title_share_target">FileTransfer – Gửi tệp</string>
+    <string name="notification_channel_transfer_name">Tiến độ truyền tệp</string>
+    <string name="notification_channel_transfer_desc">Theo dõi tiến độ gửi và nhận tệp.</string>
+    <string name="notification_channel_events_name">Kết quả truyền tệp</string>
+    <string name="notification_channel_events_desc">Thông báo khi gửi, nhận hoàn tất hoặc có lỗi.</string>
+    <string name="notification_completed_title">Đã nhận xong: %1$s</string>
+    <string name="notification_completed_content">Đã nhận %1$s. Mở ứng dụng để xem tệp.</string>
+    <string name="notification_error_title">Không nhận được: %1$s</string>
+    <string name="notification_error_content">%1$s</string>
     <string name="action_pause">Tạm dừng</string>
     <string name="action_resume">Tiếp tục</string>
     <string name="action_cancel">Hủy</string>
 
-    <!-- Security Info Dialog -->
-    <string name="security_dialog_title">Trung tâm An ninh &amp; Thiết bị</string>
-    <string name="security_dialog_keystore">Android Keystore</string>
-    <string name="security_dialog_biometric">Xác thực Sinh trắc học</string>
-    <string name="security_dialog_e2ee">Mã hóa Đầu cuối (E2EE)</string>
-    <string name="security_dialog_fingerprint">Vân tay Thiết bị</string>
-    <string name="security_dialog_btn_close">Đóng</string>
+    <!-- (Đã chuyển nội dung bảo mật sang SecurityInfoDialog) -->
 
     <!-- ========================================================================= -->
     <!-- BẢNG MÃ LỖI CHUẨN HÓA (DOMAIN ERROR LOCALIZED MESSAGES)                   -->
     <!-- ========================================================================= -->
-    <string name="err_0x101_invalid_credential">Phiên chia sẻ hoặc token xác thực không hợp lệ.</string>
-    <string name="err_0x102_device_rejected">Người gửi đã từ chối yêu cầu kết nối thiết bị.</string>
-    <string name="err_0x103_session_expired">Mã chia sẻ đã hết hạn hiệu lực. Vui lòng tạo mã mới.</string>
-    <string name="err_0x104_invalid_role">Quyền hạn thiết bị không hợp lệ cho thao tác này.</string>
-    <string name="err_0x105_session_full">Phiên chia sẻ đã đạt giới hạn tối đa thiết bị cho phép. Vui lòng tạo phiên mới hoặc chờ người gửi giải phóng slot.</string>
-    <string name="err_0x201_relay_unavailable">Không thể kết nối tới máy chủ Relay trung chuyển.</string>
-    <string name="err_0x202_server_timeout">Quá thời gian chờ phản hồi từ thiết bị đối tác.</string>
-    <string name="err_0x203_bind_error">Không thể mở cổng mạng để lắng nghe kết nối.</string>
-    <string name="err_0x301_checksum_mismatch">Lỗi kiểm tra toàn vẹn: Tệp tải về bị sai lệch mã băm SHA-256.</string>
-    <string name="err_0x302_insufficient_storage">Thiết bị không đủ bộ nhớ trống để tải tệp an toàn.</string>
-    <string name="err_0x303_relay_busy">Máy chủ Relay đang bận phục vụ thiết bị khác (chế độ thử nghiệm 1-1). Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung Wi-Fi (LAN) để truyền tốc độ cao.</string>
-    <string name="err_0x304_crypto_malformed">Gói tin mã hóa bị sai định dạng hoặc bị cắt cụt trên đường truyền.</string>
-    <string name="err_0x305_crypto_tampered">Phát hiện can thiệp dữ liệu trái phép (Sai xác thực AEAD Tag). Phiên tải đã bị hủy an toàn.</string>
-    <string name="err_0x401_biometric_failed">Xác thực sinh trắc học không thành công hoặc bị hủy.</string>
-    <string name="err_unknown">Đã xảy ra lỗi không xác định: %1$s</string>
+    <string name="err_0x101_invalid_credential">Không xác minh được mã. Lấy lại mã trực tiếp từ người gửi rồi thử lại.</string>
+    <string name="err_0x102_device_rejected">Người gửi đã từ chối yêu cầu nhận tệp. Liên hệ người gửi nếu bạn vẫn muốn nhận.</string>
+    <string name="err_0x103_session_expired">Mã nhận tệp đã hết hạn. Nhờ người gửi tạo mã mới.</string>
+    <string name="err_0x104_invalid_role">Chưa thể thực hiện thao tác này. Quay lại và thử kết nối bằng mã nhận tệp mới.</string>
+    <string name="err_0x105_session_full">Đã đạt giới hạn thiết bị nhận. Nhờ người gửi kiểm tra danh sách thiết bị hoặc tạo mã mới.</string>
+    <string name="err_0x201_relay_unavailable">Chưa thể nhận tệp qua Internet. Kiểm tra kết nối mạng rồi thử lại, hoặc kết nối hai thiết bị với cùng mạng Wi-Fi.</string>
+    <string name="err_0x202_server_timeout">Thiết bị gửi chưa phản hồi. Kiểm tra thiết bị gửi còn đang chia sẻ rồi thử lại.</string>
+    <string name="err_0x203_bind_error">Chưa kết nối được qua mạng này. Kiểm tra lại kết nối trên hai thiết bị rồi thử lại.</string>
+    <string name="err_0x301_checksum_mismatch">Tệp nhận được không khớp. Hãy nhận lại tệp.</string>
+    <string name="err_0x302_insufficient_storage">Không đủ dung lượng để nhận tệp. Giải phóng thêm bộ nhớ rồi thử lại.</string>
+    <string name="err_0x303_relay_busy">Đang có thiết bị khác nhận qua Internet. Chờ thiết bị đó nhận xong rồi thử lại, hoặc kết nối hai máy với cùng Wi-Fi để nhận trực tiếp.</string>
+    <string name="err_0x304_crypto_malformed">Không đọc được dữ liệu nhận từ thiết bị gửi. Thử kết nối lại bằng mã mới.</string>
+    <string name="err_0x305_crypto_tampered">Không xác minh được dữ liệu. Đã dừng nhận tệp. Kiểm tra thiết bị gửi và lấy mã mới để thử lại.</string>
+    <string name="err_0x401_biometric_failed">Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình.</string>
+    <string name="err_unknown">Chưa thể hoàn tất thao tác. Hãy thử lại.</string>
 
     <!-- ========================================================================= -->
     <!-- NÚT BẤM & HÀNH ĐỘNG GIAO DIỆN (UI BUTTONS & ACTIONS)                      -->
     <!-- ========================================================================= -->
     <string name="btn_select_file">Chọn tệp</string>
     <string name="action_continue">Tiếp tục</string>
-    <string name="btn_accept">Chấp nhận</string>
+    <string name="btn_accept">Cho phép</string>
     <string name="btn_reject">Từ chối</string>
     <string name="btn_close">Đóng</string>
-    <string name="btn_grant_camera">Cấp quyền Camera</string>
+    <string name="btn_grant_camera">Cho phép dùng camera</string>
     <string name="btn_manual_code">Nhập mã nhận tệp (Không cần Camera)</string>
-    <string name="btn_confirm_cancel">Hủy phiên</string>
-    <string name="btn_keep_transfer">Không</string>
-    <string name="btn_return_home">Quay về Màn hình chính</string>
-    <string name="btn_paste_clipboard">Dán từ bộ nhớ tạm (Clipboard)</string>
+    <string name="btn_confirm_cancel">Hủy nhận tệp</string>
+    <string name="btn_keep_transfer">Tiếp tục nhận</string>
+    <string name="btn_return_home">Về màn hình chính</string>
+    <string name="btn_paste_clipboard">Dán mã</string>
 
     <!-- ========================================================================= -->
     <!-- TIÊU ĐỀ MÀN HÌNH & THÔNG BÁO (SCREEN TITLES & PROMPTS)                    -->
     <!-- ========================================================================= -->
-    <string name="title_sender_home">Phát chia sẻ tệp (1-N)</string>
+    <string name="title_sender_home">Gửi tệp</string>
     <string name="title_receiver_home">Chuẩn bị nhận tệp</string>
-    <string name="title_qr_display">Mã QR phiên phát 1-N</string>
-    <string name="title_transfer_progress">Tiến trình truyền tệp P2P</string>
+    <string name="title_qr_display">Mã nhận tệp</string>
+    <string name="title_transfer_progress">Tiến độ truyền tệp</string>
     <string name="title_audit_log">Nhật ký hoạt động</string>
-    <string name="subtitle_audit_log">Theo dõi các hoạt động gửi, nhận và bảo vệ tệp của bạn</string>
-    <string name="dialog_cancel_title">Xác nhận hủy phiên</string>
-    <string name="dialog_cancel_message">Bạn có chắc chắn muốn hủy phiên truyền này không? Toàn bộ tệp tạm dở dang sẽ được tiêu hủy an toàn.</string>
+    <string name="dialog_cancel_title">Hủy nhận tệp?</string>
+    <string name="dialog_cancel_message">Tệp chưa nhận xong sẽ không dùng được. Nếu hủy, bạn cần nhận lại để tiếp tục.</string>
     <string name="msg_select_file_required">Vui lòng chọn ít nhất một tệp tin để chia sẻ.</string>
-    <string name="msg_qr_expired">Mã QR đã hết hạn hiệu lực. Vui lòng tạo phiên mới.</string>
-    <string name="msg_storage_insufficient">Thiết bị không đủ bộ nhớ trống để tải tệp.</string>
+    <string name="msg_qr_expired">Mã đã hết hạn. Tạo mã mới để chia sẻ tiếp.</string>
+    <string name="msg_storage_insufficient">Không đủ dung lượng để nhận tệp. Giải phóng thêm bộ nhớ rồi thử lại.</string>
     <string name="msg_connecting">Đang kết nối...</string>
     <string name="msg_biometric_prompt_title">Xác thực vân tay để mở tệp</string>
     <string name="placeholder_search_events">Tìm kiếm sự kiện, tên tệp, thiết bị...</string>
-    <string name="label_share_code">Mã chia sẻ (filetransfer://...)</string>
+    <string name="label_share_code">Mã nhận tệp</string>
     <string name="placeholder_share_code">Dán toàn bộ tin nhắn hoặc mã nhận được</string>
-    <string name="tag_lan_p2p">[LAN P2P]</string>
-    <string name="tag_internet_e2ee">[Internet E2EE]</string>
-    <string name="status_paused_format">Đang tạm dừng: %1$s / %2$s (%3$d%%)</string>
+    <string name="tag_lan_p2p">[Wi-Fi]</string>
+    <string name="tag_internet_e2ee">[Internet]</string>
+    <string name="status_paused_format">Đã tạm dừng: %1$s / %2$s (%3$d%%)</string>
     <string name="status_progress_format">%1$s • %2$s / %3$s (%4$d%%)</string>
 
     <!-- ========================================================================= -->
     <!-- PHÁT CHIA SẺ & MÃ QR (SENDER & QR DISPLAY)                                -->
     <!-- ========================================================================= -->
-    <string name="sender_btn_start_sharing">Bắt đầu phát (Tạo mã QR)</string>
+    <string name="sender_btn_start_sharing">Tạo mã nhận tệp</string>
     <string name="sender_total_files">Tổng số: %1$d tệp</string>
-    <string name="sender_approval_mode_title">Chế độ phê duyệt kết nối</string>
-    <string name="sender_approval_manual_title">Phê duyệt từng máy</string>
-    <string name="sender_approval_manual_desc">Hiển thị tên model máy nhận (vd: Xiaomi) để bạn duyệt</string>
-    <string name="sender_approval_auto_title">Tự động cho phép (Nhanh)</string>
-    <string name="sender_approval_auto_desc">Mọi thiết bị quét mã QR hợp lệ đều được tải ngay lập tức</string>
-    <string name="sender_file_list_title">Danh sách tệp phát (%1$d)</string>
+    <string name="sender_approval_mode_title">Ai được nhận tệp?</string>
+    <string name="sender_approval_manual_title">Duyệt từng thiết bị</string>
+    <string name="sender_approval_manual_desc">Xem tên thiết bị trước khi cho phép nhận tệp</string>
+    <string name="sender_approval_auto_title">Cho phép tự động</string>
+    <string name="sender_approval_auto_desc">Không cần duyệt từng thiết bị. Vẫn áp dụng thời hạn mã và giới hạn thiết bị nhận. Khi nhận qua Internet, hai bên cần đối chiếu mã bảo mật.</string>
+    <string name="sender_file_list_title">Tệp đã chọn (%1$d)</string>
     <string name="sender_empty_files_title">Chưa có tệp nào được chọn</string>
-    <string name="sender_empty_files_subtitle">Nhấn \'Chọn tệp tin\' ở trên để bắt đầu (có thể chọn nhiều tệp)</string>
-    <string name="sender_stop_sharing">Dừng phát tệp (Đóng phiên)</string>
-    <string name="sender_qr_rendering">Đang kết xuất mã QR…</string>
-    <string name="sender_ttl_countdown">Hiệu lực còn lại: %1$02d:%2$02d</string>
+    <string name="sender_empty_files_subtitle">Nhấn Chọn tệp để bắt đầu. Bạn có thể chọn nhiều tệp.</string>
+    <string name="sender_stop_sharing">Dừng chia sẻ</string>
+    <string name="sender_qr_rendering">Đang tạo mã QR…</string>
+    <string name="sender_ttl_countdown">Mã hết hạn sau: %1$02d:%2$02d</string>
     <string name="sender_connected_devices_title">Thiết bị đã kết nối (%1$d)</string>
     <string name="sender_no_connected_devices">Chưa có thiết bị nào kết nối</string>
     <string name="receiver_status_connecting">Đang kết nối...</string>
     <string name="receiver_status_transferring">Đang gửi</string>
-    <string name="receiver_status_completed">Đã hoàn tất</string>
-    <string name="receiver_status_failed">Thất bại</string>
-    <string name="sender_share_code_copied">Đã sao chép mã chia sẻ vào bộ nhớ tạm</string>
-    <string name="sender_share_sheet_title">Chia sẻ mã tải tệp filetransfer</string>
-    <string name="btn_share_message">Chia sẻ tin nhắn</string>
+    <string name="receiver_status_completed">Đã nhận xong</string>
+    <string name="receiver_status_failed">Không gửi được</string>
+    <string name="sender_share_code_copied">Đã sao chép mã</string>
+    <string name="sender_share_sheet_title">Chia sẻ mã nhận tệp</string>
+    <string name="btn_share_message">Gửi mã</string>
     <string name="btn_copy_code">Sao chép mã</string>
 
     <!-- ========================================================================= -->
     <!-- NHẬN TỆP & MÁY QUÉT (RECEIVER & SCANNER)                                  -->
     <!-- ========================================================================= -->
-    <string name="btn_accept_download">Chấp nhận tải về</string>
+    <string name="btn_accept_download">Nhận tệp</string>
     <string name="receiver_batch_files">Gói dữ liệu (%1$d tệp)</string>
     <string name="receiver_folder_share">Thư mục chia sẻ</string>
     <string name="receiver_single_file">Tệp chia sẻ</string>
     <string name="label_file_size">Kích thước: %1$s</string>
-    <string name="storage_sufficient_title">Bộ nhớ đĩa khả dụng an toàn</string>
-    <string name="storage_insufficient_title">Cảnh báo không đủ bộ nhớ trống!</string>
-    <string name="storage_free_info">Bộ nhớ trống: %1$s (Yêu cầu: %2$s + 50MB đệm)</string>
+    <string name="storage_sufficient_title">Đủ dung lượng để nhận tệp</string>
+    <string name="storage_insufficient_title">Chưa đủ dung lượng</string>
+    <string name="storage_free_info">Cần khoảng %2$s, còn trống %1$s</string>
     <string name="title_channel_details">Chi tiết kênh kết nối</string>
     <string name="label_channel_type">Kênh truyền:</string>
     <string name="channel_wifi_lan">Wi-Fi LAN (E2EE AES-256-GCM)</string>
     <string name="label_host">Máy chủ phát (Host):</string>
     <string name="label_session_token">Mã phiên (Session Token):</string>
     <string name="scanner_title">Quét mã QR để nhận tệp</string>
-    <string name="scanner_hint">Hướng Camera về phía mã QR trên máy người gửi</string>
-    <string name="scanner_camera_permission_required">Cần cấp quyền Camera để quét mã QR</string>
+    <string name="scanner_hint">Hướng camera vào mã QR trên thiết bị gửi.</string>
+    <string name="scanner_camera_permission_required">Cho phép dùng camera để quét mã QR</string>
     <string name="scanner_manual_code_btn">Nhập mã nhận tệp (Không cần Camera)</string>
 
     <!-- ========================================================================= -->
@@ -141,31 +134,31 @@
     <string name="transfer_status_paused">Đang tạm dừng</string>
     <string name="transfer_status_completed">Hoàn tất</string>
     <string name="transfer_status_failed">Đã hủy hoặc xảy ra lỗi</string>
-    <string name="transfer_status_waiting_sas">Đang chờ xác nhận mã SAS...</string>
-    <string name="transfer_waiting_sas_short">Chờ xác nhận SAS</string>
-    <string name="sas_dialog_title">Xác nhận mã bảo mật SAS (Relay)</string>
-    <string name="sas_dialog_sender_desc">Vui lòng đối chiếu mã 6 chữ số dưới đây với màn hình thiết bị nhận trước khi bắt đầu truyền dữ liệu qua Relay:</string>
-    <string name="sas_dialog_sender_warning">Nếu mã trên 2 máy không giống nhau, bấm \"Không khớp\" để chặn nguy cơ nghe lén trung gian (MitM).</string>
-    <string name="sas_dialog_receiver_desc">Hãy kiểm tra xem mã SAS 6 chữ số trên màn hình máy gửi có khớp hoàn toàn với mã này không trước khi tải dữ liệu:</string>
-    <string name="sas_dialog_receiver_warning">Nếu hai mã khác nhau, bấm \"Không khớp\" để hủy phiên ngay lập tức.</string>
+    <string name="transfer_status_waiting_sas">Đang chờ xác nhận mã bảo mật…</string>
+    <string name="transfer_waiting_sas_short">Chờ xác nhận mã</string>
+    <string name="sas_dialog_title">Đối chiếu mã bảo mật</string>
+    <string name="sas_dialog_sender_desc">So sánh 6 chữ số này với mã trên thiết bị nhận. Chỉ tiếp tục khi hai mã giống nhau:</string>
+    <string name="sas_dialog_sender_warning">Nếu khác nhau, chọn Không khớp để hủy kết nối.</string>
+    <string name="sas_dialog_receiver_desc">So sánh 6 chữ số này với mã trên thiết bị gửi. Chỉ tiếp tục khi hai mã giống nhau:</string>
+    <string name="sas_dialog_receiver_warning">Nếu khác nhau, chọn Không khớp để hủy kết nối.</string>
     <string name="sas_btn_confirm_sender">Khớp - Tiếp tục</string>
     <string name="sas_btn_confirm_receiver">Khớp - Bắt đầu tải</string>
     <string name="sas_btn_mismatch_cancel">Không khớp - Hủy</string>
-    <string name="err_sas_mismatch_relay">Cảnh báo bảo mật (0x305): Mã SAS không khớp hoặc đối tác đã hủy phiên Relay để phòng chống nghe lén (MitM). Kênh LAN cục bộ vẫn sẵn sàng.</string>
+    <string name="err_sas_mismatch_relay">Đã dừng kết nối qua Internet. Mã bảo mật không khớp hoặc một bên đã hủy. Kiểm tra lại với thiết bị kia. Có thể gửi trực tiếp nếu hai thiết bị cùng Wi-Fi.</string>
 
     <!-- ========================================================================= -->
     <!-- HỘP THOẠI & THÀNH PHẦN KHÁC (DIALOGS & COMPONENTS)                        -->
     <!-- ========================================================================= -->
-    <string name="enter_code_title">Nhập mã chia sẻ tệp</string>
-    <string name="enter_code_subtitle">Dán toàn bộ tin nhắn chia sẻ hoặc mã bí mật nhận được từ người gửi</string>
-    <string name="enter_code_invalid">Mã chia sẻ không đúng định dạng hoặc đã hết hạn</string>
-    <string name="enter_code_detected_info">Đã nhận diện phiên chia sẻ</string>
-    <string name="manual_approval_title">Yêu cầu kết nối tải tệp</string>
-    <string name="manual_approval_unknown_device">Thiết bị Android không xác định</string>
+    <string name="enter_code_title">Nhập mã nhận tệp</string>
+    <string name="enter_code_subtitle">Dán mã hoặc tin nhắn từ người gửi.</string>
+    <string name="enter_code_invalid">Không đọc được mã. Dán đầy đủ mã từ người gửi.</string>
+    <string name="enter_code_detected_info">Đã nhận diện mã nhận tệp</string>
+    <string name="manual_approval_title">Cho phép thiết bị này nhận tệp?</string>
+    <string name="manual_approval_unknown_device">Thiết bị không rõ tên</string>
     <string name="manual_approval_identifier">Mã nhận diện: %1$s…</string>
-    <string name="manual_approval_prompt">Thiết bị trên muốn kết nối để tải các tệp tin trong phiên này. Bạn có đồng ý cho phép không?</string>
-    <string name="action_clear_all">Dọn sạch danh sách</string>
-    <string name="action_delete_file">Xóa tệp</string>
+    <string name="manual_approval_prompt">Thiết bị trên muốn nhận các tệp bạn đang chia sẻ. Chỉ cho phép thiết bị bạn nhận ra.</string>
+    <string name="action_clear_all">Bỏ chọn tất cả</string>
+    <string name="action_delete_file">Bỏ khỏi danh sách gửi</string>
     <string name="action_back">Quay lại</string>
     <string name="action_refresh">Làm mới</string>
     <string name="audit_filter_all">Tất cả</string>
@@ -173,41 +166,40 @@
     <string name="audit_filter_warning">Cảnh báo</string>
     <string name="audit_filter_error">Lỗi</string>
     <string name="audit_empty_title">Chưa có hoạt động nào phù hợp</string>
-    <string name="audit_empty_desc">Thử chọn bộ lọc khác hoặc tìm kiếm với từ khóa khác</string>
 
     <!-- ========================================================================= -->
     <!-- CẤU HÌNH TTL & LỊCH SỬ TRUYỀN TỆP (TTL & TRANSFER HISTORY)                -->
     <!-- ========================================================================= -->
-    <string name="sender_ttl_title">Thời gian hiệu lực mã chia sẻ (TTL)</string>
+    <string name="sender_ttl_title">Mã có hiệu lực trong</string>
     <string name="sender_ttl_1m">1 phút</string>
     <string name="sender_ttl_5m">5 phút</string>
     <string name="sender_ttl_15m">15 phút</string>
     <string name="sender_ttl_30m">30 phút</string>
     <string name="sender_ttl_1h">1 giờ</string>
 
-    <string name="title_transfer_history">Lịch sử truyền nhận tệp</string>
+    <string name="title_transfer_history">Lịch sử chia sẻ</string>
     <string name="history_tab_received">Tệp đã nhận</string>
     <string name="history_tab_sent">Tệp đã gửi</string>
     <string name="history_empty_received">Chưa nhận tệp nào</string>
     <string name="history_empty_received_desc">Các tệp bạn nhận từ thiết bị khác sẽ xuất hiện ở đây.</string>
-    <string name="history_empty_sent">Chưa phát tệp nào</string>
-    <string name="history_empty_sent_desc">Lịch sử các phiên chia sẻ tệp của bạn sẽ được lưu tại đây.</string>
+    <string name="history_empty_sent">Chưa gửi tệp nào</string>
+    <string name="history_empty_sent_desc">Các lần gửi tệp sẽ xuất hiện ở đây.</string>
     <string name="history_btn_open">Mở tệp</string>
-    <string name="history_btn_save_download">Lưu vào máy</string>
+    <string name="history_btn_save_download">Lưu vào Tải xuống</string>
     <string name="history_status_completed">Thành công</string>
-    <string name="history_status_partially_completed">Hoàn tất 1 phần</string>
+    <string name="history_status_partially_completed">Đã gửi tới một số máy</string>
     <string name="history_status_expired">Hết hạn</string>
     <string name="history_status_failed">Thất bại</string>
     <string name="history_status_cancelled">Đã hủy</string>
     <string name="history_status_in_progress">Đang xử lý</string>
     <string name="history_peer_label">Thiết bị: %1$s</string>
-    <string name="history_channel_lan">Wi-Fi LAN</string>
-    <string name="history_channel_relay">Relay E2EE</string>
+    <string name="history_channel_lan">Wi-Fi nội bộ</string>
+    <string name="history_channel_relay">Qua Internet</string>
 
-    <string name="dialog_stop_sharing_title">Dừng phiên chia sẻ?</string>
+    <string name="dialog_stop_sharing_title">Dừng chia sẻ?</string>
     <string name="dialog_stop_sharing_message">Có %1$d thiết bị đã kết nối hoặc đang tải tệp. Nếu dừng bây giờ, các kết nối chưa hoàn tất sẽ bị hủy.</string>
     <string name="action_stop_confirm">Dừng chia sẻ</string>
-    <string name="history_session_detail_title">Chi tiết phiên chia sẻ</string>
+    <string name="history_session_detail_title">Chi tiết lần chia sẻ</string>
     <string name="history_detail_max_receivers">Số máy nhận tối đa: %1$d máy</string>
     <string name="history_detail_close_reason">Lý do đóng phiên: %1$s</string>
     <string name="history_detail_receivers_list">Danh sách thiết bị nhận</string>
@@ -218,12 +210,19 @@
     <string name="msg_sender_cancelled_session">Người gửi đã chủ động dừng phiên truyền này.</string>
     <string name="msg_relay_disconnected">Mất kết nối với máy chủ chuyển tiếp Relay.</string>
     <string name="btn_extract_folder">Giải nén vào Tải về</string>
-    <string name="btn_save_all_to_downloads">Lưu tất cả vào Tải về</string>
-    <string name="btn_browse_files">Duyệt danh sách tệp</string>
-    <string name="msg_folder_extracted_success">Đã giải nén %1$d tệp vào Downloads/filetransfer/%2$s</string>
-    <string name="msg_batch_saved_success">Đã lưu %1$d tệp vào Downloads/filetransfer</string>
+    <string name="btn_save_all_to_downloads">Lưu tất cả vào Tải xuống</string>
+    <string name="msg_folder_extracted_success">Đã giải nén %1$d tệp vào Tải xuống/filetransfer/%2$s</string>
+    <string name="msg_batch_saved_success">Đã lưu %1$d tệp vào Tải xuống/filetransfer</string>
     <string name="history_type_folder">Thư mục</string>
     <string name="history_type_batch">%1$d tệp tin</string>
     <string name="dialog_batch_files_title">Danh sách tệp tin (%1$d tệp)</string>
     <string name="dialog_folder_files_title">Nội dung thư mục: %1$s</string>
+    <string name="risk_file_preview_title">Cảnh báo tệp có rủi ro cao</string>
+    <string name="risk_file_preview_desc">Tệp này thuộc nhóm tệp cài đặt hoặc thực thi. Chỉ tải xuống nếu bạn tin tưởng người gửi.</string>
+    <string name="risk_file_open_title">Cảnh báo trước khi mở tệp</string>
+    <string name="risk_file_spoofed_title">Phát hiện nghi vấn giả mạo định dạng</string>
+    <string name="risk_file_open_desc">Tệp này có thể chứa mã thực thi hoặc không khớp định dạng thực tế.</string>
+    <string name="risk_file_open_advice">Chỉ tiếp tục mở bằng ứng dụng ngoài nếu bạn chắc chắn về nguồn gốc tệp tin.</string>
+    <string name="action_open_anyway">Vẫn mở</string>
+    <string name="action_cancel_open">Đóng lại</string>
 </resources>

@@ -150,7 +150,7 @@ fun SenderHomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Tối đa ${uiState.defaultMaxReceivers} máy",
+                                text = "Tối đa ${uiState.defaultMaxReceivers} thiết bị nhận",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -181,7 +181,7 @@ fun SenderHomeScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Đang thiết lập kênh truyền...",
+                                text = "Đang chuẩn bị chia sẻ…",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )

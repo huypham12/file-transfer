@@ -200,7 +200,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Đã tìm thấy mã chia sẻ",
+                                text = "Đã tìm thấy mã nhận tệp",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -215,7 +215,7 @@ fun HomeScreen(
                 }
             }
 
-            // Nếu đang có phiên truyền tệp dở dang, hiển thị Mini Banner
+            // Nếu đang có tiến trình truyền tệp (hoạt động, tạm dừng, lỗi hoặc đã hủy), hiển thị Banner đúng trạng thái
             if (transferUiState.sessionId.isNotBlank() &&
                 transferUiState.state != TransferEngineState.IDLE &&
                 transferUiState.state != TransferEngineState.COMPLETED
@@ -285,7 +285,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Kết nối với thiết bị gửi bằng mã QR hoặc mã chia sẻ",
+                                text = "Kết nối với thiết bị gửi bằng mã QR hoặc mã nhận tệp",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -370,10 +370,10 @@ fun HomeScreen(
                 onClick = onNavigateToHistory
             )
 
-            // 5. Action Card: Hoạt động bảo mật
+            // 5. Action Card: Nhật ký hoạt động
             HeroActionCard(
-                title = "Hoạt động bảo mật",
-                subtitle = "Xem các hoạt động liên quan đến bảo mật",
+                title = "Nhật ký hoạt động",
+                subtitle = "Theo dõi các hoạt động gửi, nhận và bảo vệ tệp của bạn",
                 icon = Icons.Default.Security,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -446,12 +446,16 @@ private fun NetworkStatusCard() {
             Spacer(modifier = Modifier.width(14.dp))
             Column {
                 Text(
-                    text = if (isConnected) "Đã kết nối mạng" else "Chưa có kết nối Wi-Fi",
+                    text = if (isConnected) "Có kết nối mạng" else "Chưa tìm thấy mạng để gửi trực tiếp",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (isConnected) "IP: $localIp • Sẵn sàng truyền nhận P2P" else "Vui lòng kết nối Wi-Fi hoặc bật điểm phát sóng",
+                    text = if (isConnected) {
+                        "Kết nối hai thiết bị với cùng Wi-Fi để gửi trực tiếp."
+                    } else {
+                        "Kết nối hai thiết bị với cùng Wi-Fi để gửi trực tiếp. Có thể gửi qua Internet nếu dịch vụ hỗ trợ kết nối."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -524,14 +528,42 @@ private fun ActiveTransferBanner(
     state: com.filetransfer.app.presentation.viewmodel.TransferUiState,
     onClick: () -> Unit
 ) {
+    val displayFileName = state.fileName.ifBlank { "Tệp được chia sẻ" }
+    val (titleText, subtitleText, containerColor, contentColor) = when (state.state) {
+        TransferEngineState.FAILED -> listOf(
+            "Không nhận được tệp: $displayFileName",
+            "Nhấn để xem chi tiết lỗi",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer
+        )
+        TransferEngineState.CANCELLED -> listOf(
+            "Đã hủy: $displayFileName",
+            "Nhấn để xem chi tiết",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        TransferEngineState.PAUSED -> listOf(
+            "Đã tạm dừng: $displayFileName",
+            "Đã nhận ${(state.progressPercent * 100).toInt()}% · Nhấn để tiếp tục",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
+        else -> listOf(
+            "Đang nhận: $displayFileName",
+            "Đã hoàn thành ${(state.progressPercent * 100).toInt()}% · Nhấn để xem chi tiết",
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            containerColor = containerColor as androidx.compose.ui.graphics.Color,
+            contentColor = contentColor as androidx.compose.ui.graphics.Color
         )
     ) {
         Row(
@@ -542,18 +574,18 @@ private fun ActiveTransferBanner(
         ) {
             Icon(
                 imageVector = Icons.Default.Lan,
-                contentDescription = "Đang gửi/nhận tệp",
+                contentDescription = null,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Đang gửi/nhận tệp: ${state.fileName.ifBlank { "Tệp dữ liệu" }}",
+                    text = titleText as String,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Đã hoàn thành ${(state.progressPercent * 100).toInt()}% · Nhấn để xem chi tiết",
+                    text = subtitleText as String,
                     style = MaterialTheme.typography.bodySmall
                 )
             }

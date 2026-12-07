@@ -183,19 +183,19 @@ fun AppSettingsDialog(
                                 onClick = { prefsManager.setThemeMode(ThemeMode.SYSTEM) }
                             )
 
-                            // 2. Chế độ Sáng (Light)
+                            // 2. Chế độ Sáng
                             ThemeOptionRow(
-                                title = "Giao diện Sáng (Light)",
-                                subtitle = "Nền sáng, độ tương phản cao",
+                                title = "Sáng",
+                                subtitle = "Nền sáng",
                                 icon = Icons.Default.LightMode,
                                 selected = currentTheme == ThemeMode.LIGHT,
                                 onClick = { prefsManager.setThemeMode(ThemeMode.LIGHT) }
                             )
 
-                            // 3. Chế độ Tối (Dark)
+                            // 3. Chế độ Tối
                             ThemeOptionRow(
-                                title = "Giao diện Tối (Dark)",
-                                subtitle = "Tông Deep Slate dịu mắt, tiết kiệm pin",
+                                title = "Tối",
+                                subtitle = "Nền tối",
                                 icon = Icons.Default.DarkMode,
                                 selected = currentTheme == ThemeMode.DARK,
                                 onClick = { prefsManager.setThemeMode(ThemeMode.DARK) }
@@ -237,14 +237,14 @@ fun AppSettingsDialog(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Xác thực khi mở tệp",
+                                        text = "Xác nhận khi mở tệp và tạo mã",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (canAuth) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
                                         text = if (canAuth) {
-                                            "Yêu cầu vân tay hoặc mã khóa máy"
+                                            "Dùng vân tay hoặc mã khóa màn hình để mở tệp và tạo mã nhận tệp"
                                         } else {
                                             "Thiết bị chưa cài đặt mã PIN hoặc vân tay"
                                         },
@@ -285,10 +285,10 @@ fun AppSettingsDialog(
                     }
                 }
 
-                // Nhóm 3: Cấu hình phiên chia sẻ (1-N Multi-Receiver)
+                // Nhóm 3: Cấu hình chia sẻ tệp
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "Cấu hình Phiên chia sẻ (1-N)",
+                        text = "Chia sẻ tệp",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
@@ -321,7 +321,7 @@ fun AppSettingsDialog(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "Quy định số slot kết nối đồng thời trong phiên",
+                                        text = "Số thiết bị được nhận trong mỗi lần chia sẻ",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -401,7 +401,7 @@ fun AppSettingsDialog(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "Gỡ cờ FLAG_SECURE để chụp ảnh/quay video debug",
+                                        text = "Cho phép chụp và quay màn hình ứng dụng. Ảnh hoặc video có thể chứa mã nhận tệp và nội dung trên màn hình.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -412,10 +412,10 @@ fun AppSettingsDialog(
                                         prefsManager.setAllowScreenshots(checked)
                                         if (checked) {
                                             activity?.let { act -> WindowSecurityManager.clearFlagSecure(act) }
-                                            Toast.makeText(context, "Đã BẬT chụp màn hình ứng dụng (FLAG_SECURE OFF)", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Đã cho phép chụp và quay màn hình", Toast.LENGTH_SHORT).show()
                                         } else {
                                             activity?.let { act -> WindowSecurityManager.applyFlagSecure(act) }
-                                            Toast.makeText(context, "Đã KHÓA chụp màn hình ứng dụng (FLAG_SECURE ON)", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Đã chặn chụp và quay màn hình", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 )

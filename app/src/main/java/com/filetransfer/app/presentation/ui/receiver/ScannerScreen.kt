@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.presentation.ui.receiver
+package com.filetransfer.app.presentation.ui.receiver
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -99,11 +99,13 @@ fun ScannerScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCameraPermission = isGranted
+        permissionRequestedOnce = true
     }
 
     LaunchedEffect(Unit) {
@@ -241,7 +243,7 @@ fun ScannerScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Phát hiện mã chia sẻ trong Clipboard. Bấm nhận ngay!",
+                                text = "Có mã nhận tệp trong bộ nhớ tạm. Nhấn để kiểm tra.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.SemiBold
@@ -266,7 +268,7 @@ fun ScannerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = "Scan target",
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
                         modifier = Modifier.size(64.dp)
                     )
@@ -308,7 +310,13 @@ fun ScannerScreen(
                 Spacer(modifier = Modifier.weight(1.2f))
 
                 // Báo lỗi quét nếu có
-                val activeError = uiState.errorResId?.let { stringResource(it) } ?: uiState.errorMessage
+                val activeError = uiState.errorResId?.let { resId ->
+                    if (resId == R.string.err_unknown) {
+                        stringResource(resId, uiState.errorMessage ?: "")
+                    } else {
+                        stringResource(resId)
+                    }
+                } ?: uiState.errorMessage
                 if (activeError != null) {
                     ErrorBanner(
                         message = activeError,
@@ -332,11 +340,20 @@ fun ScannerScreen(
                     modifier = Modifier.size(64.dp)
                 )
                 Spacer(modifier = Modifier.height(20.dp))
+                val activity = context as? android.app.Activity
+                val isPermanentlyDenied = permissionRequestedOnce && activity != null &&
+                    !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+
                 Text(
-                    text = stringResource(R.string.scanner_camera_permission_required),
+                    text = if (isPermanentlyDenied) {
+                        "Camera đang bị chặn. Bạn có thể cho phép trong Cài đặt hoặc nhập mã để nhận tệp."
+                    } else {
+                        stringResource(R.string.scanner_camera_permission_required)
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = Color.White,
+                    textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -347,10 +364,20 @@ fun ScannerScreen(
                 )
                 Spacer(modifier = Modifier.height(24.dp))
                 Button(
-                    onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                    onClick = {
+                        if (isPermanentlyDenied) {
+                            val intent = android.content.Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", context.packageName, null)
+                            )
+                            context.startActivity(intent)
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text(stringResource(R.string.btn_grant_camera))
+                    Text(if (isPermanentlyDenied) "Mở cài đặt" else stringResource(R.string.btn_grant_camera))
                 }
 
                 // Lựa chọn thay thế khi không muốn cấp quyền Camera

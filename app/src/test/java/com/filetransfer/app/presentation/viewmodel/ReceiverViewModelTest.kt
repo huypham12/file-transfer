@@ -172,7 +172,7 @@ class ReceiverViewModelTest {
         val state = viewModel.uiState.value
         assertEquals(ReceiverConnectionState.IDLE, state.connectionState)
         assertNotNull(state.errorMessage)
-        assertTrue(state.errorMessage!!.contains("không đủ bộ nhớ"))
+        assertTrue(state.errorMessage!!.contains("Không đủ dung lượng"))
     }
 
     @Test

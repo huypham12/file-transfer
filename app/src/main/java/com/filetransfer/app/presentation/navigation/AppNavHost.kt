@@ -128,7 +128,13 @@ fun AppNavHost(
             TransferProgressScreen(
                 sessionId = sessionId,
                 viewModel = transferViewModel,
-                onBackClick = { navController.popBackStack() }
+                onBackClick = { navController.popBackStack() },
+                onReturnHome = {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Home.route) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
             )
         }
 

@@ -168,7 +168,7 @@ class HistoryViewModelTest {
         }
 
         assertEquals(false, resultSuccess)
-        assertTrue(resultMsg?.contains("Không tìm thấy tệp tin") == true)
+        assertTrue(resultMsg?.contains("Không còn tệp trong ứng dụng") == true)
     }
 
     @Test

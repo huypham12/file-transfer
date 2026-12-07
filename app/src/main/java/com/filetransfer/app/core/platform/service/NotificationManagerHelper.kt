@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.platform.service
+package com.filetransfer.app.core.platform.service
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -220,9 +220,14 @@ class NotificationManagerHelper(
         errorMessage: String
     ): Notification {
         val ctx = context ?: throw IllegalStateException("Context is required to build Notification")
+        val friendlyMessage = if (errorCode.isNotBlank()) {
+            com.filetransfer.app.presentation.ui.mapper.UiErrorMapper.getLocalizedMessageFromCode(ctx, errorCode, errorMessage)
+        } else {
+            errorMessage.ifBlank { ctx.getString(R.string.err_unknown) }
+        }
         return NotificationCompat.Builder(ctx, CHANNEL_COMPLETED_ID)
             .setContentTitle(ctx.getString(R.string.notification_error_title, docName))
-            .setContentText(ctx.getString(R.string.notification_error_content, errorCode, errorMessage))
+            .setContentText(ctx.getString(R.string.notification_error_content, friendlyMessage))
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentIntent(createContentIntent(ctx))
             .setAutoCancel(true)

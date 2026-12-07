@@ -160,7 +160,7 @@ class ReceiverViewModel(
             _uiState.update {
                 it.copy(
                     errorResId = R.string.msg_storage_insufficient,
-                    errorMessage = "[0x302] Thiết bị không đủ bộ nhớ trống để tải tệp"
+                    errorMessage = "Không đủ dung lượng để nhận tệp. Giải phóng thêm bộ nhớ rồi thử lại."
                 )
             }
             return

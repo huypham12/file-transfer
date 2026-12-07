@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.platform.service
+package com.filetransfer.app.core.platform.service
 
 import android.app.Service
 import android.content.Context
@@ -312,8 +312,8 @@ class TransferForegroundService : Service() {
                         releaseLocks()
                         notificationHelper.notifyError(
                             docName = state.documentName ?: currentDocName,
-                            errorCode = state.errorCode ?: "ERR_UNKNOWN",
-                            errorMessage = state.errorMessage ?: "Lỗi truyền tải không xác định"
+                            errorCode = state.errorCode ?: "",
+                            errorMessage = state.errorMessage ?: "Chưa thể hoàn tất truyền tệp. Hãy thử lại."
                         )
                         stopForegroundAndSelf()
                     }

@@ -66,11 +66,11 @@ class ShareCodeHelperTest {
     @Test
     fun testFormatShareMessage() {
         val message = ShareCodeHelper.formatShareMessage(samplePayload)
-        assertTrue(message.contains("filetransfer"))
+        assertTrue(message.contains("FileTransfer"))
         assertTrue(message.contains("Xiaomi Redmi Turbo 4 Pro"))
         assertTrue(message.contains("3 tệp"))
         assertTrue(message.contains(samplePayload.toQrString()))
-        assertTrue(message.contains("5 phút"))
+        assertTrue(message.contains("Mã hết hạn lúc"))
     }
 }
 

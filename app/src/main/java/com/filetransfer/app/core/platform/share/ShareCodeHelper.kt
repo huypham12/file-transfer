@@ -48,14 +48,15 @@ object ShareCodeHelper {
      */
     fun formatShareMessage(payload: SessionQrPayload): String {
         val countText = if (payload.itemCount > 1) "${payload.itemCount} tệp" else "1 tệp"
-        val sender = payload.senderDeviceModel.ifBlank { "Thiết bị filetransfer" }
-        val ttlMinutes = ((payload.expiresAt - System.currentTimeMillis() + 59_999) / 60_000).coerceAtLeast(1)
+        val sender = payload.senderDeviceModel.ifBlank { "Thiết bị gửi" }
+        val expireFormatted = java.text.SimpleDateFormat("HH:mm, dd/MM", java.util.Locale.getDefault())
+            .format(java.util.Date(payload.expiresAt))
         return """
-            filetransfer - Mã nhận tệp an toàn
-            Người gửi: $sender ($countText)
+            FileTransfer – Mã nhận tệp
+            Thiết bị gửi: $sender ($countText)
             Mã nhận tệp:
             ${payload.toQrString()}
-            (Mã có hiệu lực trong $ttlMinutes phút)
+            Mã hết hạn lúc $expireFormatted. Mở FileTransfer → Nhập mã và dán tin nhắn này.
         """.trimIndent()
     }
 }

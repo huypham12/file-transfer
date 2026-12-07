@@ -279,12 +279,12 @@ fun QrDisplayScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "Tạo phiên mới",
+                                contentDescription = "Quay lại để tạo mã mới",
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Tạo phiên mới",
+                                text = "Quay lại để tạo mã mới",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -304,12 +304,12 @@ fun QrDisplayScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Hoàn tất phiên",
+                                contentDescription = "Kết thúc chia sẻ",
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Hoàn tất (Đóng phiên)",
+                                text = "Kết thúc chia sẻ",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -358,7 +358,13 @@ fun QrDisplayScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            val activeError = uiState.errorResId?.let { stringResource(it) } ?: uiState.errorMessage
+            val activeError = uiState.errorResId?.let { resId ->
+                if (resId == R.string.err_unknown) {
+                    stringResource(resId, uiState.errorMessage ?: "")
+                } else {
+                    stringResource(resId)
+                }
+            } ?: uiState.errorMessage
             if (activeError != null) {
                 ErrorBanner(
                     message = activeError,
@@ -423,14 +429,22 @@ fun QrDisplayScreen(
                                     )
                                 }
                                 Text(
-                                    text = "Mã QR đã hết hạn hiệu lực",
+                                    text = "Mã đã hết hạn",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error,
                                     textAlign = TextAlign.Center
                                 )
+                                val hasActive = uiState.connectedDevices.any { dev ->
+                                    val st = uiState.receiverProgressMap[dev.fingerprint]?.status
+                                    st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.CONNECTING
+                                }
                                 Text(
-                                    text = "Không nhận thêm thiết bị mới",
+                                    text = if (hasActive) {
+                                        "Không nhận thêm thiết bị mới. Các thiết bị đang nhận vẫn tiếp tục nhận."
+                                    } else {
+                                        "Không nhận thêm thiết bị mới."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -765,7 +779,7 @@ fun QrDisplayScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.PhoneAndroid,
-                                            contentDescription = "Device",
+                                            contentDescription = null,
                                             tint = when (status) {
                                                 ReceiverTransferStatus.COMPLETED -> Color(0xFF2E7D32)
                                                 ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.onErrorContainer
@@ -778,7 +792,7 @@ fun QrDisplayScreen(
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        val devName = "${dev.manufacturer} ${dev.model}".trim().ifBlank { "Android Receiver" }
+                                        val devName = "${dev.manufacturer} ${dev.model}".trim().ifBlank { "Thiết bị nhận" }
                                         Text(
                                             text = devName,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -855,7 +869,7 @@ fun QrDisplayScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
-                                            contentDescription = "Thu hồi quyền truy cập",
+                                            contentDescription = "Dừng gửi cho thiết bị này",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                             modifier = Modifier.size(16.dp)
                                         )

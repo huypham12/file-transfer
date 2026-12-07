@@ -170,6 +170,7 @@ fun AuditLogScreen(
                     CircularProgressIndicator()
                 }
             } else if (displayLogs.isEmpty()) {
+                val isFiltering = uiState.searchQuery.isNotBlank() || uiState.filterSeverity != "ALL"
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -183,7 +184,7 @@ fun AuditLogScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = stringResource(R.string.audit_empty_title),
+                            text = if (isFiltering) "Không tìm thấy hoạt động phù hợp" else "Chưa có hoạt động nào",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -344,7 +345,7 @@ private fun AuditLogItemCard(log: SecurityAuditLog) {
                 } else if (actorDisplay != "Thiết bị này") {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Đối tác: $actorDisplay",
+                        text = "Thiết bị: $actorDisplay",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -368,24 +369,24 @@ private fun AuditLogItemCard(log: SecurityAuditLog) {
 
 private fun formatAuditEventType(eventType: AuditEventType): String {
     return when (eventType) {
-        AuditEventType.SESSION_CREATED -> "Tạo phiên chia sẻ"
-        AuditEventType.SESSION_APPROVED -> "Đã duyệt kết nối"
-        AuditEventType.APPROVAL_MODE_CHANGED -> "Đổi chế độ duyệt"
-        AuditEventType.SESSION_REJECTED -> "Từ chối kết nối"
-        AuditEventType.DEVICE_CONNECTED -> "Kết nối thiết bị"
-        AuditEventType.TRANSFER_STARTED -> "Bắt đầu truyền tệp"
+        AuditEventType.SESSION_CREATED -> "Đã tạo mã nhận tệp"
+        AuditEventType.SESSION_APPROVED -> "Đã cho phép nhận tệp"
+        AuditEventType.APPROVAL_MODE_CHANGED -> "Đã đổi chế độ duyệt"
+        AuditEventType.SESSION_REJECTED -> "Đã từ chối yêu cầu nhận tệp"
+        AuditEventType.DEVICE_CONNECTED -> "Thiết bị đã kết nối"
+        AuditEventType.TRANSFER_STARTED -> "Đã bắt đầu truyền tệp"
         AuditEventType.TRANSFER_COMPLETED -> "Truyền tệp thành công"
-        AuditEventType.TRANSFER_PAUSED -> "Tạm dừng truyền tệp"
-        AuditEventType.TRANSFER_RESUMED -> "Tiếp tục truyền tệp"
+        AuditEventType.TRANSFER_PAUSED -> "Đã tạm dừng truyền tệp"
+        AuditEventType.TRANSFER_RESUMED -> "Đã tiếp tục truyền tệp"
         AuditEventType.TRANSFER_CANCELLED -> "Đã hủy truyền tệp"
-        AuditEventType.CHECKSUM_VERIFIED -> "Xác minh toàn vẹn tệp"
-        AuditEventType.CHECKSUM_FAILED -> "Lỗi toàn vẹn dữ liệu"
+        AuditEventType.CHECKSUM_VERIFIED -> "Đã kiểm tra tệp"
+        AuditEventType.CHECKSUM_FAILED -> "Tệp nhận được không khớp"
         AuditEventType.STORAGE_INSUFFICIENT -> "Không đủ dung lượng"
         AuditEventType.BIOMETRIC_AUTHENTICATED -> "Xác thực bảo mật"
         AuditEventType.BIOMETRIC_FAILED -> "Lỗi xác thực bảo mật"
-        AuditEventType.FILE_OPENED -> "Mở tệp tin"
+        AuditEventType.FILE_OPENED -> "Mở tệp"
         AuditEventType.CONNECTION_FAILED -> "Lỗi kết nối mạng"
         AuditEventType.SECURITY_ALERT -> "Cảnh báo bảo mật"
-        AuditEventType.CRYPTO_TAMPERING_DETECTED -> "Cảnh báo can thiệp mật mã"
+        AuditEventType.CRYPTO_TAMPERING_DETECTED -> "Không xác minh được dữ liệu nhận"
     }
 }
