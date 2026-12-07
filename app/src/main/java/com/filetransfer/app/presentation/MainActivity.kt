@@ -55,10 +55,10 @@ class MainActivity : FragmentActivity() {
 
         val prefsManager = AppPreferencesManager.getInstance(applicationContext)
 
-        // Quan sát và điều khiển cờ an ninh chống chụp/quay màn hình FLAG_SECURE (hỗ trợ Debug)
+        // Quan sát và điều khiển cờ an ninh chống chụp/quay màn hình FLAG_SECURE (chỉ cho phép tắt ở Debug build)
         lifecycleScope.launch {
             prefsManager.allowScreenshots.collect { allowed ->
-                if (allowed) {
+                if (com.filetransfer.app.BuildConfig.DEBUG && allowed) {
                     WindowSecurityManager.clearFlagSecure(this@MainActivity)
                 } else {
                     WindowSecurityManager.applyFlagSecure(this@MainActivity)

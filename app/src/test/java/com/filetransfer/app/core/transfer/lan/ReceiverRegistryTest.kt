@@ -223,4 +223,17 @@ class ReceiverRegistryTest {
         assertTrue("p1 reconnect phải được chấp nhận", res1Reconnect is AdmissionResult.Admitted)
         assertTrue((res1Reconnect as AdmissionResult.Admitted).isReconnect)
     }
+
+    @Test
+    fun `revoked receiver is rejected on subsequent admission attempt`() {
+        val p1 = createProfile(1)
+        val res1 = registry.requestAdmission(p1)
+        assertTrue(res1 is AdmissionResult.Admitted)
+
+        registry.revoke(p1.fingerprint)
+
+        val retryRes = registry.requestAdmission(p1)
+        assertTrue("Revoked device must be rejected on reconnect", retryRes is AdmissionResult.Rejected)
+        assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_DEVICE_REJECTED, (retryRes as AdmissionResult.Rejected).errorCode)
+    }
 }

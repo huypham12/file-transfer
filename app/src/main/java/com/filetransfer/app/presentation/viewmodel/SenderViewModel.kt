@@ -97,6 +97,8 @@ class SenderViewModel(
     }
 
     private var activeSessionRegistry: ReceiverRegistry? = null
+    @Volatile
+    private var activeRelayPeerFingerprint: String? = null
     private var ttlTimerJob: Job? = null
     private var serverJob: Job? = null
     private var relayJob: Job? = null
@@ -302,8 +304,8 @@ class SenderViewModel(
                 val authResult = CompletableDeferred<Boolean>()
                 authenticateBiometricUseCase(
                     activity = activity,
-                    title = "Xác thực tạo phiên chia sẻ bảo mật",
-                    subtitle = "Vui lòng xác thực vân tay hoặc mã khóa để phát mã chia sẻ"
+                    title = "Xác nhận để chia sẻ tệp",
+                    subtitle = "Dùng vân tay hoặc mã khóa màn hình để tạo mã nhận tệp."
                 ).collect { res ->
                     res.onSuccess { authResult.complete(true) }
                         .onFailure { authResult.completeExceptionally(it) }
@@ -311,11 +313,11 @@ class SenderViewModel(
                 try {
                     val ok = authResult.await()
                     if (!ok) {
-                        _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Xác thực bảo mật không thành công") }
+                        _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Chưa thể tạo mã. Xác nhận lại bằng vân tay hoặc mã khóa màn hình.") }
                         return@launch
                     }
                 } catch (e: Exception) {
-                    _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Xác thực danh tính thất bại: ${e.message}") }
+                    _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Chưa thể tạo mã. Xác nhận lại bằng vân tay hoặc mã khóa màn hình.") }
                     return@launch
                 }
             }
@@ -584,7 +586,12 @@ class SenderViewModel(
                                         ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
                                         ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
                                     activeSessionRegistry?.markFailed(peer.fingerprint)
-                                    onReceiverFailed(peer, Exception("$errorCode: $message"))
+                                    val friendlyErr = if (errorCode == ErrorCode.ERR_DEVICE_REJECTED) {
+                                        "Đã từ chối thiết bị nhận"
+                                    } else {
+                                        "Không gửi được tệp tới thiết bị này"
+                                    }
+                                    onReceiverFailed(peer, Exception(friendlyErr))
                                 }
                                 override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {}
                             },
@@ -614,6 +621,7 @@ class SenderViewModel(
                             },
                             onPeerConnected = { peerProfile ->
                                 currentRelayPeer = peerProfile
+                                activeRelayPeerFingerprint = peerProfile.fingerprint
                                 onDeviceConnectionRequested(peerProfile)
                             },
                             sasVerifier = { sasCode ->
@@ -649,6 +657,7 @@ class SenderViewModel(
                             }
                         }
                     } finally {
+                        activeRelayPeerFingerprint = null
                         try { raf?.close() } catch (_: Exception) {}
                     }
 
@@ -1079,6 +1088,11 @@ class SenderViewModel(
      */
     fun revokeReceiver(fingerprint: String) {
         lanEngine?.revokeReceiver(fingerprint)
+        activeSessionRegistry?.revoke(fingerprint)
+        if (activeRelayPeerFingerprint == fingerprint) {
+            activeRelayPeerFingerprint = null
+            relayEngine?.cancel()
+        }
         approvedPeerFingerprints.remove(fingerprint)
         rejectedPeerFingerprints.add(fingerprint)
         lastReceiverProgressTime.remove(fingerprint)

@@ -426,7 +426,7 @@ class RelayClientEngine(
             val peerAuthPayload = ConnectRequestPayload.fromBytes(peerAuthFrame.payload)
 
             // Thẩm định sessionToken của bên nhận
-            if (session.sessionToken.isNotBlank() && peerAuthPayload.sessionToken.isNotBlank() && peerAuthPayload.sessionToken != session.sessionToken) {
+            if (session.sessionToken.isNotBlank() && peerAuthPayload.sessionToken != session.sessionToken) {
                 callback?.onError(ErrorCode.ERR_INVALID_CREDENTIAL, "Session token của bên nhận không khớp")
                 throw SecurityException("Bên nhận mang session token không hợp lệ")
             }
@@ -829,7 +829,7 @@ class RelayClientEngine(
             val peerAuthPayload = ConnectRequestPayload.fromBytes(peerAuthFrame.payload)
 
             if (peerAuthPayload.sessionToken != session.sessionToken && peerValidator?.invoke(peerAuthPayload) != true) {
-                if (session.sessionToken.isNotBlank() && peerAuthPayload.sessionToken.isNotBlank() && peerAuthPayload.sessionToken != session.sessionToken) {
+                if (session.sessionToken.isNotBlank() && peerAuthPayload.sessionToken != session.sessionToken) {
                     callback?.onError(ErrorCode.ERR_INVALID_CREDENTIAL, "Session token của bên gửi không khớp")
                     throw SecurityException("Bên gửi mang session token không hợp lệ")
                 }
@@ -873,6 +873,9 @@ class RelayClientEngine(
 
             // 5. Chuẩn bị file `.part` và vị trí ghi
             val openRaf = RandomAccessFile(partFile, "rw").also { raf = it }
+            if (partFile.exists() && partFile.length() > startOffset) {
+                openRaf.setLength(startOffset)
+            }
             openRaf.seek(startOffset)
             val openChannel = openRaf.channel.also { fileChannel = it }
 
@@ -885,6 +888,7 @@ class RelayClientEngine(
             currentState = TransferEngineState.TRANSFERRING
             callback?.onStateChanged(currentState)
             var totalBytesReceived = startOffset
+            var expectedChunkSeq = (startOffset / bufferPool.bufferSize).toInt()
             val totalBytes = totalFileSize
             val startTime = System.currentTimeMillis()
             var connectionFailed = false
@@ -901,11 +905,40 @@ class RelayClientEngine(
                 }
 
                 val frame = parseFrame(frameBytes)
-                if (frame.msgType != ChunkFrame.TYPE_DATA_CHUNK) {
-                    continue
+                when (frame.msgType) {
+                    ChunkFrame.TYPE_ERROR_ALERT -> {
+                        val errPayload = ErrorAlertPayload.fromBytes(frame.payload)
+                        callback?.onError(errPayload.errorCode, errPayload.errorMessage)
+                        throw SecurityException("${errPayload.errorCode}: ${errPayload.errorMessage}")
+                    }
+                    ChunkFrame.TYPE_CONTROL_SIGNAL -> {
+                        val sig = ControlSignalPayload.fromBytes(frame.payload)
+                        if (sig.command == ControlSignalPayload.CMD_CANCEL) {
+                            isCancelled.set(true)
+                            break
+                        }
+                        continue
+                    }
+                    ChunkFrame.TYPE_DATA_CHUNK -> {}
+                    else -> continue
                 }
 
                 val dataChunk = DataChunkPayload.fromBytes(frame.payload)
+                if (dataChunk.chunkSeq != expectedChunkSeq) {
+                    SafeLogger.e("RelayClientEngine", "CẢNH BÁO AN NINH: Sai thứ tự chunk Relay (nhận #${dataChunk.chunkSeq}, kỳ vọng #$expectedChunkSeq)")
+                    checkpointTracker.flushFinal(openChannel)
+                    SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
+                    fileChannel = null
+                    raf = null
+                    currentState = TransferEngineState.FAILED
+                    callback?.onStateChanged(currentState)
+                    callback?.onError(
+                        ErrorCode.ERR_CRYPTO_TAMPERED,
+                        "Phát hiện chèn hoặc hoán đổi gói tin trên kênh Relay"
+                    )
+                    throw SecurityException("${ErrorCode.ERR_CRYPTO_TAMPERED}: Chunk sequence mismatch on Relay")
+                }
+                expectedChunkSeq++
 
                 // Giải mã E2EE cho payload với 3-tier error handling (Phát hiện giả mạo/can thiệp dữ liệu)
                 val decryptedChunk = try {

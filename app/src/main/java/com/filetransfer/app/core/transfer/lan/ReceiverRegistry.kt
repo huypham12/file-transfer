@@ -83,6 +83,7 @@ class ReceiverRegistry(
     var isAdmissionLocked: Boolean = false
         private set
     private val slots = LinkedHashMap<String, ReceiverSlot>()
+    private val revokedFingerprints = HashSet<String>()
 
     /**
      * Khóa tiếp nhận thiết bị mới vào phiên (áp dụng khi mã QR hết hạn TTL).
@@ -107,6 +108,12 @@ class ReceiverRegistry(
         profile: DeviceProfile,
         initialStatus: ReceiverSlotStatus = ReceiverSlotStatus.ACTIVE
     ): AdmissionResult = synchronized(lock) {
+        if (revokedFingerprints.contains(profile.fingerprint)) {
+            return@synchronized AdmissionResult.Rejected(
+                reason = "Thiết bị này đã bị người gửi thu hồi quyền truy cập trong phiên",
+                errorCode = ErrorCode.ERR_DEVICE_REJECTED
+            )
+        }
         val existingSlot = slots[profile.fingerprint]
         if (existingSlot != null) {
             if (existingSlot.status == ReceiverSlotStatus.REVOKED) {
@@ -173,6 +180,7 @@ class ReceiverRegistry(
      * @return ReceiverSlot vừa bị thu hồi, hoặc null nếu không tìm thấy.
      */
     fun revoke(fingerprint: String): ReceiverSlot? = synchronized(lock) {
+        revokedFingerprints.add(fingerprint)
         val slot = slots.remove(fingerprint) ?: return@synchronized null
         slot.status = ReceiverSlotStatus.REVOKED
         try {
@@ -319,6 +327,7 @@ class ReceiverRegistry(
             slot.transferJob?.cancel()
         }
         slots.clear()
+        revokedFingerprints.clear()
     }
 
     /**
