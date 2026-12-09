@@ -32,25 +32,6 @@ class KeystoreHardeningTest {
     }
 
     @Test
-    fun testSignAndVerifySessionToken() {
-        val publicKey = keyManager.generateDeviceKeyPair()
-        val sessionToken = "session_token_sec_999_xyz"
-
-        // 1. Ký số token
-        val signatureBase64 = keyManager.signSessionToken(sessionToken)
-        assertNotNull(signatureBase64)
-        assertTrue(signatureBase64.isNotBlank())
-
-        // 2. Thẩm định chữ ký hợp lệ
-        val isVerified = keyManager.verifySessionToken(sessionToken, signatureBase64, publicKey)
-        assertTrue("Chữ ký token phiên hợp lệ phải được xác thực thành công", isVerified)
-
-        // 3. Chống giả mạo: Token bị sửa đổi
-        val isTamperedVerified = keyManager.verifySessionToken("attacker_forged_token", signatureBase64, publicKey)
-        assertFalse("Token bị sửa đổi phải bị từ chối xác thực", isTamperedVerified)
-    }
-
-    @Test
     fun testInitializeKeystoreUseCaseLifecycle() = runBlocking {
         val useCase = InitializeKeystoreUseCase(keyManager)
 

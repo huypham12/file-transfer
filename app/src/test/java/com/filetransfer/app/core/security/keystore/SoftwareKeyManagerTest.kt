@@ -34,24 +34,8 @@ class SoftwareKeyManagerTest {
 
         // Xác minh chữ ký khi dữ liệu bị giả mạo
         val tamperedData = "Dữ liệu phiên truyền tải đã bị kẻ xấu can thiệp".toByteArray()
-        val isTamperedVerified = keyManager.verifySignature(devicePubKey, tamperedData, signature)
-        assertFalse("Chữ ký trên dữ liệu giả mạo phải bị từ chối", isTamperedVerified)
-    }
-
-    @Test
-    fun testSignAndVerifySessionToken() {
-        val devicePubKey = keyManager.generateDeviceKeyPair()
-        val sessionToken = "session_token_abc_12345"
-
-        val signatureBase64 = keyManager.signSessionToken(sessionToken)
-        assertNotNull(signatureBase64)
-        assertTrue(signatureBase64.isNotBlank())
-
-        val isValid = keyManager.verifySessionToken(sessionToken, signatureBase64, devicePubKey)
-        assertTrue("Chữ ký số session token phải hợp lệ", isValid)
-
-        val isTamperedValid = keyManager.verifySessionToken("wrong_token", signatureBase64, devicePubKey)
-        assertFalse("Chữ ký với token sai phải bị từ chối", isTamperedValid)
+        val isTamperedValid = keyManager.verifySignature(devicePubKey, tamperedData, signature)
+        assertFalse("Chữ ký trên dữ liệu giả mạo phải bị từ chối", isTamperedValid)
     }
 
     @Test

@@ -52,28 +52,6 @@ interface IKeyManager {
     fun verifySignature(publicKey: PublicKey, data: ByteArray, signature: ByteArray): Boolean
 
     /**
-     * Ký số mã token phiên chia sẻ (Session Token) phục vụ xác thực tính toàn vẹn (Non-Repudiation).
-     */
-    fun signSessionToken(token: String): String {
-        val data = token.toByteArray(Charsets.UTF_8)
-        val sigBytes = signData(DEVICE_IDENTITY_KEY_ALIAS, data)
-        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(sigBytes)
-    }
-
-    /**
-     * Xác thực chữ ký số của mã token phiên chia sẻ.
-     */
-    fun verifySessionToken(token: String, signatureBase64: String, publicKey: PublicKey): Boolean {
-        return try {
-            val data = token.toByteArray(Charsets.UTF_8)
-            val sigBytes = java.util.Base64.getUrlDecoder().decode(signatureBase64)
-            verifySignature(publicKey, data, sigBytes)
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    /**
      * Lấy hoặc sinh mới chuỗi mật khẩu 32 bytes (256-bit) cho CSDL SQLCipher.
      */
     fun getOrCreateDatabasePassphrase(): ByteArray

@@ -55,19 +55,4 @@ class KeystoreHardwareSecurityTest {
         val isCorruptedSigValid = keyManager.verifySignature(publicKey, originalData, corruptedSignature)
         assertFalse("Chữ ký bị sửa đổi bit bắt buộc phải bị từ chối", isCorruptedSigValid)
     }
-
-    @Test
-    fun testDeviceIdentityKey_SessionTokenSigning() {
-        val keyManager1 = SoftwareKeyManager()
-        val keyManager2 = SoftwareKeyManager()
-
-        val pubKey1 = keyManager1.generateDeviceKeyPair()
-        val pubKey2 = keyManager2.generateDeviceKeyPair()
-
-        val token = "session_token_xyz_98765"
-        val sig1 = keyManager1.signSessionToken(token)
-
-        assertTrue(keyManager1.verifySessionToken(token, sig1, pubKey1))
-        assertFalse("Khóa thiết bị khác không được xác thực thành công chữ ký của thiết bị 1", keyManager1.verifySessionToken(token, sig1, pubKey2))
-    }
 }
