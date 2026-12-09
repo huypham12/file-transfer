@@ -56,12 +56,11 @@ class ReceiverViewModelTest {
 
     private fun createValidQrPayload(fileSize: Long = 10 * 1024 * 1024L, isExpired: Boolean = false): SessionQrPayload {
         val ttl = if (isExpired) -60000L else 300000L
-        val km = SoftwareKeyManager()
-        val pubKey = km.generateDeviceKeyPair()
-        val pkB64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(pubKey.encoded)
-        val base = SessionQrPayload(
-            sessionId = "sess_test_123",
-            sessionToken = "token_secret_abc",
+        val km = SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val fp = km.getDeviceCertificateSha256()!!
+        return SessionQrPayload.createV2(
+            oobSecretBytes = ByteArray(32) { (it + 3).toByte() },
+            senderCertSha256 = fp,
             senderIp = "192.168.1.50",
             senderPort = 8889,
             channel = TransferChannel.DIRECT_LAN,
@@ -70,11 +69,7 @@ class ReceiverViewModelTest {
             itemCount = 1,
             senderDeviceModel = "Xiaomi Redmi Turbo 4 Pro",
             expiresAt = System.currentTimeMillis() + ttl
-        )
-        val sig = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-            km.signData(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS, base.canonicalSigningBytes())
-        )
-        return base.copy(senderPublicKey = pkB64, signature = sig)
+        ).first
     }
 
     @Test
@@ -97,7 +92,7 @@ class ReceiverViewModelTest {
         val state = viewModel.uiState.value
         assertFalse(state.isScanning)
         assertNotNull(state.qrPayload)
-        assertEquals("sess_test_123", state.qrPayload?.sessionId)
+        assertEquals(payload.sessionId, state.qrPayload?.sessionId)
         assertTrue(state.isStorageSufficient)
         assertEquals(0L, state.shortfallBytes)
         assertNull(state.errorMessage)
@@ -212,17 +207,21 @@ class ReceiverViewModelTest {
         val validPayload = createValidQrPayload(isExpired = false)
         val validResult = viewModel.validateShareCode(validPayload.toQrString())
         assertTrue(validResult.isSuccess)
-        assertEquals("sess_test_123", validResult.getOrThrow().sessionId)
+        assertEquals(validPayload.sessionId, validResult.getOrThrow().sessionId)
 
         val expiredPayload = createValidQrPayload(isExpired = true)
         val expiredResult = viewModel.validateShareCode(expiredPayload.toQrString())
         assertTrue(expiredResult.isFailure)
         assertTrue(expiredResult.exceptionOrNull()?.message?.contains("0x103") == true)
 
-        val tamperedPayload = validPayload.copy(senderPort = 9999)
-        val tamperedResult = viewModel.validateShareCode(tamperedPayload.toQrString())
-        assertTrue("Mã chia sẻ bị giả mạo phải bị từ chối ở validateShareCode", tamperedResult.isFailure)
-        assertTrue(tamperedResult.exceptionOrNull()?.message?.contains("0x101") == true)
+        val legacyV1Result = viewModel.validateShareCode("filetransfer://drop?payload=eyJzaWQiOiIxIn0")
+        assertTrue("Mã QR v1 cũ phải bị từ chối ở validateShareCode", legacyV1Result.isFailure)
+        assertTrue(legacyV1Result.exceptionOrNull()?.message?.contains("0x107") == true)
+
+        val malformedFpPayload = validPayload.copy(senderCertFingerprint = "bad_fp")
+        val malformedResult = viewModel.validateShareCode(malformedFpPayload.toQrString())
+        assertTrue("Mã QR có fp sai độ dài phải bị từ chối ở validateShareCode", malformedResult.isFailure)
+        assertTrue(malformedResult.exceptionOrNull()?.message?.contains("0x101") == true)
     }
 
     @Test
@@ -244,7 +243,7 @@ class ReceiverViewModelTest {
         val state = viewModel.uiState.value
         assertFalse(state.isScanning)
         assertNotNull(state.qrPayload)
-        assertEquals("sess_test_123", state.qrPayload?.sessionId)
+        assertEquals(payload.sessionId, state.qrPayload?.sessionId)
         assertTrue(callbackInvoked)
     }
 }

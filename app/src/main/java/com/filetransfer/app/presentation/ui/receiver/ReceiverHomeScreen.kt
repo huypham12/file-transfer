@@ -162,13 +162,11 @@ fun ReceiverHomeScreen(
                                 fileName = fileName
                             )
 
-                            // 3. Bắt đầu phiên tải tệp với callback tiến độ và chặn xác nhận SAS trên kênh Relay
+                            // 3. Bắt đầu phiên tải tệp (T1 TLS mTLS + QR Certificate Pinning — không cần hộp thoại SAS chặn)
                             viewModel.requestConnection(
                                 targetDir = targetDir,
                                 callback = progressCallback,
-                                sasVerifier = if (transferViewModel != null) { sasCode ->
-                                    transferViewModel.awaitSasConfirmation(sasCode)
-                                } else null,
+                                sasVerifier = null,
                                 onConnected = { downloadedFile ->
                                     transferViewModel?.onTransferFinished(downloadedFile)
                                 },
@@ -296,12 +294,35 @@ fun ReceiverHomeScreen(
                 }
             }
 
-            // Cảnh báo đỏ nếu tên tệp trong QR thuộc nhóm thực thi / cài đặt rủi ro cao
-            val previewRisk = payload?.fileName?.takeIf { it.isNotBlank() }?.let {
-                FileRiskInspector.inspectFileName(it)
-            }
-            if (previewRisk != null && previewRisk.isRisky) {
-                FileRiskBanner(assessment = previewRisk)
+            // ADR-11 [11D]: Thẻ mã đối chiếu 6 số không chặn giúp đối chiếu nhanh khi nhận mã từ xa qua chat
+            val optionalVerifyCode = payload?.computeOptionalVerificationCode()
+            if (optionalVerifyCode != null) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.verify_code_card_title, optionalVerifyCode),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.verify_code_card_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
             }
 
             // Card Đo đạc bộ nhớ máy nhận (StatFs)

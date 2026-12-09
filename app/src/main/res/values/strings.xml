@@ -225,4 +225,10 @@
     <string name="risk_file_open_advice">Chỉ tiếp tục mở bằng ứng dụng ngoài nếu bạn chắc chắn về nguồn gốc tệp tin.</string>
     <string name="action_open_anyway">Vẫn mở</string>
     <string name="action_cancel_open">Đóng lại</string>
+    <string name="err_0x106_session_revoked">Người gửi đã thu hồi quyền truy cập phiên chia sẻ này.</string>
+    <string name="err_0x107_protocol_version_mismatch">Mã chia sẻ thuộc phiên bản cũ không tương thích. Vui lòng cập nhật ứng dụng FileTransfer trên cả hai thiết bị.</string>
+    <string name="err_0x306_manifest_mismatch">Thông tin tệp thực tế không khớp với mã QR ban đầu. Đã ngắt kết nối để bảo vệ an toàn.</string>
+    <string name="verify_code_card_title">Mã đối chiếu phiên: %1$s</string>
+    <string name="verify_code_card_hint">Nếu nhận mã qua tin nhắn, hãy đối chiếu nhanh với người gửi qua cuộc gọi để chắc chắn mã không bị tráo.</string>
+    <string name="btn_verify_code_mismatch_cancel">Không khớp? Hủy ngay</string>
 </resources>

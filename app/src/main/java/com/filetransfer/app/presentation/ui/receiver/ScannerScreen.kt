@@ -147,13 +147,19 @@ fun ScannerScreen(
                                 it.setSurfaceProvider(previewView.surfaceProvider)
                             }
 
-                            val analyzer = QrCodeAnalyzer { qrRawText ->
+                            lateinit var analyzer: QrCodeAnalyzer
+                            analyzer = QrCodeAnalyzer { qrRawText ->
                                 viewModel.onQrCodeScanned(
                                     qrRawText = qrRawText,
                                     onValidQr = {
                                         onQrScanned()
                                     }
-                                )
+                                ).invokeOnCompletion {
+                                    // Mở lại quét nếu mã QR không hợp lệ để người dùng thử lại ngay
+                                    if (viewModel.uiState.value.qrPayload == null) {
+                                        analyzer.setScanningEnabled(true)
+                                    }
+                                }
                             }
 
                             val imageAnalysis = ImageAnalysis.Builder()

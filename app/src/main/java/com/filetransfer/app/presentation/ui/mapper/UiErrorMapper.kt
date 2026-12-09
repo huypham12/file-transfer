@@ -20,6 +20,8 @@ object UiErrorMapper {
             is DomainError.SessionExpired -> R.string.err_0x103_session_expired
             is DomainError.InvalidRole -> R.string.err_0x104_invalid_role
             is DomainError.SessionFull -> R.string.err_0x105_session_full
+            is DomainError.SessionRevoked -> R.string.err_0x106_session_revoked
+            is DomainError.ProtocolVersionMismatch -> R.string.err_0x107_protocol_version_mismatch
             is DomainError.RelayUnavailable -> R.string.err_0x201_relay_unavailable
             is DomainError.ServerTimeout -> R.string.err_0x202_server_timeout
             is DomainError.ServerBindError -> R.string.err_0x203_bind_error
@@ -28,6 +30,7 @@ object UiErrorMapper {
             is DomainError.RelayChannelBusy -> R.string.err_0x303_relay_busy
             is DomainError.CryptoMalformed -> R.string.err_0x304_crypto_malformed
             is DomainError.CryptoTampered -> R.string.err_0x305_crypto_tampered
+            is DomainError.ManifestMismatch -> R.string.err_0x306_manifest_mismatch
             is DomainError.BiometricFailed -> R.string.err_0x401_biometric_failed
             is DomainError.GeneralException -> R.string.err_unknown
         }

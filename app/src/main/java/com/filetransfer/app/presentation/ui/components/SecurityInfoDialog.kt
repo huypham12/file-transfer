@@ -62,6 +62,21 @@ fun SecurityInfoDialog(
     val bioManager = remember { com.filetransfer.app.core.security.biometric.BiometricAuthManager(context) }
     val canAuth = remember { bioManager.canAuthenticate() }
     val bioStatusEnum = remember { bioManager.getBiometricStatus() }
+    val hwLevel = remember {
+        runCatching {
+            com.filetransfer.app.core.security.keystore.AndroidKeystoreKeyManager(context).getHardwareSecurityLevel()
+        }.getOrDefault(com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.UNKNOWN)
+    }
+    val (keyStatusLabel, keyDescLabel) = when (hwLevel) {
+        com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.STRONGBOX ->
+            "StrongBox" to "Khóa nhận diện thiết bị được bảo vệ trong chip phần cứng độc lập StrongBox của Android Keystore."
+        com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.TEE ->
+            "TEE phần cứng" to "Khóa nhận diện thiết bị được bảo vệ trong vùng thực thi tin cậy (TEE) của Android Keystore."
+        com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.SOFTWARE ->
+            "Phần mềm" to "Thiết bị không báo cáo phần cứng TEE/StrongBox; khóa nhận diện được quản lý bởi Android Keystore mức phần mềm."
+        com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.UNKNOWN ->
+            "Đang bật" to "Android Keystore quản lý và bảo vệ khóa dùng để nhận diện thiết bị."
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -99,18 +114,18 @@ fun SecurityInfoDialog(
                 SecurityItemCard(
                     icon = Icons.Default.Key,
                     title = "Khóa nhận diện thiết bị",
-                    status = "Đang bật",
-                    isHighlight = true,
-                    description = "Android quản lý và bảo vệ khóa dùng để nhận diện thiết bị."
+                    status = keyStatusLabel,
+                    isHighlight = hwLevel != com.filetransfer.app.core.security.keystore.HardwareSecurityLevel.SOFTWARE,
+                    description = keyDescLabel
                 )
 
                 // 2. Bảo vệ tệp khi truyền
                 SecurityItemCard(
                     icon = Icons.Default.Lock,
                     title = "Bảo vệ tệp khi truyền",
-                    status = "Mã hóa đầu cuối",
+                    status = "TLS mTLS",
                     isHighlight = true,
-                    description = "Nội dung tệp được mã hóa giữa thiết bị gửi và nhận. Máy chủ chỉ chuyển tiếp dữ liệu đã mã hóa, không lưu tệp để tải lại sau."
+                    description = "Toàn bộ lệnh điều khiển và nội dung tệp được mã hóa đầu cuối bằng TLS mTLS kèm ghim chứng chỉ qua QR trên cả Wi-Fi nội bộ và Relay."
                 )
 
                 // 3. Lịch sử chia sẻ được mã hóa

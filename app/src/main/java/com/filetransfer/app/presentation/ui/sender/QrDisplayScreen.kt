@@ -548,13 +548,24 @@ fun QrDisplayScreen(
                         ) {
                             val fullCode = sharePayload.toQrString()
                             val displayCode = if (fullCode.length > 40) "${fullCode.take(36)}..." else fullCode
-                            Text(
-                                text = displayCode,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
+                            val verifyCode = sharePayload.computeOptionalVerificationCode()
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = displayCode,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (verifyCode != null) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.verify_code_card_title, verifyCode),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
 
                         // Hai nút hành động: Sao chép mã & Chia sẻ qua tin nhắn
@@ -566,7 +577,18 @@ fun QrDisplayScreen(
                             FilledTonalButton(
                                 onClick = {
                                     val fullCode = sharePayload.toQrString()
-                                    clipboardManager.setText(AnnotatedString(fullCode))
+                                    val sysClipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    if (sysClipboard != null) {
+                                        val clip = android.content.ClipData.newPlainText("FileTransfer Share Code", fullCode)
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                            clip.description.extras = android.os.PersistableBundle().apply {
+                                                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                            }
+                                        }
+                                        sysClipboard.setPrimaryClip(clip)
+                                    } else {
+                                        clipboardManager.setText(AnnotatedString(fullCode))
+                                    }
                                     coroutineScope.launch {
                                         snackbarHostState.showSnackbar(copySnackMsg)
                                     }

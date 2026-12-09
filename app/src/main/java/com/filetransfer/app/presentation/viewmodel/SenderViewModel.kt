@@ -350,7 +350,6 @@ class SenderViewModel(
                 ""
             }
             val primaryChannel = if (isEmulator && relayAvailable) TransferChannel.RELAY_E2EE else TransferChannel.DIRECT_LAN
-            val streamId = UUID.randomUUID().toString()
 
             val sessionMaxReceivers = preferencesManager?.maxSessionReceivers?.value ?: _uiState.value.defaultMaxReceivers
             _uiState.update { it.copy(maxReceivers = sessionMaxReceivers) }
@@ -365,7 +364,6 @@ class SenderViewModel(
                 approvalMode = _uiState.value.approvalMode,
                 channel = primaryChannel,
                 relayUrl = relayQrUrl,
-                streamId = streamId,
                 ttlSeconds = _uiState.value.selectedTtlSeconds
             )
 
@@ -421,7 +419,10 @@ class SenderViewModel(
                         fileToSend = preparedFile,
                         sessionId = sessionData.session.sessionId,
                         sessionToken = sessionData.session.sessionToken,
-                        relayUrl = verifiedSenderRelayUrl
+                        relayUrl = verifiedSenderRelayUrl,
+                        relayTicketSender = sessionData.qrPayload.relayTicketSender,
+                        peerTicketHash = sessionData.qrPayload.peerTicketHash,
+                        manifestJson = sessionData.session.manifestJson
                     )
                 }
 
@@ -509,7 +510,10 @@ class SenderViewModel(
         fileToSend: File,
         sessionId: String,
         sessionToken: String,
-        relayUrl: String
+        relayUrl: String,
+        relayTicketSender: String = sessionToken,
+        peerTicketHash: String = "",
+        manifestJson: String = ""
     ) {
         val relay = relayEngine ?: return
         relayJob?.cancel()
@@ -531,7 +535,10 @@ class SenderViewModel(
                 fileToSend
             }
 
-            val dummySession = TransferSession(
+            // Tính SHA-256 MỘT LẦN trước vòng lặp Relay (tránh tính lại tốn CPU mỗi lượt Receiver!)
+            val precomputedSha = com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(actualFile)
+
+            val relaySession = TransferSession(
                 sessionId = sessionId,
                 sessionToken = sessionToken,
                 direction = TransferDirection.SENDER,
@@ -540,11 +547,11 @@ class SenderViewModel(
                 peerFingerprint = "",
                 approvalMode = _uiState.value.approvalMode,
                 transferType = if (_uiState.value.selectedFiles.size > 1) TransferType.BATCH_FILES else TransferType.SINGLE_FILE,
-                manifestJson = "",
+                manifestJson = manifestJson.ifBlank { actualFile.name },
                 totalBytes = actualFile.length(),
                 confirmedOffset = 0L,
                 tempFilePath = "",
-                expectedSha256 = "",
+                expectedSha256 = precomputedSha,
                 status = SessionStatus.PENDING,
                 startedAt = System.currentTimeMillis()
             )
@@ -560,13 +567,14 @@ class SenderViewModel(
                     var currentRelayPeer: DeviceProfile? = null
                     try {
                         raf = RandomAccessFile(actualFile, "r")
-                        val sha = com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(actualFile)
                         val ttl = _uiState.value.remainingTtlSeconds.toInt().coerceAtLeast(10)
                         relay.sendFileViaRelay(
                             relayWsUrl = relayUrl,
-                            session = dummySession,
+                            session = relaySession,
                             fileChannel = raf.channel,
-                            expectedSha256 = sha,
+                            expectedSha256 = precomputedSha,
+                            relayAuthTicket = relayTicketSender.ifBlank { sessionToken },
+                            peerTicketHash = peerTicketHash,
                             callback = object : TransferProgressCallback {
                                 override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
                                     val peer = currentRelayPeer
@@ -623,9 +631,6 @@ class SenderViewModel(
                                 currentRelayPeer = peerProfile
                                 activeRelayPeerFingerprint = peerProfile.fingerprint
                                 onDeviceConnectionRequested(peerProfile)
-                            },
-                            sasVerifier = { sasCode ->
-                                awaitSasVerification(sessionId, sasCode)
                             }
                         )
                         val totalDone = activeSessionRegistry?.getCompletedCount() ?: 0
@@ -765,12 +770,11 @@ class SenderViewModel(
                     )
                 }
 
-                val activeReceivers = activeSessionRegistry?.getActiveCount() ?: 0
                 val occupiedReceivers = activeSessionRegistry?.getOccupiedCount() ?: 0
                 val sId = _uiState.value.sessionId
 
-                // Nếu không có bất kỳ thiết bị nào đang kết nối/đang tải, đóng phiên ngay lập tức
-                if (occupiedReceivers == 0 || activeReceivers == 0) {
+                // Chỉ đóng phiên khi KHÔNG còn bất kỳ thiết bị nào chiếm chỗ (WAITING_APPROVAL, TRANSFERRING, DISCONNECTED)
+                if (occupiedReceivers == 0) {
                     if (sId.isNotBlank()) {
                         scope.launch {
                             if (stopSharingSessionUseCase != null) {
@@ -1088,6 +1092,7 @@ class SenderViewModel(
      */
     fun revokeReceiver(fingerprint: String) {
         lanEngine?.revokeReceiver(fingerprint)
+        relayEngine?.revokeReceiver(fingerprint)
         activeSessionRegistry?.revoke(fingerprint)
         if (activeRelayPeerFingerprint == fingerprint) {
             activeRelayPeerFingerprint = null

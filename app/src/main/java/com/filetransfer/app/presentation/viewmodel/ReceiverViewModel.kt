@@ -103,9 +103,7 @@ class ReceiverViewModel(
     fun validateShareCode(codeText: String): Result<SessionQrPayload> {
         return try {
             val payload = SessionQrPayload.parse(codeText)
-            if (!scanQrTokenUseCase.verifyPayloadSignature(payload)) {
-                Result.failure(DomainError.InvalidCredential)
-            } else if (payload.isExpired) {
+            if (payload.isExpired) {
                 Result.failure(DomainError.SessionExpired)
             } else {
                 Result.success(payload)

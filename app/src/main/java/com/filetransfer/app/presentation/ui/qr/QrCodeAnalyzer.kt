@@ -8,6 +8,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Bộ phân tích khung hình CameraX sử dụng Google ML Kit Barcode Scanning offline.
@@ -22,22 +23,22 @@ class QrCodeAnalyzer(
         .build()
 
     private val scanner = BarcodeScanning.getClient(options)
-    private var isScanningEnabled = true
+    private val scanningEnabled = AtomicBoolean(true)
 
     fun setScanningEnabled(enabled: Boolean) {
-        isScanningEnabled = enabled
+        scanningEnabled.set(enabled)
     }
 
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
         val mediaImage = imageProxy.image
-        if (mediaImage != null && isScanningEnabled) {
+        if (mediaImage != null && scanningEnabled.get()) {
             val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
             scanner.process(image)
                 .addOnSuccessListener { barcodes ->
                     for (barcode in barcodes) {
                         val rawValue = barcode.rawValue ?: barcode.displayValue
-                        if (!rawValue.isNullOrBlank()) {
+                        if (!rawValue.isNullOrBlank() && scanningEnabled.compareAndSet(true, false)) {
                             onQrCodeDetected(rawValue)
                             break
                         }
