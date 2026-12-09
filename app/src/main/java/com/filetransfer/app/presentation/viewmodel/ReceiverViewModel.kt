@@ -149,7 +149,7 @@ class ReceiverViewModel(
     fun requestConnection(
         targetDir: File,
         callback: com.filetransfer.app.core.transfer.TransferProgressCallback? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null,
+        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         onConnected: ((File) -> Unit)? = null,
         tempDir: File? = null
     ) {
@@ -187,8 +187,8 @@ class ReceiverViewModel(
                 lanEngine = engine ?: LanTransferEngine(),
                 relayEngineOverride = relayEngine,
                 callback = callback,
-                sasVerifier = sasVerifier,
-                tempDirectory = tempDir
+                tempDirectory = tempDir,
+                onManifestRiskCheck = onManifestRiskCheck
             )
 
             downloadResult.onSuccess { downloadedFile ->

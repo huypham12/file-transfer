@@ -53,7 +53,7 @@ class TransferViewModel(
     val uiState: StateFlow<TransferUiState> = _uiState.asStateFlow()
 
     private var progressJob: Job? = null
-    private var pendingSasDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    private var pendingManifestRiskDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private var lastEmitTime = 0L
     private var sessionStartTime = System.currentTimeMillis()
     private var pausedAccumulatedMs = 0L
@@ -112,6 +112,8 @@ class TransferViewModel(
         peerDeviceModel: String,
         channel: TransferChannel
     ) {
+        pendingManifestRiskDeferred?.complete(false)
+        pendingManifestRiskDeferred = null
         sessionStartTime = System.currentTimeMillis()
         pausedAccumulatedMs = 0L
         pauseStartTime = 0L
@@ -130,8 +132,8 @@ class TransferViewModel(
                 durationText = "",
                 channel = channel,
                 state = TransferEngineState.CONNECTING,
-                sasCode = null,
-                isWaitingSasConfirmation = false,
+                pendingRiskyManifestFiles = emptyList(),
+                isWaitingManifestRiskConfirm = false,
                 errorMessage = null,
                 errorCode = null
             )
@@ -139,36 +141,46 @@ class TransferViewModel(
     }
 
     /**
-     * Tạm dừng luồng nhận Relay chờ Người nhận xác nhận khớp mã SAS 6 chữ số với màn hình Người gửi.
+     * Tạm dừng luồng nhận (LAN / Relay) trước 0x03 REQUEST_STREAM để hiển thị cảnh báo
+     * danh sách tệp có phần mở rộng rủi ro cao vừa giải mã từ SESSION_MANIFEST (ADR-11 [11A]).
      */
-    suspend fun awaitSasConfirmation(sasCode: String): Boolean {
-        pendingSasDeferred?.complete(false)
+    suspend fun awaitManifestRiskConfirmation(riskyFileNames: List<String>): Boolean {
+        pendingManifestRiskDeferred?.complete(false)
         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        pendingSasDeferred = deferred
+        pendingManifestRiskDeferred = deferred
         _uiState.update {
             it.copy(
-                sasCode = sasCode,
-                isWaitingSasConfirmation = true,
-                state = TransferEngineState.WAITING_SAS_VERIFICATION
+                pendingRiskyManifestFiles = riskyFileNames,
+                isWaitingManifestRiskConfirm = true
             )
         }
         return try {
             deferred.await()
         } finally {
-            if (pendingSasDeferred === deferred) {
-                pendingSasDeferred = null
-                _uiState.update { it.copy(isWaitingSasConfirmation = false) }
+            if (pendingManifestRiskDeferred === deferred) {
+                pendingManifestRiskDeferred = null
+                _uiState.update {
+                    it.copy(
+                        pendingRiskyManifestFiles = emptyList(),
+                        isWaitingManifestRiskConfirm = false
+                    )
+                }
             }
         }
     }
 
     /**
-     * Người nhận xác nhận mã SAS khớp (true) hoặc không khớp / hủy phiên (false).
+     * Người nhận chọn tiếp tục tải (true) hoặc hủy phiên do tệp rủi ro cao (false).
      */
-    fun confirmSasMatch(matched: Boolean) {
-        _uiState.update { it.copy(isWaitingSasConfirmation = false) }
-        pendingSasDeferred?.complete(matched)
-        pendingSasDeferred = null
+    fun confirmManifestRiskProceed(proceed: Boolean) {
+        _uiState.update {
+            it.copy(
+                pendingRiskyManifestFiles = emptyList(),
+                isWaitingManifestRiskConfirm = false
+            )
+        }
+        pendingManifestRiskDeferred?.complete(proceed)
+        pendingManifestRiskDeferred = null
     }
 
     /**
@@ -232,16 +244,11 @@ class TransferViewModel(
                         sessionId = sessionId,
                         fileName = fileName.ifBlank { current.fileName },
                         state = newState,
-                        isWaitingSasConfirmation = if (newState == TransferEngineState.WAITING_SAS_VERIFICATION) current.isWaitingSasConfirmation else false,
                         channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
                         errorMessage = if (newState != TransferEngineState.FAILED) null else current.errorMessage,
                         errorCode = if (newState != TransferEngineState.FAILED) null else current.errorCode
                     )
                 }
-            }
-
-            override fun onSasGenerated(sasCode: String) {
-                _uiState.update { it.copy(sasCode = sasCode) }
             }
 
             override fun onCompleted(transferId: String, finalSha256: String) {
@@ -254,7 +261,8 @@ class TransferViewModel(
                         transferredBytes = current.totalBytes,
                         progressPercent = 1f,
                         state = TransferEngineState.COMPLETED,
-                        isWaitingSasConfirmation = false,
+                        pendingRiskyManifestFiles = emptyList(),
+                        isWaitingManifestRiskConfirm = false,
                         durationText = durationFormatted,
                         activeDurationSeconds = activeSec,
                         averageSpeedBytesPerSec = avgSpeed
@@ -274,7 +282,8 @@ class TransferViewModel(
                     current.copy(
                         sessionId = sessionId,
                         state = TransferEngineState.FAILED,
-                        isWaitingSasConfirmation = false,
+                        pendingRiskyManifestFiles = emptyList(),
+                        isWaitingManifestRiskConfirm = false,
                         errorCode = errorCode,
                         errorMessage = friendlyMessage
                     )
@@ -393,7 +402,6 @@ class TransferViewModel(
                             speedBytesPerSec = if (progress.speedBytesPerSec > 0L) progress.speedBytesPerSec else speed,
                             channel = progress.channel,
                             state = progress.state,
-                            sasCode = progress.sasCode,
                             errorCode = progress.errorCode,
                             errorMessage = progress.errorMessage,
                             etaSeconds = eta
@@ -806,11 +814,17 @@ class TransferViewModel(
     }
 
     fun cancelTransfer(sessionId: String) {
-        pendingSasDeferred?.complete(false)
-        pendingSasDeferred = null
+        pendingManifestRiskDeferred?.complete(false)
+        pendingManifestRiskDeferred = null
         scope.launch {
             controlSessionUseCase(sessionId, SessionCmd.CANCEL)
-            _uiState.update { it.copy(state = TransferEngineState.CANCELLED, isWaitingSasConfirmation = false) }
+            _uiState.update {
+                it.copy(
+                    state = TransferEngineState.CANCELLED,
+                    pendingRiskyManifestFiles = emptyList(),
+                    isWaitingManifestRiskConfirm = false
+                )
+            }
             progressJob?.cancel()
         }
     }
@@ -821,8 +835,8 @@ class TransferViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        pendingSasDeferred?.complete(false)
-        pendingSasDeferred = null
+        pendingManifestRiskDeferred?.complete(false)
+        pendingManifestRiskDeferred = null
         progressJob?.cancel()
     }
 }

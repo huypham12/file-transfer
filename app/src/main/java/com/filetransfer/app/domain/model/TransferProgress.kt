@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.domain.model
+package com.filetransfer.app.domain.model
 
 import com.filetransfer.app.core.transfer.TransferEngineState
 
@@ -14,7 +14,6 @@ data class TransferProgress(
     val progressPercent: Float = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f,
     val channel: TransferChannel = TransferChannel.DIRECT_LAN,
     val state: TransferEngineState = TransferEngineState.IDLE,
-    val sasCode: String? = null,
     val errorCode: String? = null,
     val errorMessage: String? = null
 ) {

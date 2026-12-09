@@ -98,25 +98,6 @@ object SessionSecretDeriver {
         }
     }
 
-    /**
-     * Dẫn xuất mã đối chiếu 6 chữ số tùy chọn cho luồng chia sẻ Share Code từ xa (ADR-11 [11D]).
-     * Ràng buộc trực tiếp `senderCertFpHex` (chứng chỉ TLS đã ghim) và `sessionId`.
-     */
-    fun computeShareVerificationCode(senderCertFpBytes: ByteArray, sessionId: String): String {
-        require(senderCertFpBytes.size == AppConstants.Crypto.CERT_FINGERPRINT_BYTES) {
-            "Certificate SHA-256 fingerprint phải có đúng 32 bytes"
-        }
-        val md = MessageDigest.getInstance(AppConstants.Crypto.HASH_SHA256)
-        md.update(AppConstants.Crypto.VERIFY_CODE_DOMAIN_PREFIX.toByteArray(StandardCharsets.UTF_8))
-        md.update(toLowerHex(senderCertFpBytes).toByteArray(StandardCharsets.UTF_8))
-        md.update('|'.code.toByte())
-        md.update(sessionId.toByteArray(StandardCharsets.UTF_8))
-        val digest = md.digest()
-        val positiveInt = ByteBuffer.wrap(digest, 0, 4).order(ByteOrder.BIG_ENDIAN).int and 0x7FFFFFFF
-        val sixDigit = "%06d".format(positiveInt % 1_000_000)
-        return "${sixDigit.substring(0, 3)} ${sixDigit.substring(3, 6)}"
-    }
-
     fun sha256(data: ByteArray): ByteArray =
         MessageDigest.getInstance(AppConstants.Crypto.HASH_SHA256).digest(data)
 

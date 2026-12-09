@@ -187,7 +187,6 @@ object AppConstants {
         const val HKDF_INFO_SESSION_TOKEN = "ft/v2/session-token"
         const val HKDF_INFO_RELAY_SENDER = "ft/v2/relay/sender"
         const val HKDF_INFO_RELAY_RECEIVER = "ft/v2/relay/receiver"
-        const val VERIFY_CODE_DOMAIN_PREFIX = "ft/v2/verify|"
     }
 
     object Protocol {

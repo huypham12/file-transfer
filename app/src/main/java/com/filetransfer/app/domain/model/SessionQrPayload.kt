@@ -48,15 +48,6 @@ data class SessionQrPayload(
     }
 
     /**
-     * Mã đối chiếu 6 chữ số tùy chọn dùng khi chia sẻ Share Code từ xa (ADR-11 [11D]).
-     */
-    fun computeOptionalVerificationCode(): String? {
-        val fpBytes = senderCertFingerprintBytes() ?: return null
-        if (sessionId.isBlank()) return null
-        return SessionSecretDeriver.computeShareVerificationCode(fpBytes, sessionId)
-    }
-
-    /**
      * Kiểm tra thời hạn hiệu lực của mã QR (TTL).
      */
     val isExpired: Boolean get() = System.currentTimeMillis() > expiresAt

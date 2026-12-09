@@ -162,11 +162,13 @@ fun ReceiverHomeScreen(
                                 fileName = fileName
                             )
 
-                            // 3. Bắt đầu phiên tải tệp (T1 TLS mTLS + QR Certificate Pinning — không cần hộp thoại SAS chặn)
+                            // 3. Bắt đầu phiên tải tệp (T1 TLS mTLS + QR Certificate Pinning + ADR-11 [11A] Post-Manifest Risk Check)
                             viewModel.requestConnection(
                                 targetDir = targetDir,
                                 callback = progressCallback,
-                                sasVerifier = null,
+                                onManifestRiskCheck = { riskyNames ->
+                                    transferViewModel?.awaitManifestRiskConfirmation(riskyNames) ?: false
+                                },
                                 onConnected = { downloadedFile ->
                                     transferViewModel?.onTransferFinished(downloadedFile)
                                 },
@@ -294,36 +296,7 @@ fun ReceiverHomeScreen(
                 }
             }
 
-            // ADR-11 [11D]: Thẻ mã đối chiếu 6 số không chặn giúp đối chiếu nhanh khi nhận mã từ xa qua chat
-            val optionalVerifyCode = payload?.computeOptionalVerificationCode()
-            if (optionalVerifyCode != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.verify_code_card_title, optionalVerifyCode),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Text(
-                            text = stringResource(R.string.verify_code_card_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                        )
-                    }
-                }
-            }
+            // Đã loại bỏ thẻ mã 6 số tĩnh (ADR-11 [11D]); xác thực dựa hoàn toàn vào TLS + Certificate Pinning QR OOB
 
             // Card Đo đạc bộ nhớ máy nhận (StatFs)
             val isSufficient = uiState.isStorageSufficient

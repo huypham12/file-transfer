@@ -125,7 +125,6 @@
     <!-- ========================================================================= -->
     <string name="transfer_speed_format">%1$s/s</string>
     <string name="transfer_eta_format">Còn lại khoảng: %1$s</string>
-    <string name="transfer_sas_verified">Mã xác thực SAS: %1$s</string>
     <string name="transfer_completed_success">Truyền tải thành công!</string>
     <string name="transfer_failed_title">Truyền tải thất bại</string>
     <string name="transfer_status_idle">Sẵn sàng</string>
@@ -134,17 +133,6 @@
     <string name="transfer_status_paused">Đang tạm dừng</string>
     <string name="transfer_status_completed">Hoàn tất</string>
     <string name="transfer_status_failed">Đã hủy hoặc xảy ra lỗi</string>
-    <string name="transfer_status_waiting_sas">Đang chờ xác nhận mã bảo mật…</string>
-    <string name="transfer_waiting_sas_short">Chờ xác nhận mã</string>
-    <string name="sas_dialog_title">Đối chiếu mã bảo mật</string>
-    <string name="sas_dialog_sender_desc">So sánh 6 chữ số này với mã trên thiết bị nhận. Chỉ tiếp tục khi hai mã giống nhau:</string>
-    <string name="sas_dialog_sender_warning">Nếu khác nhau, chọn Không khớp để hủy kết nối.</string>
-    <string name="sas_dialog_receiver_desc">So sánh 6 chữ số này với mã trên thiết bị gửi. Chỉ tiếp tục khi hai mã giống nhau:</string>
-    <string name="sas_dialog_receiver_warning">Nếu khác nhau, chọn Không khớp để hủy kết nối.</string>
-    <string name="sas_btn_confirm_sender">Khớp - Tiếp tục</string>
-    <string name="sas_btn_confirm_receiver">Khớp - Bắt đầu tải</string>
-    <string name="sas_btn_mismatch_cancel">Không khớp - Hủy</string>
-    <string name="err_sas_mismatch_relay">Đã dừng kết nối qua Internet. Mã bảo mật không khớp hoặc một bên đã hủy. Kiểm tra lại với thiết bị kia. Có thể gửi trực tiếp nếu hai thiết bị cùng Wi-Fi.</string>
 
     <!-- ========================================================================= -->
     <!-- HỘP THOẠI & THÀNH PHẦN KHÁC (DIALOGS & COMPONENTS)                        -->
@@ -223,12 +211,15 @@
     <string name="risk_file_spoofed_title">Phát hiện nghi vấn giả mạo định dạng</string>
     <string name="risk_file_open_desc">Tệp này có thể chứa mã thực thi hoặc không khớp định dạng thực tế.</string>
     <string name="risk_file_open_advice">Chỉ tiếp tục mở bằng ứng dụng ngoài nếu bạn chắc chắn về nguồn gốc tệp tin.</string>
+    <string name="risk_manifest_dialog_title">Cảnh báo tệp rủi ro cao trước khi tải</string>
+    <string name="risk_manifest_dialog_desc">Phiên chia sẻ này chứa các tệp cài đặt hoặc thực thi có khả năng gây hại cho thiết bị nếu không rõ nguồn gốc:</string>
+    <string name="risk_manifest_dialog_advice">Tệp chưa được tải về máy. Chỉ tiếp tục nếu bạn tin tưởng người gửi.</string>
+    <string name="btn_risk_manifest_proceed">Vẫn tiếp tục tải</string>
+    <string name="btn_risk_manifest_cancel">Hủy nhận tệp</string>
     <string name="action_open_anyway">Vẫn mở</string>
     <string name="action_cancel_open">Đóng lại</string>
+    <string name="share_code_trusted_channel_note">Chỉ gửi hoặc nhận mã qua kênh nhắn tin tin cậy; ưu tiên quét mã QR trực tiếp.</string>
     <string name="err_0x106_session_revoked">Người gửi đã thu hồi quyền truy cập phiên chia sẻ này.</string>
     <string name="err_0x107_protocol_version_mismatch">Mã chia sẻ thuộc phiên bản cũ không tương thích. Vui lòng cập nhật ứng dụng FileTransfer trên cả hai thiết bị.</string>
     <string name="err_0x306_manifest_mismatch">Thông tin tệp thực tế không khớp với mã QR ban đầu. Đã ngắt kết nối để bảo vệ an toàn.</string>
-    <string name="verify_code_card_title">Mã đối chiếu phiên: %1$s</string>
-    <string name="verify_code_card_hint">Nếu nhận mã qua tin nhắn, hãy đối chiếu nhanh với người gửi qua cuộc gọi để chắc chắn mã không bị tráo.</string>
-    <string name="btn_verify_code_mismatch_cancel">Không khớp? Hủy ngay</string>
 </resources>

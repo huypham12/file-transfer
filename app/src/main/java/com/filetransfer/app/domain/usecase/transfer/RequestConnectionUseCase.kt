@@ -56,7 +56,6 @@ class RequestConnectionUseCase(
         lanEngine: LanTransferEngine,
         relayEngineOverride: RelayClientEngine? = null,
         callback: TransferProgressCallback? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null,
         tempDirectory: File? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
     ): Result<File> {
@@ -100,7 +99,7 @@ class RequestConnectionUseCase(
 
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory, onManifestRiskCheck)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, tempDirectory, onManifestRiskCheck)
         }
 
         // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP + TLS mTLS Pinning
@@ -145,6 +144,7 @@ class RequestConnectionUseCase(
         val rawError = exception?.message ?: "Lỗi kết nối không xác định"
         val isSecurityOrBusinessRejection = exception is SecurityException ||
                 exception is DomainError ||
+                exception is kotlin.coroutines.cancellation.CancellationException ||
                 rawError.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
                 rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
                 rawError.contains(ErrorCode.ERR_SESSION_REVOKED) ||
@@ -179,7 +179,7 @@ class RequestConnectionUseCase(
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory, onManifestRiskCheck)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, tempDirectory, onManifestRiskCheck)
         }
 
         // Xử lý các lỗi khác không thể fallback (vd: người gửi bấm từ chối 0x102)
@@ -238,7 +238,6 @@ class RequestConnectionUseCase(
         targetDirectory: File,
         relayEngine: RelayClientEngine,
         callback: TransferProgressCallback? = null,
-        sasVerifier: (suspend (String) -> Boolean)? = null,
         tempDirectory: File? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
     ): Result<File> {

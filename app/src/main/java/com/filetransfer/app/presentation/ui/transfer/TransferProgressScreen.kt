@@ -108,22 +108,22 @@ fun TransferProgressScreen(
 
     val channelColor = if (uiState.channel == TransferChannel.DIRECT_LAN) LanBadgeColor else RelayBadgeColor
 
-    if (uiState.isWaitingSasConfirmation && !uiState.sasCode.isNullOrBlank()) {
-        val formattedSas = uiState.sasCode!!.chunked(3).joinToString(" ")
+    if (uiState.isWaitingManifestRiskConfirm && uiState.pendingRiskyManifestFiles.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = {},
             properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
             icon = {
                 Icon(
-                    imageVector = Icons.Default.Security,
+                    imageVector = Icons.Default.Warning,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(36.dp)
                 )
             },
             title = {
                 Text(
-                    text = stringResource(R.string.sas_dialog_title),
+                    text = stringResource(R.string.risk_manifest_dialog_title),
+                    color = MaterialTheme.colorScheme.error,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
@@ -131,52 +131,64 @@ fun TransferProgressScreen(
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.sas_dialog_receiver_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        text = stringResource(R.string.risk_manifest_dialog_desc),
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     androidx.compose.material3.Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
                     ) {
-                        Text(
-                            text = formattedSas,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                        )
+                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            uiState.pendingRiskyManifestFiles.take(5).forEach { fileName ->
+                                Text(
+                                    text = "• $fileName",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (uiState.pendingRiskyManifestFiles.size > 5) {
+                                Text(
+                                    text = "... (+${uiState.pendingRiskyManifestFiles.size - 5})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
                     }
                     Text(
-                        text = stringResource(R.string.sas_dialog_receiver_warning),
+                        text = stringResource(R.string.risk_manifest_dialog_advice),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                Button(onClick = { viewModel.confirmSasMatch(true) }) {
-                    Text(stringResource(R.string.sas_btn_confirm_receiver))
+                Button(
+                    onClick = { viewModel.confirmManifestRiskProceed(true) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(stringResource(R.string.btn_risk_manifest_proceed))
                 }
             },
             dismissButton = {
-                OutlinedButton(
-                    onClick = { viewModel.confirmSasMatch(false) },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(stringResource(R.string.sas_btn_mismatch_cancel))
+                OutlinedButton(onClick = { viewModel.confirmManifestRiskProceed(false) }) {
+                    Text(stringResource(R.string.btn_risk_manifest_cancel))
                 }
             },
             shape = RoundedCornerShape(16.dp)
         )
     }
+
+    // Đã gỡ hộp thoại SAS chặn luồng (ADR-11 [11D])
 
     if (showCancelDialog) {
         AlertDialog(
@@ -264,30 +276,6 @@ fun TransferProgressScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                 }
-
-                if (uiState.sasCode != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(8.dp))
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Security,
-                            contentDescription = "Bảo mật SAS",
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Mã đối chiếu: ${uiState.sasCode}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
             }
 
             // Phần 2: Đồng hồ tròn biểu thị % tiến trình & tốc độ
@@ -312,21 +300,6 @@ fun TransferProgressScreen(
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     when (uiState.state) {
-                        TransferEngineState.WAITING_SAS_VERIFICATION -> {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(56.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 4.dp
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = stringResource(R.string.transfer_waiting_sas_short),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center
-                            )
-                        }
                         TransferEngineState.WAITING_APPROVAL -> {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(56.dp),
@@ -1112,7 +1085,7 @@ fun TransferProgressScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (uiState.state) {
-                    TransferEngineState.WAITING_APPROVAL, TransferEngineState.WAITING_SAS_VERIFICATION -> {
+                    TransferEngineState.WAITING_APPROVAL -> {
                         OutlinedButton(
                             onClick = { showCancelDialog = true },
                             modifier = Modifier.fillMaxWidth()
@@ -1194,7 +1167,6 @@ fun formatTransferState(state: TransferEngineState): String {
         TransferEngineState.CONNECTING -> "Đang thiết lập kết nối…"
         TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại…"
         TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi xác nhận…"
-        TransferEngineState.WAITING_SAS_VERIFICATION -> stringResource(R.string.transfer_status_waiting_sas)
         TransferEngineState.HANDSHAKING -> "Đang thiết lập kết nối…"
         TransferEngineState.TRANSFERRING -> "Đang nhận tệp…"
         TransferEngineState.PAUSED -> "Đã tạm dừng"

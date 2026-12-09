@@ -114,81 +114,7 @@ fun QrDisplayScreen(
         )
     }
 
-    // Hộp thoại chặn luồng yêu cầu Người gửi đối chiếu mã SAS 6 chữ số trên kênh Relay (GAP-03)
-    uiState.pendingSasVerification?.let { sasReq ->
-        val formattedSas = sasReq.sasCode.chunked(3).joinToString(" ")
-        AlertDialog(
-            onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = stringResource(R.string.sas_dialog_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.sas_dialog_sender_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = formattedSas,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.sas_dialog_sender_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.confirmSasVerification(true) }
-                ) {
-                    Text(stringResource(R.string.sas_btn_confirm_sender))
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { viewModel.confirmSasVerification(false) },
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Text(stringResource(R.string.sas_btn_mismatch_cancel))
-                }
-            },
-            shape = RoundedCornerShape(16.dp)
-        )
-    }
+    // Đã bỏ hộp thoại chặn SAS (ADR-11 [11D]); kênh Relay sử dụng TLS 1.3 Pinning + OOB secret + ECDSA PoP
 
     if (showStopConfirmDialog) {
         AlertDialog(
@@ -548,7 +474,6 @@ fun QrDisplayScreen(
                         ) {
                             val fullCode = sharePayload.toQrString()
                             val displayCode = if (fullCode.length > 40) "${fullCode.take(36)}..." else fullCode
-                            val verifyCode = sharePayload.computeOptionalVerificationCode()
                             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                 Text(
                                     text = displayCode,
@@ -556,15 +481,6 @@ fun QrDisplayScreen(
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (verifyCode != null) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = stringResource(R.string.verify_code_card_title, verifyCode),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
                             }
                         }
 

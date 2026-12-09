@@ -103,7 +103,6 @@ class SenderViewModel(
     private var serverJob: Job? = null
     private var relayJob: Job? = null
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
-    private var pendingSasDeferred: CompletableDeferred<Boolean>? = null
     private val approvedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val rejectedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val lastReceiverProgressTime = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
@@ -557,7 +556,7 @@ class SenderViewModel(
             )
 
             try {
-                while (isActive && _uiState.value.isSharing && _uiState.value.remainingTtlSeconds > 0) {
+                while (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getOccupiedCount() ?: 0) > 0)) {
                     val completedSlots = activeSessionRegistry?.getCompletedCount() ?: 0
                     if (completedSlots >= _uiState.value.maxReceivers) {
                         lanEngine?.cancel()
@@ -567,7 +566,8 @@ class SenderViewModel(
                     var currentRelayPeer: DeviceProfile? = null
                     try {
                         raf = RandomAccessFile(actualFile, "r")
-                        val ttl = _uiState.value.remainingTtlSeconds.toInt().coerceAtLeast(10)
+                        val remainingTtl = _uiState.value.remainingTtlSeconds.toInt()
+                        val ttl = if (remainingTtl > 0) remainingTtl.coerceAtLeast(10) else 60
                         relay.sendFileViaRelay(
                             relayWsUrl = relayUrl,
                             session = relaySession,
@@ -641,11 +641,11 @@ class SenderViewModel(
                     } catch (e: java.util.concurrent.CancellationException) {
                         break
                     } catch (e: Exception) {
-                        if (RelayClientEngine.isSasOrTamperError(e)) {
+                        if (RelayClientEngine.isCryptoOrManifestTamperError(e)) {
                             _uiState.update {
                                 it.copy(
                                     isRelayAvailable = false,
-                                    errorResId = R.string.err_sas_mismatch_relay,
+                                    errorResId = R.string.err_0x306_manifest_mismatch,
                                     errorMessage = e.message,
                                     relayDiagnosticNote = e.message
                                 )
@@ -666,51 +666,14 @@ class SenderViewModel(
                         try { raf?.close() } catch (_: Exception) {}
                     }
 
-                    if (isActive && _uiState.value.isSharing && _uiState.value.remainingTtlSeconds > 0) {
+                    if (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getOccupiedCount() ?: 0) > 0)) {
                         delay(500L)
                     }
                 }
             } finally {
-                // Zero staging buffer - không tạo tệp zip tạm trên đĩa
+                // Tệp nén tạm *_relay.zip (nếu phát sinh khi gửi thư mục) được thu dọn qua snapshotSessionFilesToWipe()
             }
         }
-    }
-
-    /**
-     * Tạm dừng luồng Relay chờ Người gửi đối chiếu mã SAS 6 chữ số với Người nhận.
-     */
-    private suspend fun awaitSasVerification(
-        sessionId: String,
-        sasCode: String
-    ): Boolean {
-        pendingSasDeferred?.complete(false)
-        val deferred = CompletableDeferred<Boolean>()
-        pendingSasDeferred = deferred
-        _uiState.update {
-            it.copy(
-                pendingSasVerification = PendingSasVerification(
-                    sessionId = sessionId,
-                    sasCode = sasCode
-                )
-            )
-        }
-        return try {
-            deferred.await()
-        } finally {
-            if (pendingSasDeferred === deferred) {
-                pendingSasDeferred = null
-                _uiState.update { it.copy(pendingSasVerification = null) }
-            }
-        }
-    }
-
-    /**
-     * Người gửi xác nhận mã SAS khớp (true) hoặc không khớp / nghi vấn MitM (false).
-     */
-    fun confirmSasVerification(matched: Boolean) {
-        _uiState.update { it.copy(pendingSasVerification = null) }
-        pendingSasDeferred?.complete(matched)
-        pendingSasDeferred = null
     }
 
     /**
@@ -789,8 +752,10 @@ class SenderViewModel(
                     serverJob = null
                     relayJob?.cancel()
                     relayJob = null
-                    lanEngine?.cancel()
-                    relayEngine?.cancel()
+                    scope.launch(Dispatchers.IO) {
+                        lanEngine?.cancel()
+                        relayEngine?.cancel()
+                    }
                     try {
                         serviceLauncher?.stopService()
                     } catch (_: Exception) {}
@@ -1091,12 +1056,10 @@ class SenderViewModel(
      * theo đúng đặc tả kiến trúc v2.2.
      */
     fun revokeReceiver(fingerprint: String) {
-        lanEngine?.revokeReceiver(fingerprint)
-        relayEngine?.revokeReceiver(fingerprint)
         activeSessionRegistry?.revoke(fingerprint)
-        if (activeRelayPeerFingerprint == fingerprint) {
+        val wasActiveRelayPeer = (activeRelayPeerFingerprint == fingerprint)
+        if (wasActiveRelayPeer) {
             activeRelayPeerFingerprint = null
-            relayEngine?.cancel()
         }
         approvedPeerFingerprints.remove(fingerprint)
         rejectedPeerFingerprints.add(fingerprint)
@@ -1110,6 +1073,13 @@ class SenderViewModel(
                 receiverProgressMap = updatedMap
             )
         }
+        scope.launch(Dispatchers.IO) {
+            lanEngine?.revokeReceiver(fingerprint)
+            val relayRevoked = relayEngine?.revokeReceiver(fingerprint) == true
+            if (wasActiveRelayPeer && !relayRevoked) {
+                relayEngine?.cancel()
+            }
+        }
     }
 
     /**
@@ -1122,12 +1092,8 @@ class SenderViewModel(
         serverJob = null
         relayJob?.cancel()
         relayJob = null
-        lanEngine?.cancel()
-        relayEngine?.cancel()
         pendingApprovalDeferred?.complete(false)
         pendingApprovalDeferred = null
-        pendingSasDeferred?.complete(false)
-        pendingSasDeferred = null
         approvedPeerFingerprints.clear()
         rejectedPeerFingerprints.clear()
         try {
@@ -1150,7 +1116,6 @@ class SenderViewModel(
                 qrBitmap = null,
                 qrPayload = null,
                 pendingApprovalDevice = null,
-                pendingSasVerification = null,
                 connectedDevices = emptyList(),
                 receiverProgressMap = emptyMap(),
                 maxReceivers = current.defaultMaxReceivers,
@@ -1160,6 +1125,8 @@ class SenderViewModel(
         }
         onStopped?.invoke()
         return scope.launch(Dispatchers.IO) {
+            lanEngine?.cancel()
+            relayEngine?.cancel()
             wipeSnapshotSafely(cleanupSnapshot)
             if (sessionId.isNotBlank()) {
                 if (stopSharingSessionUseCase != null) {
@@ -1189,17 +1156,15 @@ class SenderViewModel(
         ttlTimerJob?.cancel()
         serverJob?.cancel()
         relayJob?.cancel()
-        lanEngine?.cancel()
-        relayEngine?.cancel()
         pendingApprovalDeferred?.complete(false)
         pendingApprovalDeferred = null
-        pendingSasDeferred?.complete(false)
-        pendingSasDeferred = null
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}
         val cleanupSnapshot = snapshotSessionFilesToWipe()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            lanEngine?.cancel()
+            relayEngine?.cancel()
             wipeSnapshotSafely(cleanupSnapshot)
         }
     }

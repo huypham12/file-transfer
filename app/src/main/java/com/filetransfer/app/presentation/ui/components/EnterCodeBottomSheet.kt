@@ -253,6 +253,12 @@ fun EnterCodeBottomSheet(
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.primary
                         )
+
+                        Text(
+                            text = stringResource(R.string.share_code_trusted_channel_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

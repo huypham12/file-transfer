@@ -38,8 +38,10 @@ import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.TransferSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -76,7 +78,7 @@ class RelayClientEngine(
     private val okHttpClient: OkHttpClient = RelayWebSocketConnection.defaultClient
 ) {
     companion object {
-        fun isSasOrTamperError(error: Throwable): Boolean {
+        fun isCryptoOrManifestTamperError(error: Throwable): Boolean {
             val msg = error.message ?: return false
             return msg.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
                 msg.contains("0x305") ||
@@ -107,13 +109,14 @@ class RelayClientEngine(
                 msg.contains(ErrorCode.ERR_INSUFFICIENT_STORAGE) ||
                 msg.contains("0x302") ||
                 msg.contains("từ chối", ignoreCase = true) ||
-                isSasOrTamperError(error)
+                isCryptoOrManifestTamperError(error)
         }
     }
 
     private val serializer = FrameSerializer()
     private val isCancelled = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
+    private val controlIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var activeConnection: RelayWebSocketConnection? = null
@@ -128,6 +131,17 @@ class RelayClientEngine(
     private var currentState: TransferEngineState = TransferEngineState.IDLE
 
     fun getState(): TransferEngineState = currentState
+
+    private fun runControlIo(block: () -> Unit) {
+        val isAndroidMainThread = runCatching {
+            android.os.Looper.getMainLooper()?.thread === Thread.currentThread()
+        }.getOrDefault(false)
+        if (isAndroidMainThread) {
+            controlIoScope.launch { runCatching(block) }
+        } else {
+            runCatching(block)
+        }
+    }
 
     /** Trả về dấu vân tay SHA-256 (32B) chứng chỉ X.509 thiết bị hiện tại dùng cho TLS mTLS. */
     fun getLocalCertSha256(): ByteArray {
@@ -154,38 +168,43 @@ class RelayClientEngine(
     fun revokeReceiver(fingerprint: String): Boolean {
         if (activePeerFingerprint != fingerprint) return false
         isCancelled.set(true)
-        activeChannel?.let { ch ->
-            runCatching {
-                ch.sendFrame(
-                    serializer.buildControlSignalFrame(
-                        1,
-                        ControlSignalPayload(command = ControlSignalPayload.CMD_REVOKE, reasonCode = 0x106)
-                    )
+        val ch = activeChannel
+        val conn = activeConnection
+        activePeerFingerprint = null
+        activeChannel = null
+        activeConnection = null
+        runControlIo {
+            ch?.sendControlFrameBestEffortAndClose(
+                serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(command = ControlSignalPayload.CMD_REVOKE, reasonCode = 0x106)
                 )
-            }
-            runCatching { ch.close() }
+            )
+            runCatching { conn?.close(1000, "Receiver revoked") }
         }
-        activeConnection?.close(1000, "Receiver revoked")
         return true
     }
 
     fun cancel() {
         isCancelled.set(true)
         currentState = TransferEngineState.CANCELLED
-        activeChannel?.let { ch ->
-            runCatching {
-                ch.sendFrame(
-                    serializer.buildControlSignalFrame(
-                        1,
-                        ControlSignalPayload(command = ControlSignalPayload.CMD_CANCEL, reasonCode = 0)
-                    )
+        val ch = activeChannel
+        val conn = activeConnection
+        val partFile = activePartFile
+        activeChannel = null
+        activeConnection = null
+        activePartFile = null
+        runControlIo {
+            ch?.sendControlFrameBestEffortAndClose(
+                serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(command = ControlSignalPayload.CMD_CANCEL, reasonCode = 0)
                 )
+            )
+            runCatching { conn?.close(1000, "Người dùng đã hủy phiên") }
+            partFile?.let {
+                runCatching { SafeFileDeleter.wipeAndSanitizeFile(it) }
             }
-            runCatching { ch.close() }
-        }
-        activeConnection?.close(1000, "Người dùng đã hủy phiên")
-        activePartFile?.let {
-            runCatching { SafeFileDeleter.wipeAndSanitizeFile(it) }
         }
     }
 
@@ -837,7 +856,13 @@ class RelayClientEngine(
             }
 
             // 5C. ADR-11 [11A]: Chạy FileRiskInspector trên tên tệp trong SESSION_MANIFEST trước 0x03 REQUEST_STREAM
-            val riskyNames = accepted.manifest
+            val isBatchPayload = accepted.transferType == "BATCH_FILES" || accepted.transferType == "FOLDER_ZIP"
+            val entriesToInspect = if (isBatchPayload && accepted.manifest.size > 1) {
+                accepted.manifest.drop(1)
+            } else {
+                accepted.manifest
+            }
+            val riskyNames = entriesToInspect
                 .map { FilenameSanitizer.sanitize(it.relativePath) }
                 .filter { FileRiskInspector.inspectFileName(it).isRisky }
             if (riskyNames.isNotEmpty() && onManifestRiskCheck != null) {
