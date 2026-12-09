@@ -41,7 +41,7 @@ object NetworkConfig {
     // =========================================================================
     // 4. THỜI GIAN CHỜ VÀ HIỆU LỰC (TIMEOUTS)
     // =========================================================================
-    /** Thời gian chờ thử nghiệm LAN siêu tốc (2.5 giây) trước khi tự động chuyển tiếp sang Relay */
+    /** Thời gian chờ thử nghiệm LAN nhanh (6 giây) trước khi tự động chuyển tiếp sang Relay */
     val LAN_FAST_PROBE_TIMEOUT_MS: Int = AppConstants.Timeout.LAN_FAST_PROBE_MS.toInt()
 
     /** Thời gian chờ socket kết nối chuẩn (15 giây) */

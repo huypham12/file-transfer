@@ -3,14 +3,15 @@ package com.filetransfer.app.core.platform.share
 import com.filetransfer.app.domain.model.SessionQrPayload
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferType
+import com.filetransfer.app.domain.security.SessionSecretDeriver
 import org.junit.Assert.*
 import org.junit.Test
 
 class ShareCodeHelperTest {
 
-    private val samplePayload = SessionQrPayload(
-        sessionId = "sess_share_test_123",
-        sessionToken = "tok_share_test_456",
+    private val samplePayload = SessionQrPayload.createV2(
+        oobSecretBytes = ByteArray(32) { (it + 7).toByte() },
+        senderCertSha256 = ByteArray(32) { (0xB0 + it).toByte() },
         senderIp = "192.168.1.88",
         senderPort = 8889,
         channel = TransferChannel.DIRECT_LAN,
@@ -19,7 +20,7 @@ class ShareCodeHelperTest {
         itemCount = 3,
         senderDeviceModel = "Xiaomi Redmi Turbo 4 Pro",
         expiresAt = System.currentTimeMillis() + 300_000L
-    )
+    ).first
 
     @Test
     fun testExtractPayload_pureUri() {
@@ -42,8 +43,8 @@ class ShareCodeHelperTest {
 
         // Phân giải thành công từ chuỗi đã trích xuất
         val parsed = SessionQrPayload.parse(chatMessage)
-        assertEquals("sess_share_test_123", parsed.sessionId)
-        assertEquals("tok_share_test_456", parsed.sessionToken)
+        assertEquals(samplePayload.sessionId, parsed.sessionId)
+        assertEquals(samplePayload.sessionToken, parsed.sessionToken)
         assertEquals("192.168.1.88", parsed.senderIp)
     }
 
@@ -54,7 +55,7 @@ class ShareCodeHelperTest {
         assertEquals(json, extracted)
 
         val parsed = SessionQrPayload.parse(extracted)
-        assertEquals("sess_share_test_123", parsed.sessionId)
+        assertEquals(samplePayload.sessionId, parsed.sessionId)
     }
 
     @Test

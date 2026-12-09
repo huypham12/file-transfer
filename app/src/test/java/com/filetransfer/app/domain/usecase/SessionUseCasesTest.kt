@@ -10,6 +10,7 @@ import com.filetransfer.app.data.repository.TransferRepositoryImpl
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.DeviceProfile
+import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.SessionQrPayload
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
@@ -18,6 +19,7 @@ import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.domain.repository.IAuditRepository
 import com.filetransfer.app.domain.repository.ITransferRepository
+import com.filetransfer.app.domain.security.SessionSecretDeriver
 import com.filetransfer.app.domain.usecase.audit.RecordSecurityAuditUseCase
 import com.filetransfer.app.domain.usecase.device.GetDeviceIdentityUseCase
 import com.filetransfer.app.domain.usecase.transfer.CancelTransferSessionUseCase
@@ -113,95 +115,85 @@ class SessionUseCasesTest {
         assertEquals(ApprovalMode.AUTO_ACCEPT, session.approvalMode)
         assertTrue(session.manifestJson.contains("test_doc.pdf"))
 
-        // Kiểm tra QR Payload
+        // Kiểm tra QR Payload v2 (chứa fp & k, không lưu sessionToken xuống DB)
         assertEquals(session.sessionId, qrPayload.sessionId)
         assertEquals(session.sessionToken, qrPayload.sessionToken)
+        assertEquals(2, qrPayload.protocolVersion)
+        assertTrue(qrPayload.oobSecret.isNotBlank())
+        assertTrue(qrPayload.senderCertFingerprint.isNotBlank())
         assertEquals("192.168.1.100", qrPayload.senderIp)
         assertEquals(8888, qrPayload.senderPort)
         assertEquals("Redmi Turbo 4 Pro", qrPayload.senderDeviceModel)
         assertFalse(qrPayload.isExpired)
 
-        // Kiểm tra đã lưu DB
+        // Kiểm tra đã lưu DB (ADR-10: không lưu sessionToken thô xuống DB)
         val fromDb = transferRepository.getSessionById(session.sessionId)
         assertNotNull(fromDb)
         assertEquals(session.sessionId, fromDb?.sessionId)
+        assertEquals("", fromDb?.sessionToken)
 
         // Kiểm tra audit log
         val logs = auditRepository.getRecentLogs().first()
         assertTrue(logs.any { it.eventType == AuditEventType.SESSION_CREATED && it.sessionId == session.sessionId })
     }
 
-    private fun signPayload(payload: SessionQrPayload, km: IKeyManager = SoftwareKeyManager()): SessionQrPayload {
-        val pubKey = km.getPublicKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS) ?: km.generateDeviceKeyPair()
-        val pkB64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(pubKey.encoded)
-        val sigBytes = km.signData(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS, payload.canonicalSigningBytes())
-        val sigB64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(sigBytes)
-        return payload.copy(senderPublicKey = pkB64, signature = sigB64)
+    private fun buildValidV2Payload(expiresAt: Long = System.currentTimeMillis() + 300_000L): SessionQrPayload {
+        val km = SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val fp = km.getDeviceCertificateSha256()!!
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        return SessionQrPayload.createV2(
+            oobSecretBytes = kOob,
+            senderCertSha256 = fp,
+            senderIp = "192.168.1.50",
+            senderPort = 8888,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = 2048L,
+            itemCount = 1,
+            senderDeviceModel = "Xiaomi Redmi Turbo 4 Pro",
+            expiresAt = expiresAt
+        ).first
     }
 
     @Test
     fun testScanQrTokenUseCaseValidAndExpired() = runBlocking {
         val scanUseCase = ScanQrTokenUseCase(auditRepository)
-        val km = SoftwareKeyManager()
 
-        // 1. Quét payload hợp lệ đã ký ECDSA dạng JSON
-        val validPayload = signPayload(
-            SessionQrPayload(
-                sessionId = "sess_001",
-                sessionToken = "token_abc123",
-                senderIp = "192.168.1.50",
-                senderPort = 8888,
-                channel = TransferChannel.DIRECT_LAN,
-                transferType = TransferType.SINGLE_FILE,
-                totalBytes = 2048L,
-                itemCount = 1,
-                senderDeviceModel = "Xiaomi Redmi Turbo 4 Pro",
-                expiresAt = System.currentTimeMillis() + 300_000L
-            ),
-            km
-        )
+        // 1. Quét payload v2 hợp lệ dạng JSON
+        val validPayload = buildValidV2Payload()
 
         val jsonResult = scanUseCase(validPayload.toJson())
         assertTrue(jsonResult.isSuccess)
         val parsedJson = jsonResult.getOrThrow()
-        assertEquals("sess_001", parsedJson.sessionId)
-        assertEquals("token_abc123", parsedJson.sessionToken)
+        assertEquals(validPayload.sessionId, parsedJson.sessionId)
+        assertEquals(validPayload.sessionToken, parsedJson.sessionToken)
         assertEquals("192.168.1.50", parsedJson.senderIp)
-        assertTrue(parsedJson.signature.isNotBlank())
+        assertEquals(validPayload.senderCertFingerprint, parsedJson.senderCertFingerprint)
 
-        // 2. Quét payload hợp lệ dạng URI filetransfer://drop?payload=...
+        // 2. Quét payload v2 hợp lệ dạng URI filetransfer://drop?v=2&p=...
         val uriResult = scanUseCase(validPayload.toQrString())
         assertTrue(uriResult.isSuccess)
         val parsedUri = uriResult.getOrThrow()
-        assertEquals("sess_001", parsedUri.sessionId)
-        assertEquals("token_abc123", parsedUri.sessionToken)
+        assertEquals(validPayload.sessionId, parsedUri.sessionId)
+        assertEquals(validPayload.sessionToken, parsedUri.sessionToken)
 
-        // 3. Quét mã QR đã hết hạn (TTL 5 phút) -> mã lỗi 0x103 (ERR_SESSION_EXPIRED)
-        val expiredPayload = signPayload(
-            validPayload.copy(
-                expiresAt = System.currentTimeMillis() - 1000L, // Đã hết hạn
-                senderPublicKey = "",
-                signature = ""
-            ),
-            km
-        )
+        // 3. Quét mã QR đã hết hạn (TTL) -> mã lỗi 0x103 (ERR_SESSION_EXPIRED)
+        val expiredPayload = buildValidV2Payload(expiresAt = System.currentTimeMillis() - 1000L)
         val expiredResult = scanUseCase(expiredPayload.toQrString())
         assertTrue(expiredResult.isFailure)
-        val exception = expiredResult.exceptionOrNull()
-        assertNotNull(exception)
-        assertTrue(exception?.message?.contains("0x103") == true || exception?.message?.contains("ERR_QR_EXPIRED") == true)
+        assertTrue(expiredResult.exceptionOrNull() is DomainError.SessionExpired)
 
-        // 4. Sửa đổi 1 ký tự trong payload sau khi ký (vd đổi IP) -> bị từ chối với lỗi 0x101
-        val tamperedIpPayload = validPayload.copy(senderIp = "192.168.1.51")
-        val tamperedResult = scanUseCase(tamperedIpPayload.toQrString())
-        assertTrue("QR bị sửa 1 ký tự phải bị từ chối", tamperedResult.isFailure)
-        assertTrue(tamperedResult.exceptionOrNull()?.message?.contains("0x101") == true)
+        // 4. Mã QR v1 cũ (không có v=2) -> bị từ chối với lỗi 0x107 (anti-downgrade)
+        val legacyQr = "filetransfer://drop?payload=eyJzaWQiOiJzZXNzXzAwMSIsInRvayI6InRva18xIn0"
+        val legacyResult = scanUseCase(legacyQr)
+        assertTrue("QR v1 cũ phải bị từ chối", legacyResult.isFailure)
+        assertTrue(legacyResult.exceptionOrNull() is DomainError.ProtocolVersionMismatch)
 
-        // 5. Mã QR thiếu chữ ký số -> bị từ chối với lỗi 0x101
-        val unsignedPayload = validPayload.copy(senderPublicKey = "", signature = "")
-        val unsignedResult = scanUseCase(unsignedPayload.toQrString())
-        assertTrue("QR thiếu chữ ký phải bị từ chối", unsignedResult.isFailure)
-        assertTrue(unsignedResult.exceptionOrNull()?.message?.contains("0x101") == true)
+        // 5. Mã QR thiếu fp hoặc k sai độ dài -> bị từ chối với lỗi 0x101
+        val invalidFpPayload = validPayload.copy(senderCertFingerprint = "short_invalid_fp")
+        val invalidResult = scanUseCase(invalidFpPayload.toQrString())
+        assertTrue("QR có fp không hợp lệ phải bị từ chối", invalidResult.isFailure)
+        assertTrue(invalidResult.exceptionOrNull() is DomainError.InvalidCredential)
     }
 
     @Test

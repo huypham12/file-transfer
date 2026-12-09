@@ -8,9 +8,8 @@ import com.filetransfer.app.core.security.keystore.IKeyManager
 import com.filetransfer.app.core.security.keystore.SoftwareKeyManager
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.AuditEventType
-import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.AuditSeverity
-import com.filetransfer.app.domain.model.ManifestItem
+import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.SessionQrPayload
 import com.filetransfer.app.domain.model.SessionStatus
 import com.filetransfer.app.domain.model.TransferChannel
@@ -19,17 +18,15 @@ import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.domain.repository.IAuditRepository
 import com.filetransfer.app.domain.repository.ITransferRepository
+import com.filetransfer.app.domain.security.SessionSecretDeriver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.SecureRandom
-import java.util.Base64
-import java.util.UUID
 
 /**
- * Kết quả khởi tạo phiên phát 1-N.
+ * Kết quả khởi tạo phiên phát 1-N (Protocol v2).
  */
 data class CreateSenderSessionResult(
     val session: TransferSession,
@@ -37,8 +34,11 @@ data class CreateSenderSessionResult(
 )
 
 /**
- * FR-SND-03: Khởi tạo phiên chia sẻ & Sinh Dynamic QR Payload có chữ ký số ECDSA.
- * Tuân thủ SDD Mục 8.1 và Bảng 12.1.
+ * FR-SND-03: Khởi tạo phiên chia sẻ & Sinh Dynamic QR Payload v2 (ADR-01, ADR-02, ADR-03 [T1], ADR-11 [11A]).
+ *
+ * - Sinh bí mật gốc OOB 32-byte `K_oob` và dẫn xuất một chiều qua RFC 5869 HKDF-SHA256.
+ * - Ghim dấu vân tay SHA-256 chứng chỉ X.509 (`fp`) từ `AndroidKeyStore` vào QR để chống MitM trên TLS mTLS.
+ * - Không lưu `sessionToken` hay `K_oob` xuống cơ sở dữ liệu SQLCipher (chỉ giữ trong RAM phiên đang mở).
  */
 class CreateSenderSessionUseCase(
     private val transferRepository: ITransferRepository,
@@ -46,12 +46,6 @@ class CreateSenderSessionUseCase(
     private val auditRepository: IAuditRepository? = null,
     private val keyManager: IKeyManager = SoftwareKeyManager()
 ) {
-    private val secureRandom = SecureRandom()
-
-    /**
-     * Khởi tạo phiên chia sẻ cho danh sách tệp tin.
-     * Chạy toàn bộ I/O trên Dispatchers.IO để chống chặn Main Thread.
-     */
     suspend fun execute(
         files: List<File>,
         senderIp: String,
@@ -59,23 +53,26 @@ class CreateSenderSessionUseCase(
         approvalMode: ApprovalMode = ApprovalMode.AUTO_ACCEPT,
         channel: TransferChannel = TransferChannel.DIRECT_LAN,
         relayUrl: String = "",
-        streamId: String = "",
-        ttlSeconds: Long = com.filetransfer.app.core.constant.AppConstants.Timeout.QR_TTL_SECONDS,
-        maxReceivers: Int = com.filetransfer.app.core.constant.AppConstants.FlowControl.MAX_SESSION_RECEIVERS
+        ttlSeconds: Long = AppConstants.Timeout.QR_TTL_SECONDS,
+        maxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS
     ): Result<CreateSenderSessionResult> = withContext(Dispatchers.IO) {
         if (files.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Danh sách tệp tin chia sẻ không được rỗng"))
         }
 
+        val kOob = SessionSecretDeriver.generateOobSecret()
         try {
-            val sessionId = UUID.randomUUID().toString()
-            val sessionToken = generateSecureToken()
+            // Đảm bảo thiết bị có cặp khóa ECDSA + chứng chỉ X.509 phục vụ TLS mTLS & QR Pinning
+            if (!keyManager.hasKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)) {
+                keyManager.generateDeviceKeyPair()
+            }
+            val senderCertSha256 = keyManager.getDeviceCertificateSha256(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
+                ?: throw IllegalStateException("Không thể lấy dấu vân tay SHA-256 chứng chỉ thiết bị để ghim vào QR v2")
 
             val transferType = if (files.size > 1) TransferType.BATCH_FILES else TransferType.SINGLE_FILE
 
             var totalBytes = 0L
             val manifestArray = JSONArray()
-
             for (file in files) {
                 val size = file.length()
                 totalBytes += size
@@ -91,11 +88,10 @@ class CreateSenderSessionUseCase(
 
             val deviceProfile = deviceIdentityManager.getDeviceProfile()
             val expiresAt = System.currentTimeMillis() + (ttlSeconds * 1000L)
-            val primaryFileName = if (files.isNotEmpty()) files.first().name else ""
 
-            val unsignedPayload = SessionQrPayload(
-                sessionId = sessionId,
-                sessionToken = sessionToken,
+            val (qrPayload, derived) = SessionQrPayload.createV2(
+                oobSecretBytes = kOob,
+                senderCertSha256 = senderCertSha256,
                 senderIp = senderIp,
                 senderPort = senderPort,
                 channel = channel,
@@ -104,29 +100,13 @@ class CreateSenderSessionUseCase(
                 itemCount = files.size,
                 senderDeviceModel = deviceProfile.model,
                 relayUrl = relayUrl,
-                streamId = streamId,
-                fileName = primaryFileName,
                 expiresAt = expiresAt
             )
 
-            // Ký số ECDSA secp256r1 trên toàn bộ payload chuẩn tắc bằng khóa định danh thiết bị trong Keystore
-            val publicKey = keyManager.getPublicKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
-                ?: keyManager.generateDeviceKeyPair()
-            val pubKeyB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(publicKey.encoded)
-            val sigBytes = keyManager.signData(
-                IKeyManager.DEVICE_IDENTITY_KEY_ALIAS,
-                unsignedPayload.canonicalSigningBytes()
-            )
-            val sigB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(sigBytes)
-
-            val qrPayload = unsignedPayload.copy(
-                senderPublicKey = pubKeyB64,
-                signature = sigB64
-            )
-
-            val session = TransferSession(
-                sessionId = sessionId,
-                sessionToken = sessionToken,
+            // Phiên làm việc trong RAM giữ `sessionToken` dẫn xuất để xác thực kết nối bên trong TLS mTLS
+            val liveSession = TransferSession(
+                sessionId = derived.sessionId,
+                sessionToken = derived.sessionToken,
                 direction = TransferDirection.SENDER,
                 channel = channel,
                 peerDeviceModel = "",
@@ -144,14 +124,15 @@ class CreateSenderSessionUseCase(
                 expiresAt = expiresAt
             )
 
-            transferRepository.createSession(session)
+            // ADR-10: Không lưu bí mật `sessionToken` xuống DB SQLCipher lâu dài
+            transferRepository.createSession(liveSession.copy(sessionToken = ""))
 
             val modeText = if (approvalMode == ApprovalMode.AUTO_ACCEPT) "Tự động chấp nhận" else "Duyệt thủ công"
             val sizeMb = (totalBytes + 1024 * 1024 - 1) / (1024 * 1024)
             val sizeDisplay = if (sizeMb > 0) "$sizeMb MB" else "$totalBytes B"
             auditRepository?.logEvent(
                 SecurityAuditLog(
-                    sessionId = sessionId,
+                    sessionId = derived.sessionId,
                     actorDevice = deviceProfile.model,
                     eventType = AuditEventType.SESSION_CREATED,
                     severity = AuditSeverity.INFO,
@@ -159,16 +140,11 @@ class CreateSenderSessionUseCase(
                 )
             )
 
-            Result.success(CreateSenderSessionResult(session, qrPayload))
+            Result.success(CreateSenderSessionResult(liveSession, qrPayload))
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            kOob.fill(0)
         }
     }
-
-    private fun generateSecureToken(): String {
-        val bytes = ByteArray(AppConstants.Crypto.SESSION_TOKEN_BYTES)
-        secureRandom.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 }
-
