@@ -86,12 +86,6 @@ class SessionSecretDeriverTest {
         assertEquals(derived.peerTicketHash, parsedFromUri.peerTicketHash)
         assertEquals(payload.senderCertFingerprint, parsedFromUri.senderCertFingerprint)
         assertEquals(parsedFromUri, parsedFromCode)
-
-        // Optional verification code 11D
-        val code1 = payload.computeOptionalVerificationCode()!!
-        val code2 = parsedFromUri.computeOptionalVerificationCode()!!
-        assertEquals(code1, code2)
-        assertTrue(code1.matches(Regex("\\d{3} \\d{3}")))
     }
 
     @Test

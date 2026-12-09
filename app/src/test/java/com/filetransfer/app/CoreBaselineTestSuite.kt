@@ -1,23 +1,25 @@
 package com.filetransfer.app
 
 import com.filetransfer.app.benchmark.BufferPoolMemoryBenchmarkTest
+import com.filetransfer.app.benchmark.TlsSecureChannelThroughputBenchmarkTest
 import com.filetransfer.app.benchmark.TransferThroughputBenchmarkTest
+import com.filetransfer.app.core.network.tls.TlsSecureChannelSecurityTest
 import com.filetransfer.app.core.platform.network.AndroidNetworkMonitorTest
 import com.filetransfer.app.core.platform.service.NotificationManagerHelperTest
 import com.filetransfer.app.core.platform.service.TransferForegroundServiceTest
 import com.filetransfer.app.core.platform.share.ShareIntentParserTest
 import com.filetransfer.app.core.platform.storage.StatFsAuditorTest
-import com.filetransfer.app.core.security.crypto.CryptoEngineTest
-import com.filetransfer.app.core.security.crypto.E2EEncryptionManagerTest
-import com.filetransfer.app.core.security.crypto.SasVerificationHelperTest
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculatorTest
 import com.filetransfer.app.core.security.keystore.SoftwareKeyManagerTest
+import com.filetransfer.app.core.security.sanitizer.FileRiskInspectorTest
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizerTest
 import com.filetransfer.app.core.security.sanitizer.ZipSlipVulnerabilityTest
 import com.filetransfer.app.core.storage.saf.SafeFileDeleterTest
+import com.filetransfer.app.core.transfer.MainThreadRevokeAndCancelTest
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManagerTest
 import com.filetransfer.app.core.transfer.checkpoint.CheckpointTrackerTest
 import com.filetransfer.app.core.transfer.zip.ZipStreamIntegrationTest
+import com.filetransfer.app.domain.security.SessionSecretDeriverTest
 import com.filetransfer.app.security.AntiForensicsWipeVerificationTest
 import com.filetransfer.app.security.KeystoreHardwareSecurityTest
 import org.junit.runner.RunWith
@@ -36,9 +38,10 @@ import org.junit.runners.Suite
     ZipSlipVulnerabilityTest::class,
     SafeFileDeleterTest::class,
     Sha256StreamCalculatorTest::class,
-    CryptoEngineTest::class,
-    E2EEncryptionManagerTest::class,
-    SasVerificationHelperTest::class,
+    SessionSecretDeriverTest::class,
+    TlsSecureChannelSecurityTest::class,
+    FileRiskInspectorTest::class,
+    MainThreadRevokeAndCancelTest::class,
     CheckpointTrackerTest::class,
     AndroidNetworkMonitorTest::class,
     NotificationManagerHelperTest::class,
@@ -50,7 +53,8 @@ import org.junit.runners.Suite
     AntiForensicsWipeVerificationTest::class,
     KeystoreHardwareSecurityTest::class,
     BufferPoolMemoryBenchmarkTest::class,
-    TransferThroughputBenchmarkTest::class
+    TransferThroughputBenchmarkTest::class,
+    TlsSecureChannelThroughputBenchmarkTest::class
 )
 class CoreBaselineTestSuite
 

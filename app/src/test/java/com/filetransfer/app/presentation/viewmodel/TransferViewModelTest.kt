@@ -182,27 +182,4 @@ class TransferViewModelTest {
 
         tempDir.deleteRecursively()
     }
-
-    @Test
-    fun testAwaitSasConfirmation_blocksAndResolvesOnUserDecision() = runBlocking {
-        viewModel.initTransferSession(
-            sessionId = "sess_sas",
-            fileName = "secret.zip",
-            totalBytes = 1024L,
-            peerDeviceModel = "Pixel 8",
-            channel = TransferChannel.RELAY_E2EE
-        )
-
-        val deferredResult = async(start = CoroutineStart.UNDISPATCHED) {
-            viewModel.awaitSasConfirmation("482915")
-        }
-
-        assertTrue(viewModel.uiState.value.isWaitingSasConfirmation)
-        assertEquals("482915", viewModel.uiState.value.sasCode)
-        assertEquals(TransferEngineState.WAITING_SAS_VERIFICATION, viewModel.uiState.value.state)
-
-        viewModel.confirmSasMatch(true)
-        assertTrue(deferredResult.await())
-        assertFalse(viewModel.uiState.value.isWaitingSasConfirmation)
-    }
 }

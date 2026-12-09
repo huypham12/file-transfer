@@ -493,7 +493,7 @@ class RelayClientEngineIntegrationTest {
     }
 
     @Test
-    fun testOptionalVerificationCodeMatchesBothSidesFromOobQr_NoBlockingSasDialog() = runBlocking {
+    fun testDerivedOobTicketsBindRelayStreamWithoutBlockingSasDialog() = runBlocking {
         setupMockRelayServer()
         val relayUrl = mockWebServer.url("/v1/stream").toString()
 
@@ -525,12 +525,6 @@ class RelayClientEngineIntegrationTest {
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
         val senderFp = senderEngine.getLocalCertSha256()
-
-        // ADR-11 [11D]: Mã 6 số tùy chọn được tính toán đồng bộ trên cả 2 đầu từ (fp, sid) mà không chặn luồng
-        val senderCode = SessionSecretDeriver.computeShareVerificationCode(senderFp, derived.sessionId)
-        val receiverCode = SessionSecretDeriver.computeShareVerificationCode(senderFp, derived.sessionId)
-        assertEquals("Mã xác minh 6 số tùy chọn hai bên phải trùng khớp 100%", senderCode, receiverCode)
-        assertEquals("Độ dài mã xác minh (XXX YYY) phải đúng 7 ký tự", 7, senderCode.length)
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->

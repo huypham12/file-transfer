@@ -1,17 +1,18 @@
 package com.filetransfer.app.e2e
 
-import com.filetransfer.app.core.protocol.BinaryFrameParser
-import com.filetransfer.app.core.protocol.ChunkFrame
-import com.filetransfer.app.core.protocol.FrameSerializer
-import com.filetransfer.app.core.security.crypto.E2EEncryptionManager
+import com.filetransfer.app.core.network.relay.AttachStreamRequest
+import com.filetransfer.app.core.network.relay.AttachStreamResponse
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
-import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
+import com.filetransfer.app.core.security.keystore.SoftwareKeyManager
+import com.filetransfer.app.core.transfer.relay.RelayClientEngine
+import com.filetransfer.app.domain.model.DeviceProfile
+import com.filetransfer.app.domain.model.TransferChannel
+import com.filetransfer.app.domain.model.TransferDirection
+import com.filetransfer.app.domain.model.TransferSession
+import com.filetransfer.app.domain.security.SessionSecretDeriver
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -23,30 +24,33 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Stage 8 E2E Test: Kiểm thử Tích hợp Toàn diện Luồng Chuyển tiếp E2EE qua Go Relay Server.
+ * E2E Test cho Luồng Chuyển tiếp Relay T1 (`RelayClientEngine` + `TlsSecureChannel` + `AttachStreamRequest/Response`).
+ *
  * Kiểm chứng:
- * 1. Ghép nối WebSocket WSS 2 chiều qua cặp ChannelBridge trên bộ nhớ RAM.
- * 2. Trao đổi khóa ECDH Ephemeral (secp256r1) và dẫn xuất HKDF-SHA256 (RFC 5869) ra khóa phiên K_session.
- * 3. Chuỗi xác minh trực quan SAS 6 chữ số giữa 2 bên.
- * 4. Mã hóa từng chunk 64KB bằng AES-256-GCM với IV tăng dần và AEAD Auth Tag.
- * 5. Nguyên lý Zero-Knowledge: Relay Server chỉ trung chuyển dòng byte mã hóa, không lưu đĩa, không có khóa giải mã.
- * 6. Phát hiện và từ chối ngay lập tức khi bản tin mã hóa bị can thiệp (Tampered Ciphertext).
+ * 1. Dẫn xuất cặp vé định tuyến một chiều (`relayTicketSender`, `relayTicketReceiver`, `peerTicketHash`) và `sessionToken` từ `K_oob`.
+ * 2. Ghép nối hai đầu WebSocket qua Go Relay bridge với `ATTACH_STREAM` thật.
+ * 3. Toàn bộ khung tin ứng dụng (kể cả `0x01 CONNECT_REQUEST`, `0x02 CONNECT_ACCEPTED` và `0x04 DATA_CHUNK`)
+ *    được mã hóa đầu cuối bởi TLS mTLS Record Layer (`TlsSecureChannel`); Relay không đọc được plaintext hay header `0x53 0x44`.
+ * 4. Giả mạo 1 bit bản ghi TLS `0x17` trên Relay khiến AEAD tag fail và hủy phiên ngay tức thì.
+ * 5. Ghim chứng chỉ sai (`fp`) khiến TLS handshake từ chối ngay trước khi phát sinh lưu lượng ứng dụng.
  */
 class RelayTransferE2ETest {
 
@@ -54,18 +58,14 @@ class RelayTransferE2ETest {
     val tempFolder = TemporaryFolder()
 
     private lateinit var mockWebServer: MockWebServer
-    private val capturedFramesOnRelay = CopyOnWriteArrayList<ByteArray>()
-    private val client = OkHttpClient.Builder()
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val capturedBinaryFrames = CopyOnWriteArrayList<ByteArray>()
+    private val capturedAttachRequests = CopyOnWriteArrayList<AttachStreamRequest>()
 
     @Before
     fun setUp() {
-        capturedFramesOnRelay.clear()
+        capturedBinaryFrames.clear()
+        capturedAttachRequests.clear()
         mockWebServer = MockWebServer()
-        setupMockRelayServer()
-        mockWebServer.start()
     }
 
     @After
@@ -75,245 +75,349 @@ class RelayTransferE2ETest {
         } catch (_: Exception) {}
     }
 
-    /**
-     * Giả lập Go Relay Server chuyển tiếp nhị phân phi trạng thái trên RAM (Zero-Knowledge).
-     */
-    private fun setupMockRelayServer() {
-        class ChannelBridge {
+    private fun setupMockRelayServer(tamperFirstLargeAppRecord: Boolean = false) {
+        class BridgePair {
             var senderSocket: WebSocket? = null
             var receiverSocket: WebSocket? = null
+            val pendingForSender = mutableListOf<Any>()
+            val pendingForReceiver = mutableListOf<Any>()
         }
 
-        val bridges = ConcurrentHashMap<String, ChannelBridge>()
+        val bridges = ConcurrentHashMap<String, BridgePair>()
+        val tamperedOnce = AtomicBoolean(false)
 
         mockWebServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val listener = object : WebSocketListener() {
-                    private var currentSocket: WebSocket? = null
-                    private var assignedStreamId: String? = null
-                    private var role: String? = null
-
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        currentSocket = webSocket
-                    }
+                    private var currentRole: String? = null
+                    private var currentStreamId: String? = null
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        // Protocol handshake: {"action":"ATTACH_STREAM", "streamId":"xyz", "role":"SENDER|RECEIVER"}
-                        if (text.contains("ATTACH_STREAM")) {
-                            val streamId = if (text.contains("stream_e2e_001")) "stream_e2e_001" else "default_stream"
-                            assignedStreamId = streamId
-                            role = if (text.contains("SENDER")) "SENDER" else "RECEIVER"
+                        if (currentRole == null && text.contains("ATTACH_STREAM")) {
+                            val attachReq = AttachStreamRequest.fromJson(text)
+                            capturedAttachRequests.add(attachReq)
+                            currentRole = attachReq.role
+                            currentStreamId = attachReq.streamId
 
-                            val bridge = bridges.computeIfAbsent(streamId) { ChannelBridge() }
-                            if (role == "SENDER") {
-                                bridge.senderSocket = webSocket
-                            } else {
-                                bridge.receiverSocket = webSocket
+                            val pair = bridges.computeIfAbsent(attachReq.streamId) { BridgePair() }
+                            val pendingToFlush = mutableListOf<Any>()
+
+                            synchronized(pair) {
+                                if (attachReq.role == "SENDER") {
+                                    pair.senderSocket = webSocket
+                                    pendingToFlush.addAll(pair.pendingForSender)
+                                    pair.pendingForSender.clear()
+                                } else {
+                                    pair.receiverSocket = webSocket
+                                    pendingToFlush.addAll(pair.pendingForReceiver)
+                                    pair.pendingForReceiver.clear()
+                                }
                             }
-                            webSocket.send("{\"status\": 200, \"message\": \"ATTACHED_OK\"}")
+
+                            webSocket.send(
+                                AttachStreamResponse(
+                                    status = "ATTACHED",
+                                    streamId = attachReq.streamId,
+                                    role = attachReq.role,
+                                    message = "OK"
+                                ).toJson()
+                            )
+
+                            for (item in pendingToFlush) {
+                                when (item) {
+                                    is String -> webSocket.send(item)
+                                    is ByteString -> webSocket.send(item)
+                                }
+                            }
+                            return
+                        }
+
+                        currentStreamId?.let { sId ->
+                            val pair = bridges[sId] ?: return@let
+                            synchronized(pair) {
+                                val peer = if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                                if (peer != null) {
+                                    peer.send(text)
+                                } else {
+                                    val queue = if (currentRole == "SENDER") pair.pendingForReceiver else pair.pendingForSender
+                                    queue.add(text)
+                                }
+                            }
                         }
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        val rawData = bytes.toByteArray()
-                        capturedFramesOnRelay.add(rawData)
+                        var raw = bytes.toByteArray()
+                        capturedBinaryFrames.add(raw)
 
-                        // Relay Server định tuyến dòng byte: nếu nhận từ Sender thì forward sang Receiver
-                        assignedStreamId?.let { streamId ->
-                            val bridge = bridges[streamId]
-                            if (role == "SENDER") {
-                                bridge?.receiverSocket?.send(bytes)
-                            } else {
-                                bridge?.senderSocket?.send(bytes)
+                        if (tamperFirstLargeAppRecord &&
+                            currentRole == "SENDER" &&
+                            raw.size > 512 &&
+                            raw[0] == 0x17.toByte() &&
+                            tamperedOnce.compareAndSet(false, true)
+                        ) {
+                            raw = raw.copyOf()
+                            raw[raw.size - 10] = (raw[raw.size - 10].toInt() xor 0xFF).toByte()
+                        }
+
+                        val forwarded = raw.toByteString()
+                        currentStreamId?.let { sId ->
+                            val pair = bridges[sId] ?: return@let
+                            synchronized(pair) {
+                                val peer = if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                                if (peer != null) {
+                                    peer.send(forwarded)
+                                } else {
+                                    val queue = if (currentRole == "SENDER") pair.pendingForReceiver else pair.pendingForSender
+                                    queue.add(forwarded)
+                                }
                             }
                         }
+                    }
+
+                    private fun closePeer(code: Int, reason: String) {
+                        currentStreamId?.let { sId ->
+                            val pair = bridges[sId] ?: return@let
+                            val peer = synchronized(pair) {
+                                if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                            }
+                            runCatching { peer?.close(code, reason) }
+                        }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        runCatching { webSocket.close(code, reason) }
+                        closePeer(1000, "Peer closing")
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        closePeer(1000, "Peer closed")
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        closePeer(1011, "Peer failure")
                     }
                 }
                 return MockResponse().withWebSocketUpgrade(listener)
             }
         }
-    }
-
-    private fun createDummyFile(sizeBytes: Int, name: String = "relay_payload.bin"): File {
-        val file = tempFolder.newFile(name)
-        FileOutputStream(file).use { fos ->
-            val buf = ByteArray(1024) { (it * 7 % 256).toByte() }
-            var written = 0
-            while (written < sizeBytes) {
-                val toWrite = minOf(buf.size, sizeBytes - written)
-                fos.write(buf, 0, toWrite)
-                written += toWrite
-            }
-        }
-        return file
+        mockWebServer.start()
     }
 
     @Test
-    fun testEndToEndRelayTransfer_E2EEncryption(): Unit = runBlocking {
-        val sourceFile = createDummyFile(sizeBytes = 128 * 1024, name = "top_secret_e2e.doc")
-        val targetFile = tempFolder.newFile("received_e2e.doc")
-        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+    fun testRelayE2EETransfer_FullPipelineAndZeroKnowledge() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
 
-        val streamId = "stream_e2e_001"
-        val wsUrl = mockWebServer.url("/v1/stream").toString()
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
 
-        // 1. Khởi tạo E2EEncryptionManager cho Sender (Alice) và Receiver (Bob)
-        val aliceE2E = E2EEncryptionManager()
-        val bobE2E = E2EEncryptionManager()
-
-        val aliceKeyPayload = aliceE2E.initSession(streamId)
-        val bobKeyPayload = bobE2E.initSession(streamId)
-
-        // 2. Trao đổi khóa Ephemeral ECDH secp256r1 và sinh mã SAS 6 chữ số
-        val aliceSas = aliceE2E.completeKeyExchange(bobKeyPayload)
-        val bobSas = bobE2E.completeKeyExchange(aliceKeyPayload)
-        assertEquals("Mã SAS đối chiếu giữa 2 thiết bị phải trùng khớp 100%", aliceSas, bobSas)
-        assertEquals(6, aliceSas.length)
-        assertTrue(aliceE2E.isEstablished())
-        assertTrue(bobE2E.isEstablished())
-
-        // 3. Kết nối WebSocket vào Relay Server
-        val senderAttached = CompletableDeferred<Unit>()
-        val receiverAttached = CompletableDeferred<Unit>()
-        val receiverDone = CompletableDeferred<Unit>()
-
-        val serializer = FrameSerializer()
-        val parser = BinaryFrameParser()
-
-        // --- Receiver WebSocket ---
-        val receiverReq = Request.Builder().url(wsUrl).build()
-        val receivedPlaintextChunks = CopyOnWriteArrayList<ByteArray>()
-        var receiverChunkCounter = 0L
-
-        val receiverWs = client.newWebSocket(receiverReq, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send("{\"action\":\"ATTACH_STREAM\", \"streamId\":\"$streamId\", \"role\":\"RECEIVER\"}")
+        val secretMarker = "TOP_SECRET_KMA_RELAY_PAYLOAD_MARKER"
+        val sourceFile = tempFolder.newFile("relay_e2e_secret.bin")
+        val targetFile = File(tempFolder.root, "relay_e2e_received.bin")
+        FileOutputStream(sourceFile).use { fos ->
+            val markerBytes = secretMarker.toByteArray(StandardCharsets.UTF_8)
+            repeat(512) {
+                fos.write(markerBytes)
             }
+        }
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.contains("ATTACHED_OK")) {
-                    receiverAttached.complete(Unit)
-                }
+        val senderSession = TransferSession(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            confirmedOffset = 0L
+        )
+        val receiverSession = TransferSession(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            confirmedOffset = 0L
+        )
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val senderCertFp = senderEngine.getLocalCertSha256()
+
+        val senderJob = async {
+            FileInputStream(sourceFile).channel.use { fc ->
+                senderEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    fileChannel = fc,
+                    expectedSha256 = expectedSha,
+                    relayAuthTicket = derived.relayTicketSender,
+                    peerTicketHash = derived.peerTicketHash
+                )
             }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                val frame = parser.parseNextFrame(ByteArrayInputStream(bytes.toByteArray()))
-                if (frame != null && frame.msgType == ChunkFrame.TYPE_DATA_CHUNK) {
-                    // Receiver giải mã từng chunk AES-256-GCM qua E2EEncryptionManager
-                    val decrypted = bobE2E.decryptChunk(chunkIndex = receiverChunkCounter++, encryptedPacket = frame.payload)
-                    receivedPlaintextChunks.add(decrypted)
-                } else if (frame != null && frame.msgType == ChunkFrame.TYPE_CONTROL_SIGNAL) {
-                    receiverDone.complete(Unit)
-                }
-            }
-        })
-
-        receiverAttached.await()
-
-        // --- Sender WebSocket ---
-        val senderReq = Request.Builder().url(wsUrl).build()
-        val senderWs = client.newWebSocket(senderReq, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send("{\"action\":\"ATTACH_STREAM\", \"streamId\":\"$streamId\", \"role\":\"SENDER\"}")
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.contains("ATTACHED_OK")) {
-                    senderAttached.complete(Unit)
-                }
-            }
-        })
-
-        senderAttached.await()
-
-        // 4. Sender đọc tệp nguồn, mã hóa bằng AES-256-GCM và gửi qua Relay
-        val bufferPool = BufferPoolManager(bufferSize = 64 * 1024, maxBuffers = 4)
-        var senderChunkCounter = 0L
-
-        val senderJob = async(Dispatchers.IO) {
-            FileInputStream(sourceFile).use { fis ->
-                var bytesRead: Int
-                val readBuf = bufferPool.acquire()
-                try {
-                    while (fis.read(readBuf).also { bytesRead = it } != -1) {
-                        val chunkPlaintext = readBuf.copyOf(bytesRead)
-                        val encryptedPacket = aliceE2E.encryptChunk(chunkIndex = senderChunkCounter++, plaintext = chunkPlaintext)
-
-                        val chunkFrame = ChunkFrame(
-                            msgType = ChunkFrame.TYPE_DATA_CHUNK,
-                            streamId = streamId.hashCode(),
-                            payload = encryptedPacket
-                        )
-                        val frameBytes = serializer.serialize(chunkFrame)
-                        senderWs.send(frameBytes.toByteString())
-                    }
-                } finally {
-                    bufferPool.release(readBuf)
-                }
-            }
-
-            // Gửi khung tin điều khiển báo kết thúc (TYPE_CONTROL_SIGNAL)
-            val endFrame = ChunkFrame(
-                msgType = ChunkFrame.TYPE_CONTROL_SIGNAL,
-                streamId = streamId.hashCode(),
-                payload = "DONE".toByteArray(Charsets.UTF_8)
+        }
+        val receiverJob = async {
+            receiverEngine.receiveFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetFile,
+                expectedSha256 = expectedSha,
+                relayAuthTicket = derived.relayTicketReceiver,
+                expectedSenderCertSha256 = senderCertFp,
+                localProfile = DeviceProfile(manufacturer = "Google", model = "Pixel 8", fingerprint = "ignored_client_fp")
             )
-            senderWs.send(serializer.serialize(endFrame).toByteString())
         }
 
-        senderJob.await()
-        receiverDone.await()
+        assertTrue("Sender Relay phải hoàn tất thành công", senderJob.await())
+        val downloaded = receiverJob.await()
+        assertNotNull("Receiver Relay phải tải xong tệp", downloaded)
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(downloaded!!))
 
-        // 5. Ghi các chunk đã giải mã vào file đích và thẩm định mã băm SHA-256
-        FileOutputStream(targetFile).use { fos ->
-            for (chunk in receivedPlaintextChunks) {
-                fos.write(chunk)
-            }
+        // Kiểm chứng vé định tuyến tách biệt trong ATTACH_STREAM
+        val senderAttach = capturedAttachRequests.firstOrNull { it.role == "SENDER" }
+        val receiverAttach = capturedAttachRequests.firstOrNull { it.role == "RECEIVER" }
+        assertNotNull(senderAttach)
+        assertNotNull(receiverAttach)
+        assertEquals(derived.relayTicketSender, senderAttach?.authTicket)
+        assertEquals(derived.peerTicketHash, senderAttach?.peerTicketHash)
+        assertEquals(derived.relayTicketReceiver, receiverAttach?.authTicket)
+        assertNull(receiverAttach?.peerTicketHash)
+        assertNotEquals(senderAttach?.authTicket, receiverAttach?.authTicket)
+
+        // Kiểm chứng Zero-Knowledge trên Relay: không lộ plaintext & không lộ header trần 0x53 0x44
+        assertTrue(capturedBinaryFrames.isNotEmpty())
+        for (wireFrame in capturedBinaryFrames) {
+            val asLatin1 = String(wireFrame, StandardCharsets.ISO_8859_1)
+            assertFalse("Relay wire bị lộ plaintext!", asLatin1.contains(secretMarker))
+            assertFalse("Relay wire bị lộ token phiên!", asLatin1.contains(derived.sessionToken))
+            val isPlainHeader = wireFrame.size >= 2 && wireFrame[0] == 0x53.toByte() && wireFrame[1] == 0x44.toByte()
+            assertFalse("Không được gửi khung ChunkFrame trần ngoài TLS!", isPlainHeader)
         }
-
-        assertEquals(sourceFile.length(), targetFile.length())
-        val targetSha256 = Sha256StreamCalculator.calculateFileSha256(targetFile)
-        assertEquals("Mã SHA-256 sau khi giải mã E2EE phải trùng khớp 100% với tệp gốc", sourceSha256, targetSha256)
-
-        // 6. Thẩm định thuộc tính Zero-Knowledge trên Go Relay Server
-        assertTrue("Relay Server phải bắt được các khung tin trung chuyển", capturedFramesOnRelay.isNotEmpty())
-        for (capturedBytes in capturedFramesOnRelay) {
-            val frame = parser.parseNextFrame(ByteArrayInputStream(capturedBytes))
-            if (frame != null && frame.msgType == ChunkFrame.TYPE_DATA_CHUNK) {
-                // Thử giải mã bằng một instance E2E mới chưa trao đổi khóa: Relay tuyệt đối không thể đọc plaintext
-                val eavesdropper = E2EEncryptionManager()
-                eavesdropper.initSession("unauthorized_stream")
-                assertThrows("Relay không có khóa phiên nên không thể giải mã nội dung", Exception::class.java) {
-                    eavesdropper.decryptChunk(0L, frame.payload)
-                }
-            }
-        }
-
-        senderWs.close(1000, "Done")
-        receiverWs.close(1000, "Done")
     }
 
     @Test
-    fun testRelayTransfer_TamperedCiphertext_RejectsImmediately() {
-        val aliceE2E = E2EEncryptionManager()
-        val bobE2E = E2EEncryptionManager()
+    fun testRelayE2EETransfer_TamperedTlsRecord_AbortsImmediately() = runBlocking {
+        setupMockRelayServer(tamperFirstLargeAppRecord = true)
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
 
-        val alicePayload = aliceE2E.initSession("stream_tamper_test")
-        val bobPayload = bobE2E.initSession("stream_tamper_test")
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
 
-        aliceE2E.completeKeyExchange(bobPayload)
-        bobE2E.completeKeyExchange(alicePayload)
-
-        val plaintext = "Dữ liệu tuyệt mật của Học viện Kỹ thuật Mật mã".toByteArray(Charsets.UTF_8)
-        val encryptedPacket = aliceE2E.encryptChunk(chunkIndex = 0L, plaintext = plaintext)
-
-        // Kẻ tấn công trên đường truyền sửa đổi 1 bit trong ciphertext
-        val tamperedCiphertext = encryptedPacket.copyOf()
-        tamperedCiphertext[tamperedCiphertext.size - 5] = (tamperedCiphertext[tamperedCiphertext.size - 5].toInt() xor 0x01).toByte()
-
-        // Thẩm định: Thuật toán giải mã AES-256-GCM phải ném ngoại lệ AEAD Tag Mismatch
-        assertThrows(Exception::class.java) {
-            bobE2E.decryptChunk(chunkIndex = 0L, encryptedPacket = tamperedCiphertext)
+        val sourceFile = tempFolder.newFile("tamper_src.bin")
+        val targetFile = File(tempFolder.root, "tamper_dst.bin")
+        FileOutputStream(sourceFile).use { fos ->
+            fos.write(ByteArray(32 * 1024) { (it % 127).toByte() })
         }
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        val senderSession = TransferSession(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            confirmedOffset = 0L
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val senderFp = senderEngine.getLocalCertSha256()
+
+        val senderJob = async {
+            runCatching {
+                FileInputStream(sourceFile).channel.use { fc ->
+                    senderEngine.sendFileViaRelay(
+                        relayWsUrl = relayUrl,
+                        session = senderSession,
+                        fileChannel = fc,
+                        expectedSha256 = expectedSha,
+                        relayAuthTicket = derived.relayTicketSender,
+                        peerTicketHash = derived.peerTicketHash
+                    )
+                }
+            }
+        }
+        val receiverJob = async {
+            runCatching {
+                receiverEngine.receiveFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = receiverSession,
+                    targetFile = targetFile,
+                    expectedSha256 = expectedSha,
+                    relayAuthTicket = derived.relayTicketReceiver,
+                    expectedSenderCertSha256 = senderFp
+                )
+            }
+        }
+
+        val recvResult = receiverJob.await()
+        delay(100)
+        senderEngine.cancel()
+        senderJob.await()
+
+        assertTrue("Gói TLS bị sửa 1 bit phải bị Receiver từ chối", recvResult.isFailure || recvResult.getOrNull() == null)
+        assertFalse("Không được lưu tệp đích khi TLS AEAD lỗi", targetFile.exists())
+    }
+
+    @Test
+    fun testRelayE2EETransfer_WrongPinnedCertFingerprint_RejectsBeforeTokenLeaves() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
+
+        val sourceFile = tempFolder.newFile("pin_src.bin")
+        sourceFile.writeBytes(ByteArray(2048) { 0x41 })
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        val senderSession = TransferSession(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            confirmedOffset = 0L
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val attackerKm = SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val wrongPinnedFp = attackerKm.getDeviceCertificateSha256()!!
+
+        val senderJob = async {
+            runCatching {
+                FileInputStream(sourceFile).channel.use { fc ->
+                    senderEngine.sendFileViaRelay(
+                        relayWsUrl = relayUrl,
+                        session = senderSession,
+                        fileChannel = fc,
+                        expectedSha256 = expectedSha,
+                        relayAuthTicket = derived.relayTicketSender,
+                        peerTicketHash = derived.peerTicketHash
+                    )
+                }
+            }
+        }
+        val receiverJob = async {
+            runCatching {
+                receiverEngine.receiveFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = receiverSession,
+                    targetFile = File(tempFolder.root, "pin_dst.bin"),
+                    expectedSha256 = expectedSha,
+                    relayAuthTicket = derived.relayTicketReceiver,
+                    expectedSenderCertSha256 = wrongPinnedFp
+                )
+            }
+        }
+
+        val recvResult = receiverJob.await()
+        senderEngine.cancel()
+        senderJob.await()
+
+        assertTrue("Sai vân tay chứng chỉ TLS phải từ chối handshake ngay", recvResult.isFailure)
     }
 }
