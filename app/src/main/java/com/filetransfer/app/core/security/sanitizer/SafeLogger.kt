@@ -54,8 +54,10 @@ object SafeLogger {
         customSink = sink
     }
 
-    private val tokenRegex = Regex("(?i)(token|sessionToken|session_token|tok)=([^\n\r\t,;&\"' ]+)")
-    private val secretRegex = Regex("(?i)(password|passphrase|secret|private_key|privateKey|privKey)=([^\n\r\t,;&\"' ]+)")
+    private val tokenRegex = Regex("(?i)(token|sessionToken|session_token|tok|authTicket|relayTicket|relayTicketSender|relayTicketReceiver|peerTicketHash|psk|k)=([^\n\r\t,;&\"' ]+)")
+    private val jsonSecretRegex = Regex("(?i)(\"(?:k|tok|sessionToken|authTicket|psk|relayTicket)\"\\s*:\\s*\")([^\"]+)(\")")
+    private val secretRegex = Regex("(?i)(password|passphrase|secret|private_key|privateKey|privKey|oobSecret)=([^\n\r\t,;&\"' ]+)")
+    private val qrUriRegex = Regex("(filetransfer://drop\\?(?:v=2&p=|payload=)|(?<![A-Za-z0-9_\\-])v2:)[A-Za-z0-9_\\-]+={0,2}")
     private val pemKeyRegex = Regex("-----BEGIN [A-Z0-9 _-]+PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 _-]+PRIVATE KEY-----")
 
     /**
@@ -66,6 +68,12 @@ object SafeLogger {
 
         var sanitized = message
         sanitized = pemKeyRegex.replace(sanitized, "[REDACTED_PRIVATE_KEY]")
+        sanitized = qrUriRegex.replace(sanitized) { matchResult ->
+            "${matchResult.groupValues[1]}[REDACTED]"
+        }
+        sanitized = jsonSecretRegex.replace(sanitized) { matchResult ->
+            "${matchResult.groupValues[1]}[REDACTED]${matchResult.groupValues[3]}"
+        }
         sanitized = tokenRegex.replace(sanitized) { matchResult ->
             "${matchResult.groupValues[1]}=[REDACTED]"
         }

@@ -4,17 +4,25 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import java.net.Socket
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.Principal
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Arrays
+import java.util.Date
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.X509ExtendedKeyManager
 
 /**
  * Hiện thực hóa [IKeyManager] kết nối trực tiếp với phần cứng Android Keystore (TEE / StrongBox).
@@ -194,6 +202,42 @@ class AndroidKeystoreKeyManager(
         }
     }
 
+    override fun getDeviceCertificate(keyAlias: String): X509Certificate? {
+        if (!hasKey(keyAlias) && keyAlias == IKeyManager.DEVICE_IDENTITY_KEY_ALIAS) {
+            generateDeviceKeyPair()
+        }
+        return keyStore.getCertificate(keyAlias) as? X509Certificate
+    }
+
+    override fun getTlsKeyManager(keyAlias: String): X509ExtendedKeyManager {
+        val cert = getDeviceCertificate(keyAlias)
+            ?: throw IllegalStateException("Không tìm thấy chứng chỉ X.509 cho alias: $keyAlias")
+        val privateKey = keyStore.getKey(keyAlias, null) as? PrivateKey
+            ?: throw IllegalStateException("Không tìm thấy PrivateKey cho alias: $keyAlias")
+        return SingleEntryTlsKeyManager(keyAlias, privateKey, arrayOf(cert))
+    }
+
+    override fun getHardwareSecurityLevel(keyAlias: String): HardwareSecurityLevel {
+        return try {
+            val privateKey = keyStore.getKey(keyAlias, null) as? PrivateKey ?: return HardwareSecurityLevel.UNKNOWN
+            val factory = KeyFactory.getInstance(privateKey.algorithm, ANDROID_KEYSTORE_PROVIDER)
+            val keyInfo = factory.getKeySpec(privateKey, KeyInfo::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                when (keyInfo.securityLevel) {
+                    KeyProperties.SECURITY_LEVEL_STRONGBOX -> HardwareSecurityLevel.STRONGBOX
+                    KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> HardwareSecurityLevel.TEE
+                    KeyProperties.SECURITY_LEVEL_SOFTWARE -> HardwareSecurityLevel.SOFTWARE
+                    else -> HardwareSecurityLevel.UNKNOWN
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                if (keyInfo.isInsideSecureHardware) HardwareSecurityLevel.TEE else HardwareSecurityLevel.SOFTWARE
+            }
+        } catch (_: Throwable) {
+            HardwareSecurityLevel.UNKNOWN
+        }
+    }
+
     override fun hasKey(keyAlias: String): Boolean {
         return try {
             keyStore.containsAlias(keyAlias)
@@ -205,6 +249,9 @@ class AndroidKeystoreKeyManager(
     private fun generateHardwareBackedEcKeyPair(keyAlias: String): PublicKey {
         val isStrongBox = isStrongBoxSupported()
 
+        val nowMs = System.currentTimeMillis()
+        val certStart = Date(nowMs - 24L * 60L * 60L * 1000L)
+        val certEnd = Date(nowMs + 25L * 365L * 24L * 60L * 60L * 1000L)
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE_PROVIDER)
         try {
             val specBuilder = KeyGenParameterSpec.Builder(
@@ -212,7 +259,13 @@ class AndroidKeystoreKeyManager(
                 KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
             ).apply {
                 setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
-                setDigests(KeyProperties.DIGEST_SHA256)
+                setDigests(
+                    KeyProperties.DIGEST_SHA256,
+                    KeyProperties.DIGEST_SHA384,
+                    KeyProperties.DIGEST_SHA512
+                )
+                setCertificateNotBefore(certStart)
+                setCertificateNotAfter(certEnd)
                 setUserAuthenticationRequired(false) // Cho phép ký trong background foreground service
                 if (isStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     setIsStrongBoxBacked(true)
@@ -229,7 +282,13 @@ class AndroidKeystoreKeyManager(
                     KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
                 ).apply {
                     setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
-                    setDigests(KeyProperties.DIGEST_SHA256)
+                    setDigests(
+                        KeyProperties.DIGEST_SHA256,
+                        KeyProperties.DIGEST_SHA384,
+                        KeyProperties.DIGEST_SHA512
+                    )
+                    setCertificateNotBefore(certStart)
+                    setCertificateNotAfter(certEnd)
                     setUserAuthenticationRequired(false)
                 }.build()
                 kpg.initialize(fallbackSpec)

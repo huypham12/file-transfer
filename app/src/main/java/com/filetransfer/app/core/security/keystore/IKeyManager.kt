@@ -1,6 +1,19 @@
 package com.filetransfer.app.core.security.keystore
 
+import java.security.MessageDigest
 import java.security.PublicKey
+import java.security.cert.X509Certificate
+import javax.net.ssl.X509ExtendedKeyManager
+
+/**
+ * Mức bảo vệ phần cứng thực tế của khóa định danh thiết bị (đọc từ Android KeyInfo).
+ */
+enum class HardwareSecurityLevel {
+    STRONGBOX,
+    TEE,
+    SOFTWARE,
+    UNKNOWN
+}
 
 /**
  * Hợp đồng giao diện quản lý cặp khóa an toàn và mật mã danh tính (Key Management Contract).
@@ -86,6 +99,33 @@ interface IKeyManager {
      * Xóa bỏ cặp khóa khỏi kho khóa theo alias.
      */
     fun deleteKey(keyAlias: String): Boolean
+
+    /**
+     * Lấy chứng chỉ X.509 gắn với khóa định danh thiết bị (dùng cho TLS mTLS & QR Certificate Pinning).
+     */
+    fun getDeviceCertificate(keyAlias: String = DEVICE_IDENTITY_KEY_ALIAS): X509Certificate? = null
+
+    /**
+     * Tính dấu vân tay SHA-256 (32 bytes) của chứng chỉ X.509 thiết bị phục vụ ghim chứng chỉ trên QR v2.
+     */
+    fun getDeviceCertificateSha256(keyAlias: String = DEVICE_IDENTITY_KEY_ALIAS): ByteArray? {
+        val cert = getDeviceCertificate(keyAlias) ?: return null
+        return MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+    }
+
+    /**
+     * Cung cấp [X509ExtendedKeyManager] trỏ trực tiếp tới khóa riêng & chứng chỉ X.509 cho TLS mTLS
+     * (trên Android Keystore, PrivateKey không bao giờ bị xuất ra RAM).
+     */
+    fun getTlsKeyManager(keyAlias: String = DEVICE_IDENTITY_KEY_ALIAS): X509ExtendedKeyManager {
+        throw UnsupportedOperationException("KeyManager này chưa hỗ trợ TLS mTLS")
+    }
+
+    /**
+     * Kiểm tra trung thực mức bảo vệ phần cứng của khóa theo Android KeyInfo (TEE/StrongBox/Software).
+     */
+    fun getHardwareSecurityLevel(keyAlias: String = DEVICE_IDENTITY_KEY_ALIAS): HardwareSecurityLevel =
+        HardwareSecurityLevel.UNKNOWN
 
     /**
      * Kiểm tra sự tồn tại của khóa theo alias.

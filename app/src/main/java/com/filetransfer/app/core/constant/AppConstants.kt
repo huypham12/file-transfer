@@ -169,12 +169,33 @@ object AppConstants {
         const val ALGORITHM_AES = "AES"
         const val CIPHER_AES_GCM = "AES/GCM/NoPadding"
         const val HASH_SHA256 = "SHA-256"
+        const val HMAC_SHA256 = "HmacSHA256"
         const val SIGNATURE_ECDSA = "SHA256withECDSA"
         const val KEY_SIZE_BITS = 256
         const val GCM_IV_LENGTH_BYTES = 12
         const val GCM_TAG_LENGTH_BITS = 128
         const val GCM_TAG_LENGTH_BYTES = 16
-        const val SESSION_TOKEN_BYTES = 16
+        const val SESSION_TOKEN_BYTES = 32
+        const val OOB_SECRET_BYTES = 32
+        const val CERT_FINGERPRINT_BYTES = 32
+        const val DERIVED_SID_BYTES = 16
+        const val DERIVED_RELAY_TICKET_BYTES = 16
+        const val DERIVED_SESSION_TOKEN_BYTES = 32
+
+        const val HKDF_SALT_V2 = "filetransfer-v2-hkdf-salt"
+        const val HKDF_INFO_SID = "ft/v2/sid"
+        const val HKDF_INFO_SESSION_TOKEN = "ft/v2/session-token"
+        const val HKDF_INFO_RELAY_SENDER = "ft/v2/relay/sender"
+        const val HKDF_INFO_RELAY_RECEIVER = "ft/v2/relay/receiver"
+        const val VERIFY_CODE_DOMAIN_PREFIX = "ft/v2/verify|"
+    }
+
+    object Protocol {
+        const val VERSION_V2 = 2
+        const val QR_URI_V2_PREFIX = "filetransfer://drop?v=2&p="
+        const val SHARE_CODE_V2_PREFIX = "v2:"
+        const val LEGACY_QR_URI_V1_PREFIX = "filetransfer://drop?payload="
+        const val MAX_DEVICE_MODEL_LENGTH = 48
     }
 
     object UI {

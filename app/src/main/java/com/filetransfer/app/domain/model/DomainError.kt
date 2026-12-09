@@ -50,6 +50,18 @@ sealed class DomainError(
         companion object : SessionFull(AppConstants.FlowControl.MAX_SESSION_RECEIVERS)
     }
 
+    object SessionRevoked : DomainError(
+        code = ErrorCode.ERR_SESSION_REVOKED,
+        technicalMessage = "Access to this sharing session has been revoked by the sender",
+        severity = AuditSeverity.WARNING
+    )
+
+    object ProtocolVersionMismatch : DomainError(
+        code = ErrorCode.ERR_PROTOCOL_VERSION_MISMATCH,
+        technicalMessage = "Incompatible QR or protocol version (Protocol v2 required; legacy v1 rejected)",
+        severity = AuditSeverity.SECURITY_ALERT
+    )
+
     // =========================================================================
     // 0x200: Kết nối Mạng & Relay Server (Network & Relay Connectivity)
     // =========================================================================
@@ -100,7 +112,13 @@ sealed class DomainError(
 
     object CryptoTampered : DomainError(
         code = ErrorCode.ERR_CRYPTO_TAMPERED,
-        technicalMessage = "AEAD authentication tag verification failed (data was tampered or corrupted)",
+        technicalMessage = "TLS/AEAD integrity verification failed (data was tampered or corrupted)",
+        severity = AuditSeverity.SECURITY_ALERT
+    )
+
+    object ManifestMismatch : DomainError(
+        code = ErrorCode.ERR_MANIFEST_MISMATCH,
+        technicalMessage = "Encrypted session manifest size or file count does not match QR preview (TOCTOU rejected)",
         severity = AuditSeverity.SECURITY_ALERT
     )
 
@@ -130,6 +148,8 @@ sealed class DomainError(
                 ErrorCode.ERR_SESSION_EXPIRED -> SessionExpired
                 ErrorCode.ERR_INVALID_ROLE -> InvalidRole
                 ErrorCode.ERR_SESSION_FULL -> SessionFull
+                ErrorCode.ERR_SESSION_REVOKED -> SessionRevoked
+                ErrorCode.ERR_PROTOCOL_VERSION_MISMATCH -> ProtocolVersionMismatch
                 ErrorCode.ERR_RELAY_UNAVAILABLE -> RelayUnavailable
                 ErrorCode.ERR_SERVER_TIMEOUT -> ServerTimeout
                 ErrorCode.ERR_SERVER_BIND_ERROR -> ServerBindError
@@ -138,6 +158,7 @@ sealed class DomainError(
                 ErrorCode.ERR_RELAY_CHANNEL_BUSY -> RelayChannelBusy
                 ErrorCode.ERR_CRYPTO_MALFORMED -> CryptoMalformed
                 ErrorCode.ERR_CRYPTO_TAMPERED -> CryptoTampered
+                ErrorCode.ERR_MANIFEST_MISMATCH -> ManifestMismatch
                 ErrorCode.ERR_BIOMETRIC_FAILED -> BiometricFailed
                 else -> GeneralException(fallbackDetail.ifBlank { "Error code: $code" })
             }
@@ -153,6 +174,8 @@ sealed class DomainError(
                 ErrorCode.ERR_SESSION_EXPIRED,
                 ErrorCode.ERR_INVALID_ROLE,
                 ErrorCode.ERR_SESSION_FULL,
+                ErrorCode.ERR_SESSION_REVOKED,
+                ErrorCode.ERR_PROTOCOL_VERSION_MISMATCH,
                 ErrorCode.ERR_RELAY_UNAVAILABLE,
                 ErrorCode.ERR_SERVER_TIMEOUT,
                 ErrorCode.ERR_SERVER_BIND_ERROR,
@@ -161,6 +184,7 @@ sealed class DomainError(
                 ErrorCode.ERR_RELAY_CHANNEL_BUSY,
                 ErrorCode.ERR_CRYPTO_MALFORMED,
                 ErrorCode.ERR_CRYPTO_TAMPERED,
+                ErrorCode.ERR_MANIFEST_MISMATCH,
                 ErrorCode.ERR_BIOMETRIC_FAILED
             )) {
                 if (msg.contains(code)) {

@@ -112,6 +112,8 @@ object ErrorCode {
     const val ERR_SESSION_EXPIRED = "0x103"
     const val ERR_INVALID_ROLE = "0x104"
     const val ERR_SESSION_FULL = "0x105"
+    const val ERR_SESSION_REVOKED = "0x106"
+    const val ERR_PROTOCOL_VERSION_MISMATCH = "0x107"
     const val ERR_RELAY_UNAVAILABLE = "0x201"
     const val ERR_SERVER_TIMEOUT = "0x202"
     const val ERR_SERVER_BIND_ERROR = "0x203"
@@ -120,6 +122,7 @@ object ErrorCode {
     const val ERR_RELAY_CHANNEL_BUSY = "0x303"
     const val ERR_CRYPTO_MALFORMED = "0x304"
     const val ERR_CRYPTO_TAMPERED = "0x305"
+    const val ERR_MANIFEST_MISMATCH = "0x306"
     const val ERR_BIOMETRIC_FAILED = "0x401"
     const val ERR_SYSTEM_EXCEPTION = "0x500"
 }

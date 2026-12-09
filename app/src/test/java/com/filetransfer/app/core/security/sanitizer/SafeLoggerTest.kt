@@ -100,5 +100,20 @@ class SafeLoggerTest {
         val clean = SafeLogger.sanitize(normal)
         assertEquals(normal, clean)
     }
+
+    @Test
+    fun testSanitizeProtocolV2SecretsAndQrUri() {
+        val raw = "URI=filetransfer://drop?v=2&p=eyJ2IjoyLCJrIjoiQUJDREVGR0gifQ authTicket=ticket_123456 k=secret_oob_999 {\"k\":\"json_secret\"}"
+        val clean = SafeLogger.sanitize(raw)
+
+        assertFalse(clean.contains("eyJ2Ijoy"))
+        assertFalse(clean.contains("ticket_123456"))
+        assertFalse(clean.contains("secret_oob_999"))
+        assertFalse(clean.contains("json_secret"))
+        assertTrue(clean.contains("filetransfer://drop?v=2&p=[REDACTED]"))
+        assertTrue(clean.contains("authTicket=[REDACTED]"))
+        assertTrue(clean.contains("k=[REDACTED]"))
+        assertTrue(clean.contains("\"k\":\"[REDACTED]\""))
+    }
 }
 
