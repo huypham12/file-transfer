@@ -1,8 +1,10 @@
 package com.filetransfer.app.core.network.relay
 
 import com.filetransfer.app.core.constant.AppConstants
+import com.filetransfer.app.core.network.transport.IByteFrameTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -12,7 +14,9 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.Closeable
+import java.io.EOFException
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -122,6 +126,50 @@ class RelayWebSocketConnection(
      */
     suspend fun awaitClosed(): Throwable? {
         return closeDeferred.await()
+    }
+
+    /**
+     * Trả về adapter [IByteFrameTransport] nối trực tiếp luồng binary WebSocket vào [com.filetransfer.app.core.network.tls.TlsSecureChannel]
+     * sau khi đã hoàn tất bản tin JSON `ATTACH_STREAM` với Go Relay.
+     */
+    fun asByteFrameTransport(readTimeoutMs: Long = AppConstants.Timeout.WS_STREAM_TIMEOUT_MS): IByteFrameTransport {
+        return object : IByteFrameTransport {
+            private val maxQueueBytes = 4L * 1024L * 1024L
+
+            override fun sendPacket(bytes: ByteArray) {
+                if (bytes.isEmpty()) return
+                val ws = webSocket ?: throw IOException("Kết nối WebSocket chưa sẵn sàng")
+                var waitedMs = 0L
+                while (ws.queueSize() > maxQueueBytes && isOpen()) {
+                    if (waitedMs >= readTimeoutMs) {
+                        throw SocketTimeoutException("Hàng đợi gửi WebSocket Relay bị nghẽn quá ${readTimeoutMs}ms")
+                    }
+                    Thread.sleep(10L)
+                    waitedMs += 10L
+                }
+                if (!sendBinary(bytes)) {
+                    throw IOException("Không thể gửi bản ghi TLS qua WebSocket Relay")
+                }
+            }
+
+            override fun receivePacket(): ByteArray {
+                return try {
+                    runBlocking { receiveBinary(readTimeoutMs) }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    throw SocketTimeoutException("Hết thời gian chờ gói TLS từ WebSocket Relay (${readTimeoutMs}ms)")
+                } catch (e: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+                    throw EOFException("Kết nối WebSocket Relay đã đóng")
+                } catch (e: IOException) {
+                    throw e
+                } catch (e: Throwable) {
+                    throw IOException("Lỗi đọc gói TLS từ WebSocket Relay: ${e.message}", e)
+                }
+            }
+
+            override fun close() {
+                this@RelayWebSocketConnection.close(1000, "TLS channel closed")
+            }
+        }
     }
 
     /**

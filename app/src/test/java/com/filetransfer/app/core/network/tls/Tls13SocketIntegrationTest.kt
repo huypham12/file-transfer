@@ -139,7 +139,6 @@ class Tls13SocketIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = expectedSha,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = true,
                 serverTimeoutMs = 5000
             )
         }
@@ -153,8 +152,8 @@ class Tls13SocketIntegrationTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir,
-            tempDirectory = tempDir,
-            useTls = true
+            expectedSenderCertSha256 = serverEngine.getLocalCertSha256(),
+            tempDirectory = tempDir
         )
 
         assertTrue("Truyền nhận LAN với TLS 1.3 phải thành công", recvResult.isSuccess)
