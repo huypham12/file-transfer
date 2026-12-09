@@ -54,8 +54,22 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     private val dirManager by lazy { StorageDirectoryManager(context) }
     private val networkMonitor by lazy { AndroidNetworkMonitor(context) }
 
-    private val lanEngine by lazy { LanTransferEngine(sessionDao = database.transferSessionDao()) }
-    private val relayEngine by lazy { RelayClientEngine(sessionDao = database.transferSessionDao()) }
+    private val storageAuditor by lazy { StatFsStorageAuditor(context) }
+
+    private val lanEngine by lazy {
+        LanTransferEngine(
+            keyManager = keyManager,
+            sessionDao = database.transferSessionDao(),
+            storageAuditor = storageAuditor
+        )
+    }
+    private val relayEngine by lazy {
+        RelayClientEngine(
+            sessionDao = database.transferSessionDao(),
+            keyManager = keyManager,
+            storageAuditor = storageAuditor
+        )
+    }
     private val serviceLauncher by lazy {
         com.filetransfer.app.core.platform.service.TransferForegroundServiceLauncherImpl(context)
     }

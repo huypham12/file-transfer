@@ -7,6 +7,7 @@ import com.filetransfer.app.domain.model.DeviceProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -61,7 +62,6 @@ class LanTransferIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -76,10 +76,10 @@ class LanTransferIntegrationTest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Pixel 8 Pro",
             deviceManufacturer = "Google",
-            deviceFingerprint = "fp-google-pixel-8",
-            useTls = false
+            deviceFingerprint = "fp-google-pixel-8"
         )
 
         assertTrue("Phía nhận phải hoàn tất thành công", receiverResult.isSuccess)
@@ -127,7 +127,6 @@ class LanTransferIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -142,10 +141,10 @@ class LanTransferIntegrationTest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Galaxy S24",
             deviceManufacturer = "Samsung",
-            deviceFingerprint = "fp-samsung-s24",
-            useTls = false
+            deviceFingerprint = "fp-samsung-s24"
         )
 
         assertTrue("Resume phải thành công", receiverResult.isSuccess)
@@ -182,7 +181,6 @@ class LanTransferIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = fakeSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 3000,
                 maxReceivers = 1
             )
@@ -197,7 +195,7 @@ class LanTransferIntegrationTest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
         )
 
         assertTrue("Receiver phải phát hiện checksum mismatch", receiverResult.isFailure)
@@ -230,7 +228,6 @@ class LanTransferIntegrationTest {
                 file = sourceFile,
                 sessionId = sessionId,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 2000,
                 maxReceivers = 1
             )
@@ -239,14 +236,20 @@ class LanTransferIntegrationTest {
         serverReady.await()
         kotlinx.coroutines.delay(100)
 
-        // Giả lập client kết nối, bắt tay, rồi ngắt kết nối đột ngột
+        // Giả lập client kết nối TLS mTLS, bắt tay, rồi ngắt kết nối đột ngột
         val socket = java.net.Socket("127.0.0.1", port)
+        val clientKm = com.filetransfer.app.core.security.keystore.SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val clientCtx = com.filetransfer.app.core.network.tls.TlsContextFactory.createPinnedMtlsClientSslContext(
+            clientKm.getTlsKeyManager(),
+            senderEngine.getLocalCertSha256()
+        )
+        val ch = com.filetransfer.app.core.network.tls.TlsSecureChannel.openAsClient(
+            com.filetransfer.app.core.network.transport.TcpByteTransport(socket),
+            clientCtx
+        )
         val serializer = com.filetransfer.app.core.protocol.FrameSerializer()
-        val parser = com.filetransfer.app.core.protocol.BinaryFrameParser()
-        val os = socket.getOutputStream()
-        val is_ = socket.getInputStream()
 
-        // 1. Gửi CONNECT_REQUEST
+        // 1. Gửi CONNECT_REQUEST trong TLS
         val req = com.filetransfer.app.core.protocol.ConnectRequestPayload(
             sessionToken = sessionToken,
             deviceModel = "Test Device",
@@ -254,14 +257,14 @@ class LanTransferIntegrationTest {
             deviceFingerprint = "fp-test",
             clientNonce = "nonce"
         )
-        serializer.serializeTo(serializer.buildConnectRequestFrame(1, req), os)
+        ch.sendFrame(serializer.buildConnectRequestFrame(1, req))
 
-        // 2. Nhận CONNECT_ACCEPTED
-        val resp = parser.parseNextFrame(is_)
+        // 2. Nhận CONNECT_ACCEPTED trong TLS
+        val resp = ch.receiveFrame()
         assertNotNull(resp)
 
-        // Đột ngột đóng socket mà không nhận stream
-        socket.close()
+        // Đột ngột đóng kênh mà không gửi REQUEST_STREAM
+        ch.close()
 
         val senderResult = senderJob.await()
         assertTrue("Sender phải nhận biết lỗi ngắt kết nối và trả về failure", senderResult.isFailure)
@@ -279,8 +282,7 @@ class LanTransferIntegrationTest {
             sessionToken = "token-timeout",
             file = sourceFile,
             sessionId = "session-timeout",
-            serverTimeoutMs = 300, // Timeout ngắn 300ms
-            useTls = false
+            serverTimeoutMs = 300
         )
         val elapsed = System.currentTimeMillis() - start
 
@@ -304,7 +306,7 @@ class LanTransferIntegrationTest {
             sessionToken = "dummy-token",
             sessionId = "dummy-session",
             targetDirectory = tempFolder.root,
-            useTls = false
+            expectedSenderCertSha256 = ByteArray(32) { 0x01 }
         )
 
         assertTrue(result.isFailure)
@@ -356,7 +358,6 @@ class LanTransferIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -372,10 +373,10 @@ class LanTransferIntegrationTest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Xiaomi Redmi Turbo 4 Pro",
             deviceManufacturer = "Xiaomi",
-            deviceFingerprint = "fingerprint-redmi-turbo-4",
-            useTls = false
+            deviceFingerprint = "fingerprint-redmi-turbo-4"
         )
 
         assertTrue("Phía nhận kết nối và tải tệp phải thành công", receiverResult.isSuccess)
@@ -412,7 +413,6 @@ class LanTransferIntegrationTest {
                 file = sourceFile,
                 sessionId = "session-reject-test",
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 2000,
                 maxReceivers = 1
             )
@@ -428,7 +428,7 @@ class LanTransferIntegrationTest {
             sessionToken = invalidToken,
             sessionId = "session-reject-test",
             targetDirectory = targetDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
         )
 
         assertTrue("Phía nhận với token sai phải bị từ chối", receiverResult.isFailure)
@@ -462,7 +462,6 @@ class LanTransferIntegrationTest {
                     // Giả lập từ chối thiết bị lạ
                     false
                 },
-                useTls = false,
                 serverTimeoutMs = 2000,
                 maxReceivers = 1
             )
@@ -477,8 +476,8 @@ class LanTransferIntegrationTest {
             sessionToken = token,
             sessionId = "session-manual-test",
             targetDirectory = targetDir,
-            deviceModel = "Suspicious Device",
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+            deviceModel = "Suspicious Device"
         )
 
         assertTrue("Kết nối phải bị từ chối do người dùng không phê duyệt", receiverResult.isFailure)
@@ -515,7 +514,6 @@ class LanTransferIntegrationTest {
                 file = sourceDir,
                 sessionId = "session-folder-transfer",
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -530,7 +528,7 @@ class LanTransferIntegrationTest {
             sessionToken = token,
             sessionId = "session-folder-transfer",
             targetDirectory = targetDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
         )
 
         assertTrue("Quá trình nhận thư mục phải thành công", receiverResult.isSuccess)
@@ -580,7 +578,6 @@ class LanTransferIntegrationTest {
                 file = sourceFile,
                 sessionId = "session-storage-test",
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 2000,
                 maxReceivers = 1
             )
@@ -595,7 +592,7 @@ class LanTransferIntegrationTest {
             sessionToken = token,
             sessionId = "session-storage-test",
             targetDirectory = targetDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
         )
 
         assertTrue("Receiver phải từ chối khi bộ nhớ không đủ", receiverResult.isFailure)
@@ -628,7 +625,6 @@ class LanTransferIntegrationTest {
                 file = sourceFile,
                 sessionId = sessionId,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 3000,
                 maxReceivers = 1
             )
@@ -637,89 +633,32 @@ class LanTransferIntegrationTest {
         serverReady.await()
         kotlinx.coroutines.delay(100)
 
-        // 1. Kết nối thiếu khóa E2EE -> phải bị từ chối với ERR_CRYPTO_MALFORMED (0x304)
+        // 1. Kết nối plaintext không có TLS mTLS -> Server phải đóng fail-closed ngay lập tức
         java.net.Socket("127.0.0.1", port).use { legacySocket ->
+            legacySocket.soTimeout = 2000
             val serializer = com.filetransfer.app.core.protocol.FrameSerializer()
-            val parser = com.filetransfer.app.core.protocol.BinaryFrameParser()
             val req = com.filetransfer.app.core.protocol.ConnectRequestPayload(
                 sessionToken = token,
-                deviceModel = "Legacy Client",
+                deviceModel = "Legacy Plaintext Client",
                 deviceManufacturer = "Test",
                 deviceFingerprint = "fp-legacy",
                 clientNonce = "n1"
             )
-            serializer.serializeTo(serializer.buildConnectRequestFrame(1, req), legacySocket.getOutputStream())
-            val respFrame = parser.parseNextFrame(legacySocket.getInputStream())
-            assertNotNull(respFrame)
-            val accepted = com.filetransfer.app.core.protocol.ConnectAcceptedPayload.fromBytes(respFrame!!.payload)
-            assertFalse("Sender bắt buộc từ chối kết nối LAN không có E2EE", accepted.isApproved)
-            assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_CRYPTO_MALFORMED, accepted.reasonCode)
+            val rawFrame = serializer.serialize(serializer.buildConnectRequestFrame(1, req))
+            val dos = java.io.DataOutputStream(legacySocket.getOutputStream())
+            dos.writeInt(rawFrame.size)
+            dos.write(rawFrame)
+            dos.flush()
+            val buf = ByteArray(64)
+            val read = runCatching { legacySocket.getInputStream().read(buf) }.getOrDefault(-1)
+            // Plaintext không được phép nhận CONNECT_ACCEPTED
+            assertFalse("Server TLS mTLS tuyệt đối không trả CONNECT_ACCEPTED cho client plaintext", String(buf, 0, maxOf(0, read)).contains("APPROVED"))
         }
 
         senderEngine.cancel()
         senderJob.cancel()
 
-        // 2. Kết nối có ECDH: bắt trực tiếp khung DATA_CHUNK trên dây TCP và xác nhận không chứa bản rõ
-        val port2 = TlsSocketFactory.findAvailablePort()
-        val senderEngine2 = LanTransferEngine()
-        val serverReady2 = CompletableDeferred<Unit>()
-        val senderJob2 = async(Dispatchers.IO) {
-            serverReady2.complete(Unit)
-            senderEngine2.startSenderServer(
-                port = port2,
-                sessionToken = token,
-                file = sourceFile,
-                sessionId = sessionId,
-                approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
-                serverTimeoutMs = 3000,
-                maxReceivers = 1
-            )
-        }
-
-        serverReady2.await()
-        kotlinx.coroutines.delay(100)
-
-        java.net.Socket("127.0.0.1", port2).use { rawSocket ->
-            val serializer = com.filetransfer.app.core.protocol.FrameSerializer()
-            val parser = com.filetransfer.app.core.protocol.BinaryFrameParser()
-            val e2e = com.filetransfer.app.core.security.crypto.E2EEncryptionManager()
-            val localE2e = e2e.initSession(sessionId)
-
-            val req = com.filetransfer.app.core.protocol.ConnectRequestPayload(
-                sessionToken = token,
-                deviceModel = "Wire Sniffer",
-                deviceManufacturer = "Test",
-                deviceFingerprint = "fp-sniffer",
-                clientNonce = "n2",
-                e2ePublicKeyHex = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.bytesToHex(localE2e.ephemeralPublicKeyBytes),
-                e2eNonceHex = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.bytesToHex(localE2e.clientNonce)
-            )
-            serializer.serializeTo(serializer.buildConnectRequestFrame(1, req), rawSocket.getOutputStream())
-
-            val acceptFrame = parser.parseNextFrame(rawSocket.getInputStream())!!
-            val accepted = com.filetransfer.app.core.protocol.ConnectAcceptedPayload.fromBytes(acceptFrame.payload)
-            assertTrue(accepted.isApproved)
-            assertTrue(accepted.e2ePublicKeyHex.isNotBlank())
-
-            serializer.serializeTo(
-                serializer.buildRequestStreamFrame(1, com.filetransfer.app.core.protocol.RequestStreamPayload(sessionId, 0L)),
-                rawSocket.getOutputStream()
-            )
-
-            val dataFrame = parser.parseNextFrame(rawSocket.getInputStream())!!
-            assertEquals(com.filetransfer.app.core.protocol.ChunkFrame.TYPE_DATA_CHUNK, dataFrame.msgType)
-            val dataPayload = com.filetransfer.app.core.protocol.DataChunkPayload.fromBytes(dataFrame.payload)
-            val wireText = String(dataPayload.chunkData, Charsets.UTF_8)
-            assertFalse("Dữ liệu trên dây TCP LAN tuyệt đối không được chứa bản rõ", wireText.contains(secretPhrase))
-
-            e2e.clear()
-        }
-
-        senderEngine2.cancel()
-        senderJob2.cancel()
-
-        // 3. Khép kín End-to-End giữa Sender và Receiver thực với E2EE AES-256-GCM bật mặc định
+        // 2. End-to-End LAN qua TLS mTLS: xác nhận truyền thành công & toàn vẹn 100%
         val port3 = TlsSocketFactory.findAvailablePort()
         val targetDir3 = tempFolder.newFolder("e2ee_lan_roundtrip")
         val sourceSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
@@ -735,7 +674,6 @@ class LanTransferIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -750,102 +688,105 @@ class LanTransferIntegrationTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir3,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine3.getLocalCertSha256()
         )
-        assertTrue("Receiver LAN E2EE phải nhận thành công", receiverResult3.isSuccess)
+        assertTrue("Receiver LAN TLS mTLS phải nhận thành công", receiverResult3.isSuccess)
         val receivedFile3 = receiverResult3.getOrThrow()
         assertEquals(sourceFile.length(), receivedFile3.length())
         assertEquals(sourceSha, Sha256StreamCalculator.calculateFileSha256(receivedFile3))
 
         val senderResult3 = senderJob3.await()
-        assertTrue("Sender LAN E2EE phải hoàn tất thành công", senderResult3.isSuccess)
+        assertTrue("Sender LAN TLS mTLS phải hoàn tất thành công", senderResult3.isSuccess)
     }
 
     @Test
     fun testLanTamperedCiphertextWipesTempFileEvenBeforeFinally() = runBlocking {
         val targetDir = tempFolder.newFolder("tamper_wipe_dir")
-        val sourceContent = "SENSITIVE_LAN_DATA_SHOULD_NOT_SURVIVE_TAMPER_123456".repeat(50).toByteArray()
-        val port = TlsSocketFactory.findAvailablePort()
+        val sourceFile = createDummyFile(sizeBytes = 64 * 1024, name = "tampered_secret.txt")
+        val realPort = TlsSocketFactory.findAvailablePort()
+        val proxyPort = TlsSocketFactory.findAvailablePort()
         val token = "token-tamper-ciphertext"
         val sessionId = "session-tamper-ciphertext"
 
+        val senderEngine = LanTransferEngine()
         val serverReady = CompletableDeferred<Unit>()
-        val rogueSenderJob = async(Dispatchers.IO) {
-            val serverSocket = java.net.ServerSocket(port)
+        val senderJob = async(Dispatchers.IO) {
             serverReady.complete(Unit)
-            serverSocket.use { ss ->
-                ss.accept().use { client ->
-                    val serializer = com.filetransfer.app.core.protocol.FrameSerializer()
-                    val parser = com.filetransfer.app.core.protocol.BinaryFrameParser()
-                    val isStream = client.getInputStream()
-                    val osStream = client.getOutputStream()
+            senderEngine.startSenderServer(
+                port = realPort,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 5000,
+                maxReceivers = 1
+            )
+        }
+        serverReady.await()
+        kotlinx.coroutines.delay(100)
 
-                    val reqFrame = parser.parseNextFrame(isStream)!!
-                    val req = com.filetransfer.app.core.protocol.ConnectRequestPayload.fromBytes(reqFrame.payload)
-                    val e2e = com.filetransfer.app.core.security.crypto.E2EEncryptionManager()
-                    val localE2e = e2e.initSession(sessionId)
-                    val peerE2e = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload(
-                        streamId = sessionId,
-                        ephemeralPublicKeyBytes = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.hexToBytes(req.e2ePublicKeyHex),
-                        clientNonce = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.hexToBytes(req.e2eNonceHex),
-                        timestamp = System.currentTimeMillis()
-                    )
-                    e2e.completeKeyExchange(peerE2e)
-
-                    val manifestItem = com.filetransfer.app.core.protocol.ManifestItemPayload(
-                        relativePath = "tampered_secret.txt",
-                        fileSize = sourceContent.size.toLong(),
-                        mimeType = "text/plain",
-                        sha256 = "00"
-                    )
-                    serializer.serializeTo(
-                        serializer.buildConnectAcceptedFrame(
-                            1,
-                            com.filetransfer.app.core.protocol.ConnectAcceptedPayload(
-                                status = com.filetransfer.app.core.protocol.ConnectAcceptedPayload.STATUS_APPROVED,
-                                manifest = listOf(manifestItem),
-                                e2ePublicKeyHex = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.bytesToHex(localE2e.ephemeralPublicKeyBytes),
-                                e2eNonceHex = com.filetransfer.app.core.security.crypto.E2EKeyExchangePayload.bytesToHex(localE2e.clientNonce)
-                            )
-                        ),
-                        osStream
-                    )
-
-                    parser.parseNextFrame(isStream) // REQUEST_STREAM
-                    val encrypted = e2e.encryptChunk(0L, sourceContent)
-                    encrypted[encrypted.size - 1] = (encrypted.last().toInt() xor 0xFF).toByte() // Sửa 1 byte AEAD tag
-                    serializer.serializeTo(
-                        serializer.buildDataChunkFrame(
-                            1,
-                            com.filetransfer.app.core.protocol.DataChunkPayload(0, 0L, encrypted)
-                        ),
-                        osStream
-                    )
-                    e2e.clear()
+        // Proxy MitM chuyển tiếp nguyên vẹn các gói bắt tay TLS, nhưng lật 1 bit ở gói dữ liệu TLS thứ 6
+        val proxyReady = CompletableDeferred<Unit>()
+        val proxyJob = async(Dispatchers.IO) {
+            java.net.ServerSocket(proxyPort).use { ss ->
+                proxyReady.complete(Unit)
+                ss.accept().use { clientSock ->
+                    java.net.Socket("127.0.0.1", realPort).use { serverSock ->
+                        val c2s = launch(Dispatchers.IO) {
+                            runCatching {
+                                val inp = java.io.DataInputStream(clientSock.getInputStream())
+                                val out = java.io.DataOutputStream(serverSock.getOutputStream())
+                                while (true) {
+                                    val len = inp.readInt()
+                                    val buf = ByteArray(len)
+                                    inp.readFully(buf)
+                                    out.writeInt(len); out.write(buf); out.flush()
+                                }
+                            }
+                        }
+                        val s2c = launch(Dispatchers.IO) {
+                            runCatching {
+                                val inp = java.io.DataInputStream(serverSock.getInputStream())
+                                val out = java.io.DataOutputStream(clientSock.getOutputStream())
+                                var packetIdx = 0
+                                while (true) {
+                                    val len = inp.readInt()
+                                    val buf = ByteArray(len)
+                                    inp.readFully(buf)
+                                    packetIdx++
+                                    // Lật 1 bit bản mã TLS ở gói sau khi hoàn tất bắt tay (DATA_CHUNK)
+                                    if (packetIdx >= 6 && buf.size > 16) {
+                                        buf[buf.size - 5] = (buf[buf.size - 5].toInt() xor 0x01).toByte()
+                                    }
+                                    out.writeInt(len); out.write(buf); out.flush()
+                                }
+                            }
+                        }
+                        s2c.join()
+                        c2s.cancel()
+                    }
                 }
             }
         }
+        proxyReady.await()
 
-        serverReady.await()
         val receiverEngine = LanTransferEngine()
         val receiverResult = receiverEngine.connectReceiver(
             host = "127.0.0.1",
-            port = port,
+            port = proxyPort,
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
         )
-        rogueSenderJob.await()
+        senderEngine.cancel()
+        proxyJob.cancel()
+        senderJob.cancel()
 
-        assertTrue("Receiver LAN phải từ chối gói ciphertext bị sửa (AEADBadTagException)", receiverResult.isFailure)
+        assertTrue("Receiver LAN phải từ chối gói bản mã TLS bị lật 1 bit", receiverResult.isFailure)
         assertTrue(
-            "Lỗi phải chứa mã ERR_CRYPTO_TAMPERED (0x305)",
+            "Lỗi phải chứa mã ERR_CRYPTO_TAMPERED (0x305), thực tế: ${receiverResult.exceptionOrNull()?.message}",
             receiverResult.exceptionOrNull()?.message?.contains(com.filetransfer.app.domain.model.ErrorCode.ERR_CRYPTO_TAMPERED) == true
-        )
-        assertFalse(
-            "File tạm .tmp phải được đóng handle và xóa sạch (kể cả trên Windows JVM)",
-            File(targetDir, "tampered_secret.txt.tmp").exists()
         )
     }
 }

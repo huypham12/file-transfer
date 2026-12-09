@@ -2,21 +2,20 @@ package com.filetransfer.app.core.transfer.relay
 
 import com.filetransfer.app.core.network.relay.AttachStreamRequest
 import com.filetransfer.app.core.network.relay.AttachStreamResponse
-import com.filetransfer.app.core.protocol.ChunkAckPayload
 import com.filetransfer.app.core.protocol.ChunkFrame
-import com.filetransfer.app.core.protocol.FrameSerializer
-import com.filetransfer.app.core.security.crypto.CryptoEngine
-import com.filetransfer.app.core.security.crypto.E2EEncryptionManager
 import com.filetransfer.app.core.security.crypto.Sha256StreamCalculator
-import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
+import com.filetransfer.app.domain.model.DomainError
+import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
 import com.filetransfer.app.domain.model.TransferSession
+import com.filetransfer.app.domain.security.SessionSecretDeriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -25,10 +24,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.junit.After
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -42,10 +42,10 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
-import java.security.KeyPair
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Kiểm thử tích hợp tự động cho Động cơ Truyền tải Relay và Mã hóa Đầu cuối E2EE
@@ -59,11 +59,13 @@ class RelayClientEngineIntegrationTest {
     private lateinit var mockWebServer: MockWebServer
 
     private val capturedBinaryFrames = CopyOnWriteArrayList<ByteArray>()
+    private val capturedAttachRequests = CopyOnWriteArrayList<AttachStreamRequest>()
 
     @Before
     fun setUp() {
         mockWebServer = MockWebServer()
         capturedBinaryFrames.clear()
+        capturedAttachRequests.clear()
     }
 
     @After
@@ -101,6 +103,7 @@ class RelayClientEngineIntegrationTest {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (currentRole == null && text.contains("ATTACH_STREAM")) {
                             val attachReq = AttachStreamRequest.fromJson(text)
+                            capturedAttachRequests.add(attachReq)
                             currentRole = attachReq.role
                             currentStreamId = attachReq.streamId
 
@@ -171,6 +174,29 @@ class RelayClientEngineIntegrationTest {
                             }
                         }
                     }
+
+                    private fun closePeer(code: Int, reason: String) {
+                        currentStreamId?.let { sId ->
+                            val pair = bridges[sId] ?: return@let
+                            val peer = synchronized(pair) {
+                                if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                            }
+                            runCatching { peer?.close(code, reason) }
+                        }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        runCatching { webSocket.close(code, reason) }
+                        closePeer(1000, "Peer closing")
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        closePeer(1000, "Peer closed")
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        closePeer(1011, "Peer failure")
+                    }
                 }
 
                 return MockResponse().withWebSocketUpgrade(listener)
@@ -219,6 +245,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderStates = mutableListOf<TransferEngineState>()
         val receiverStates = mutableListOf<TransferEngineState>()
@@ -254,6 +281,7 @@ class RelayClientEngineIntegrationTest {
                 session = receiverSession,
                 targetFile = targetFile,
                 expectedSha256 = expectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp,
                 callback = receiverCallback
             )
         }
@@ -269,11 +297,13 @@ class RelayClientEngineIntegrationTest {
         val actualSha256 = Sha256StreamCalculator.calculateFileSha256(targetFile)
         assertEquals("Mã băm SHA-256 phải khớp 100%", expectedSha256, actualSha256)
 
-        // Kiểm tra cam kết Zero-Knowledge & E2EE: Chuỗi tuyệt mật không được xuất hiện trong bất kỳ packet nào
-        val secretBytes = secretMessage.toByteArray(StandardCharsets.UTF_8)
+        // Kiểm tra cam kết Zero-Knowledge & TLS E2EE: Không có plaintext hay frame 0x53 0x44 trần trên WebSocket
+        assertTrue("Phải ghi nhận bản ghi TLS nhị phân qua Relay", capturedBinaryFrames.isNotEmpty())
         for (frame in capturedBinaryFrames) {
             val frameContainsSecret = String(frame, StandardCharsets.ISO_8859_1).contains(secretMessage)
             assertFalse("Gói tin trên WebSocket bị lộ chuỗi plaintext! Vi phạm E2EE Zero-Knowledge!", frameContainsSecret)
+            val isRawProtocolMagic = frame.size >= 2 && frame[0] == 0x53.toByte() && frame[1] == 0x44.toByte()
+            assertFalse("Không được gửi khung tin giao thức trần (0x53 0x44) ngoài lớp TLS!", isRawProtocolMagic)
         }
     }
 
@@ -310,6 +340,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderJob = async {
             try {
@@ -332,7 +363,8 @@ class RelayClientEngineIntegrationTest {
                     relayWsUrl = relayUrl,
                     session = receiverSession,
                     targetFile = targetFile,
-                    expectedSha256 = "dummyHash"
+                    expectedSha256 = "dummyHash",
+                    expectedSenderCertSha256 = expectedSenderFp
                 )
             } catch (e: Exception) {
                 e
@@ -342,8 +374,8 @@ class RelayClientEngineIntegrationTest {
         val resSender = senderJob.await()
         val resReceiver = receiverJob.await()
 
-        assertTrue("Phải ném ngoại lệ SecurityException do token không khớp",
-            resSender is SecurityException || resReceiver is SecurityException || resSender is Exception || resReceiver is Exception)
+        assertTrue("Sender phải ném DomainError.InvalidCredential (0x101)", resSender is DomainError.InvalidCredential)
+        assertTrue("Receiver phải nhận từ chối 0x101", resReceiver is DomainError.InvalidCredential || resReceiver is Exception)
     }
 
     @Test
@@ -381,6 +413,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->
@@ -398,7 +431,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = wrongExpectedSha256
+                expectedSha256 = wrongExpectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -459,29 +493,29 @@ class RelayClientEngineIntegrationTest {
     }
 
     @Test
-    fun testSasGeneratedCallbackFired() = runBlocking {
+    fun testOptionalVerificationCodeMatchesBothSidesFromOobQr_NoBlockingSasDialog() = runBlocking {
         setupMockRelayServer()
         val relayUrl = mockWebServer.url("/v1/stream").toString()
 
-        val sessionId = UUID.randomUUID().toString()
-        val sessionToken = "sas-token"
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
 
-        val sourceFile = tempFolder.newFile("sas_test_source.dat")
-        RandomAccessFile(sourceFile, "rw").use { it.write(ByteArray(1024)) }
-        val targetFile = File(tempFolder.root, "sas_test_target.dat")
+        val sourceFile = tempFolder.newFile("verify_code_source.dat")
+        RandomAccessFile(sourceFile, "rw").use { it.write(ByteArray(1024) { 0x33 }) }
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "verify_code_target.dat")
 
         val senderSession = TransferSession(
-            sessionId = sessionId,
-            sessionToken = sessionToken,
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
             direction = TransferDirection.SENDER,
             channel = TransferChannel.RELAY_E2EE,
             totalBytes = 1024L,
             confirmedOffset = 0L
         )
-
         val receiverSession = TransferSession(
-            sessionId = sessionId,
-            sessionToken = sessionToken,
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
             direction = TransferDirection.RECEIVER,
             channel = TransferChannel.RELAY_E2EE,
             totalBytes = 1024L,
@@ -490,21 +524,13 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val senderFp = senderEngine.getLocalCertSha256()
 
-        var senderSas: String? = null
-        var receiverSas: String? = null
-
-        val senderCallback = object : TransferProgressCallback {
-            override fun onSasGenerated(sasCode: String) {
-                senderSas = sasCode
-            }
-        }
-
-        val receiverCallback = object : TransferProgressCallback {
-            override fun onSasGenerated(sasCode: String) {
-                receiverSas = sasCode
-            }
-        }
+        // ADR-11 [11D]: Mã 6 số tùy chọn được tính toán đồng bộ trên cả 2 đầu từ (fp, sid) mà không chặn luồng
+        val senderCode = SessionSecretDeriver.computeShareVerificationCode(senderFp, derived.sessionId)
+        val receiverCode = SessionSecretDeriver.computeShareVerificationCode(senderFp, derived.sessionId)
+        assertEquals("Mã xác minh 6 số tùy chọn hai bên phải trùng khớp 100%", senderCode, receiverCode)
+        assertEquals("Độ dài mã xác minh (XXX YYY) phải đúng 7 ký tự", 7, senderCode.length)
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->
@@ -512,29 +538,37 @@ class RelayClientEngineIntegrationTest {
                     relayWsUrl = relayUrl,
                     session = senderSession,
                     fileChannel = channel,
-                    expectedSha256 = "dummyHash",
-                    callback = senderCallback
+                    expectedSha256 = expectedSha,
+                    relayAuthTicket = derived.relayTicketSender,
+                    peerTicketHash = derived.peerTicketHash
                 )
             }
         }
-
         val receiverJob = async {
             receiverEngine.receiveFileViaRelay(
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = "dummyHash",
-                callback = receiverCallback
+                expectedSha256 = expectedSha,
+                relayAuthTicket = derived.relayTicketReceiver,
+                expectedSenderCertSha256 = senderFp
             )
         }
 
-        senderJob.await()
-        receiverJob.await()
+        assertTrue(senderJob.await())
+        assertNotNull(receiverJob.await())
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(targetFile))
 
-        assertTrue("Callback onSasGenerated của sender phải được gọi", senderSas != null)
-        assertTrue("Callback onSasGenerated của receiver phải được gọi", receiverSas != null)
-        assertEquals("Mã SAS 6 chữ số của hai bên phải khớp nhau 100%", senderSas, receiverSas)
-        assertEquals("Độ dài mã SAS phải đúng 6 chữ số", 6, senderSas?.length)
+        // ADR-08 [8B]: Xác minh cặp vé một chiều được gửi đúng trong ATTACH_STREAM
+        val senderAttach = capturedAttachRequests.firstOrNull { it.role == "SENDER" }
+        val receiverAttach = capturedAttachRequests.firstOrNull { it.role == "RECEIVER" }
+        assertNotNull(senderAttach)
+        assertNotNull(receiverAttach)
+        assertEquals(derived.relayTicketSender, senderAttach?.authTicket)
+        assertEquals(derived.peerTicketHash, senderAttach?.peerTicketHash)
+        assertEquals(derived.relayTicketReceiver, receiverAttach?.authTicket)
+        assertNull(receiverAttach?.peerTicketHash)
+        assertNotEquals("Vé Sender và Receiver không được phép trùng nhau", senderAttach?.authTicket, receiverAttach?.authTicket)
     }
 
     @Test
@@ -616,6 +650,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine(sessionDao = fakeDao)
         val receiverEngine = RelayClientEngine(sessionDao = fakeDao)
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->
@@ -633,7 +668,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = expectedSha256
+                expectedSha256 = expectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -682,6 +718,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->
@@ -690,7 +727,6 @@ class RelayClientEngineIntegrationTest {
                     session = senderSession,
                     fileChannel = channel,
                     expectedSha256 = expectedSha256
-                    // Hoàn toàn không truyền localCredential và ownerPublicKey!
                 )
             }
         }
@@ -700,8 +736,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = expectedSha256
-                // Hoàn toàn không truyền localCredential và ownerPublicKey!
+                expectedSha256 = expectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -749,8 +785,11 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+        val expectedReceiverFpHex = receiverEngine.getLocalCertSha256().joinToString("") { "%02x".format(it) }
 
         var peerValidatorCalled = false
+        var validatorReceivedFp = ""
         var onPeerConnectedCalled = false
         var connectedPeerFingerprint = ""
 
@@ -763,6 +802,7 @@ class RelayClientEngineIntegrationTest {
                     expectedSha256 = expectedSha256,
                     peerValidator = { authPayload ->
                         peerValidatorCalled = true
+                        validatorReceivedFp = authPayload.deviceFingerprint
                         true // Approve
                     },
                     onPeerConnected = { peerProfile ->
@@ -778,7 +818,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = expectedSha256
+                expectedSha256 = expectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -789,6 +830,9 @@ class RelayClientEngineIntegrationTest {
         assertTrue("Receiver phải hoàn tất thành công", rRes != null)
         assertTrue("peerValidator phải được kích hoạt ngay cả khi sessionToken khớp", peerValidatorCalled)
         assertTrue("onPeerConnected phải được gọi lên UI", onPeerConnectedCalled)
+        assertNotEquals("Không được phép còn chuỗi giả định 'receiver_fp'", "receiver_fp", connectedPeerFingerprint)
+        assertEquals("Fingerprint truyền vào peerValidator phải là dấu vân tay mTLS thật của Receiver", expectedReceiverFpHex, validatorReceivedFp)
+        assertEquals("Fingerprint truyền vào onPeerConnected phải là dấu vân tay mTLS thật của Receiver", expectedReceiverFpHex, connectedPeerFingerprint)
     }
 
     @Test
@@ -827,6 +871,7 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val senderJob = async {
             FileInputStream(sourceFile).channel.use { channel ->
@@ -844,7 +889,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = targetFile,
-                expectedSha256 = expectedSha256
+                expectedSha256 = expectedSha256,
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -889,13 +935,14 @@ class RelayClientEngineIntegrationTest {
 
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         var receiverErrorMessage = ""
         val receiverCallback = object : TransferProgressCallback {
             override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
             override fun onStateChanged(newState: TransferEngineState) {}
-            override fun onError(errorCode: String, errorMessage: String) {
-                receiverErrorMessage = errorMessage
+            override fun onError(errorCode: String, message: String) {
+                receiverErrorMessage = message
             }
         }
 
@@ -922,6 +969,7 @@ class RelayClientEngineIntegrationTest {
                     session = receiverSession,
                     targetFile = targetFile,
                     expectedSha256 = "",
+                    expectedSenderCertSha256 = expectedSenderFp,
                     callback = receiverCallback
                 )
             } catch (e: Exception) {
@@ -932,12 +980,12 @@ class RelayClientEngineIntegrationTest {
         val senderEx = senderJob.await()
         val receiverEx = receiverJob.await()
 
-        assertTrue("Sender phải ném SecurityException do từ chối peer", senderEx is SecurityException)
-        assertTrue("Receiver phải ném SecurityException chứa thông điệp từ chối", receiverEx is SecurityException)
+        assertTrue("Sender phải ném DomainError.DeviceRejected (0x102)", senderEx is DomainError.DeviceRejected)
+        assertTrue("Receiver phải ném DomainError.DeviceRejected (0x102)", receiverEx is DomainError.DeviceRejected)
         assertTrue(
             "Receiver phải nhận được thông báo từ chối",
             receiverErrorMessage.contains("từ chối", ignoreCase = true) ||
-                (receiverEx as Exception).message?.contains("từ chối", ignoreCase = true) == true
+                (receiverEx as Exception).message?.contains("0x102", ignoreCase = true) == true
         )
     }
 
@@ -1022,6 +1070,7 @@ class RelayClientEngineIntegrationTest {
         val receivedZip = File(tempFolder.root, "batch_${sessionId.take(8)}.zip")
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val sJob = async {
             RandomAccessFile(zipFile, "r").use { raf ->
@@ -1038,7 +1087,8 @@ class RelayClientEngineIntegrationTest {
                 relayWsUrl = relayUrl,
                 session = receiverSession,
                 targetFile = receivedZip,
-                expectedSha256 = ""
+                expectedSha256 = "",
+                expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
@@ -1054,243 +1104,279 @@ class RelayClientEngineIntegrationTest {
     }
 
     @Test
-    fun testRelayTransfer_SasVerificationBlocksUntilConfirmedAndAbortsOnMismatch() = runBlocking {
+    fun testRelayTransfer_wrongPinnedSenderCertRejectedFailClosedWithoutRetry() = runBlocking {
         setupMockRelayServer()
         val relayUrl = mockWebServer.url("/v1/stream").toString()
 
-        val sourceFile = tempFolder.newFile("sas_test_doc.dat")
-        sourceFile.writeBytes(ByteArray(32 * 1024) { 0x5A })
+        val sourceFile = tempFolder.newFile("pin_mismatch_source.dat")
+        sourceFile.writeBytes(ByteArray(8 * 1024) { 0x42 })
         val sha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "pin_mismatch_target.dat")
 
-        // Kịch bản 1: Hai bên xác nhận SAS khớp -> chuyển sang WAITING_SAS_VERIFICATION rồi truyền thành công
-        val sessionIdOk = UUID.randomUUID().toString()
-        val tokenOk = "sas-ok-token-123456"
-        val senderSessionOk = TransferSession(
-            sessionId = sessionIdOk,
-            sessionToken = tokenOk,
+        val sessionId = UUID.randomUUID().toString()
+        val token = "pin-mismatch-token"
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
             direction = TransferDirection.SENDER,
             channel = TransferChannel.RELAY_E2EE,
             totalBytes = sourceFile.length()
         )
-        val receiverSessionOk = TransferSession(
-            sessionId = sessionIdOk,
-            sessionToken = tokenOk,
-            direction = TransferDirection.RECEIVER,
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val wrongPinnedFp = ByteArray(32) { 0xAA.toByte() } // Giả lập Active MitM đổi chứng chỉ Sender
+        var retryEvents = 0
+
+        val sJob = async {
+            runCatching {
+                RandomAccessFile(sourceFile, "r").use { raf ->
+                    senderEngine.sendFileViaRelay(
+                        relayWsUrl = relayUrl,
+                        session = senderSession,
+                        fileChannel = raf.channel,
+                        expectedSha256 = sha
+                    )
+                }
+            }
+        }
+        val rJob = async {
+            runCatching {
+                receiverEngine.receiveFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = receiverSession,
+                    targetFile = targetFile,
+                    expectedSha256 = sha,
+                    expectedSenderCertSha256 = wrongPinnedFp,
+                    callback = object : TransferProgressCallback {
+                        override fun onStateChanged(newState: TransferEngineState) {
+                            if (newState == TransferEngineState.RECONNECTING) retryEvents++
+                        }
+                    },
+                    maxRetries = 2
+                )
+            }
+        }
+
+        val rResult = withTimeout(10_000L) { rJob.await() }
+        val sResult = withTimeout(10_000L) { sJob.await() }
+
+        assertTrue("Receiver phải từ chối chứng chỉ không khớp pin", rResult.isFailure)
+        val rErr = rResult.exceptionOrNull()
+        assertTrue(
+            "Lỗi phải mang mã 0x101 (InvalidCredential), nhận: $rErr",
+            rErr is DomainError.InvalidCredential ||
+                rErr?.cause is DomainError.InvalidCredential ||
+                rErr?.message?.contains(ErrorCode.ERR_INVALID_CREDENTIAL) == true
+        )
+        assertEquals("Lỗi pin chứng chỉ tuyệt đối không được retry", 0, retryEvents)
+        assertFalse("Không được tạo file đích khi TLS pin thất bại", targetFile.exists())
+        assertTrue("Sender cũng phải đóng phiên sạch", sResult.isFailure)
+    }
+
+    @Test
+    fun testRelayTransfer_tamperedTlsCiphertextOnRelayRejectedAndWipesPartFile() = runBlocking {
+        // Giả lập Go Relay độc hại sửa 1 bit trên gói dữ liệu TLS thứ 8 (sau khi handshake xong)
+        class TamperBridge {
+            var senderSocket: WebSocket? = null
+            var receiverSocket: WebSocket? = null
+            val pendingForSender = mutableListOf<ByteString>()
+            val pendingForReceiver = mutableListOf<ByteString>()
+            val senderToReceiverCount = AtomicInteger(0)
+        }
+        val bridges = ConcurrentHashMap<String, TamperBridge>()
+
+        mockWebServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    private var role: String? = null
+                    private var streamId: String? = null
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (role == null && text.contains("ATTACH_STREAM")) {
+                            val req = AttachStreamRequest.fromJson(text)
+                            role = req.role
+                            streamId = req.streamId
+                            val b = bridges.computeIfAbsent(req.streamId) { TamperBridge() }
+                            val flush = mutableListOf<ByteString>()
+                            synchronized(b) {
+                                if (req.role == "SENDER") {
+                                    b.senderSocket = webSocket
+                                    flush.addAll(b.pendingForSender)
+                                    b.pendingForSender.clear()
+                                } else {
+                                    b.receiverSocket = webSocket
+                                    flush.addAll(b.pendingForReceiver)
+                                    b.pendingForReceiver.clear()
+                                }
+                            }
+                            webSocket.send(AttachStreamResponse("ATTACHED", req.streamId, req.role, "OK").toJson())
+                            flush.forEach { webSocket.send(it) }
+                        }
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        val b = bridges[streamId ?: return] ?: return
+                        val outBytes = if (role == "SENDER" && b.senderToReceiverCount.incrementAndGet() == 5) {
+                            // Lật 1 bit trong bản ghi TLS AEAD đang gửi cho Receiver
+                            val copy = bytes.toByteArray()
+                            copy[copy.size - 3] = (copy[copy.size - 3].toInt() xor 0xFF).toByte()
+                            copy.toByteString()
+                        } else {
+                            bytes
+                        }
+                        synchronized(b) {
+                            val peer = if (role == "SENDER") b.receiverSocket else b.senderSocket
+                            if (peer != null) {
+                                peer.send(outBytes)
+                            } else {
+                                if (role == "SENDER") b.pendingForReceiver.add(outBytes) else b.pendingForSender.add(outBytes)
+                            }
+                        }
+                    }
+
+                    private fun closePeer() {
+                        val b = bridges[streamId ?: return] ?: return
+                        val peer = synchronized(b) { if (role == "SENDER") b.receiverSocket else b.senderSocket }
+                        runCatching { peer?.close(1000, "Peer closed") }
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        runCatching { webSocket.close(code, reason) }
+                        closePeer()
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        closePeer()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        closePeer()
+                    }
+                })
+            }
+        }
+        mockWebServer.start()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val sourceFile = tempFolder.newFile("tamper_tls_src.dat")
+        sourceFile.writeBytes(ByteArray(192 * 1024) { (it % 251).toByte() })
+        val sha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "tamper_tls_dst.dat")
+        val partFile = File(tempFolder.root, "${targetFile.name}.part")
+
+        val sessionId = UUID.randomUUID().toString()
+        val token = "tamper-tls-token"
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
             channel = TransferChannel.RELAY_E2EE,
             totalBytes = sourceFile.length()
         )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
 
-        val senderStatesOk = CopyOnWriteArrayList<TransferEngineState>()
-        val receiverStatesOk = CopyOnWriteArrayList<TransferEngineState>()
-        val targetFileOk = File(tempFolder.root, "sas_ok_received.dat")
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
 
-        val senderEngineOk = RelayClientEngine()
-        val receiverEngineOk = RelayClientEngine()
-
-        val senderGate = CompletableDeferred<Boolean>()
-        val receiverGate = CompletableDeferred<Boolean>()
-        val senderSasSeen = CompletableDeferred<String>()
-        val receiverSasSeen = CompletableDeferred<String>()
-
-        val sJobOk = async {
-            RandomAccessFile(sourceFile, "r").use { raf ->
-                senderEngineOk.sendFileViaRelayWithRetry(
+        val sJob = async {
+            runCatching {
+                RandomAccessFile(sourceFile, "r").use { raf ->
+                    senderEngine.sendFileViaRelay(relayUrl, senderSession, raf.channel, sha)
+                }
+            }
+        }
+        val rJob = async {
+            runCatching {
+                receiverEngine.receiveFileViaRelay(
                     relayWsUrl = relayUrl,
-                    session = senderSessionOk,
-                    fileChannel = raf.channel,
+                    session = receiverSession,
+                    targetFile = targetFile,
                     expectedSha256 = sha,
-                    callback = object : TransferProgressCallback {
-                        override fun onStateChanged(newState: TransferEngineState) {
-                            senderStatesOk.add(newState)
-                        }
-                    },
-                    sasVerifier = { sas ->
-                        senderSasSeen.complete(sas)
-                        senderGate.await()
-                    }
+                    expectedSenderCertSha256 = expectedSenderFp
                 )
             }
         }
-        val rJobOk = async {
-            receiverEngineOk.receiveFileViaRelayWithRetry(
-                relayWsUrl = relayUrl,
-                session = receiverSessionOk,
-                targetFile = targetFileOk,
-                expectedSha256 = sha,
-                callback = object : TransferProgressCallback {
-                    override fun onStateChanged(newState: TransferEngineState) {
-                        receiverStatesOk.add(newState)
-                    }
-                },
-                sasVerifier = { sas ->
-                    receiverSasSeen.complete(sas)
-                    receiverGate.await()
-                }
-            )
-        }
 
-        val sasA = senderSasSeen.await()
-        val sasB = receiverSasSeen.await()
-        assertEquals("SAS 2 bên phải giống nhau trước khi xác nhận", sasA, sasB)
-        assertTrue(
-            "Chưa xác nhận SAS thì không được phép truyền DATA_CHUNK",
-            capturedBinaryFrames.none { it.size > 2 && it[2] == ChunkFrame.TYPE_DATA_CHUNK }
+        val rResult = withTimeout(10_000L) { rJob.await() }
+        withTimeout(10_000L) { sJob.await() }
+
+        assertTrue("Receiver phải phát hiện 1-bit tamper trên TLS record và hủy phiên", rResult.isFailure)
+        assertFalse("File đích không được phép tồn tại sau khi bị sửa bit", targetFile.exists())
+        assertFalse("File tạm .part phải bị xóa sạch (Anti-Forensics)", partFile.exists())
+    }
+
+    @Test
+    fun testRelayTransfer_revokeReceiverSendsTlsCmdRevokeAndAbortsReceiver() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val sourceFile = tempFolder.newFile("revoke_relay_src.dat")
+        sourceFile.writeBytes(ByteArray(8 * 1024) { 0x19 })
+        val sha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "revoke_relay_dst.dat")
+
+        val sessionId = UUID.randomUUID().toString()
+        val token = "revoke-relay-token"
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
         )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
 
-        senderGate.complete(true)
-        receiverGate.complete(true)
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+        val validatorEntered = CompletableDeferred<String>()
+        val holdApprovalGate = CompletableDeferred<Boolean>()
 
-        assertTrue(sJobOk.await())
-        assertNotNull(rJobOk.await())
-        assertTrue(senderStatesOk.contains(TransferEngineState.WAITING_SAS_VERIFICATION))
-        assertTrue(receiverStatesOk.contains(TransferEngineState.WAITING_SAS_VERIFICATION))
-
-        // Kịch bản 2: Người dùng bấm "Không khớp" -> hủy ngay với 0x305, không retry, không ghi file đích
-        capturedBinaryFrames.clear()
-        val sessionIdFail = UUID.randomUUID().toString()
-        val tokenFail = "sas-fail-token-123456"
-        val senderSessionFail = senderSessionOk.copy(sessionId = sessionIdFail, sessionToken = tokenFail)
-        val receiverSessionFail = receiverSessionOk.copy(sessionId = sessionIdFail, sessionToken = tokenFail)
-        val targetFileFail = File(tempFolder.root, "sas_fail_received.dat")
-
-        val senderEngineFail = RelayClientEngine()
-        val receiverEngineFail = RelayClientEngine()
-
-        val sJobFail = async {
-            try {
+        val sJob = async {
+            runCatching {
                 RandomAccessFile(sourceFile, "r").use { raf ->
-                    senderEngineFail.sendFileViaRelayWithRetry(
+                    senderEngine.sendFileViaRelay(
                         relayWsUrl = relayUrl,
-                        session = senderSessionFail,
+                        session = senderSession,
                         fileChannel = raf.channel,
                         expectedSha256 = sha,
-                        sasVerifier = { true },
-                        maxRetries = 2
+                        peerValidator = { auth ->
+                            validatorEntered.complete(auth.deviceFingerprint)
+                            holdApprovalGate.await()
+                        }
                     )
                 }
-            } catch (e: Exception) {
-                false
             }
         }
-        val rJobFail = async {
-            try {
-                receiverEngineFail.receiveFileViaRelayWithRetry(
+        val rJob = async {
+            runCatching {
+                receiverEngine.receiveFileViaRelay(
                     relayWsUrl = relayUrl,
-                    session = receiverSessionFail,
-                    targetFile = targetFileFail,
+                    session = receiverSession,
+                    targetFile = targetFile,
                     expectedSha256 = sha,
-                    sasVerifier = { false }, // Người nhận bấm Không khớp
-                    maxRetries = 2
-                )
-            } catch (e: Exception) {
-                e
-            }
-        }
-
-        val rRes = rJobFail.await()
-        assertTrue("Receiver từ chối SAS phải ném SecurityException 0x305", rRes is SecurityException)
-        assertFalse("Không được tạo file đích khi từ chối SAS", targetFileFail.exists())
-        assertFalse("Sender cũng phải dừng khi Receiver từ chối SAS", sJobFail.await())
-
-        // Kịch bản 3: Sender đang treo chờ dialog SAS (await) thì Receiver bấm Không khớp -> Sender tự hủy ngay không treo
-        val sessionIdAsyncAbort = UUID.randomUUID().toString()
-        val tokenAsyncAbort = "sas-async-abort-token"
-        val senderEngineAbort = RelayClientEngine()
-        val receiverEngineAbort = RelayClientEngine()
-        val targetFileAbort = File(tempFolder.root, "sas_async_abort.dat")
-        val senderBlockedInDialog = CompletableDeferred<Unit>()
-        val senderDialogUnreleasedGate = CompletableDeferred<Boolean>()
-        var senderUnblockedCleanly = false
-
-        val sJobAbort = async {
-            try {
-                RandomAccessFile(sourceFile, "r").use { raf ->
-                    senderEngineAbort.sendFileViaRelayWithRetry(
-                        relayWsUrl = relayUrl,
-                        session = senderSessionOk.copy(sessionId = sessionIdAsyncAbort, sessionToken = tokenAsyncAbort),
-                        fileChannel = raf.channel,
-                        expectedSha256 = sha,
-                        sasVerifier = {
-                            senderBlockedInDialog.complete(Unit)
-                            try {
-                                senderDialogUnreleasedGate.await()
-                            } finally {
-                                senderUnblockedCleanly = true
-                            }
-                        },
-                        maxRetries = 1
-                    )
-                }
-            } catch (e: Exception) {
-                e
-            }
-        }
-        val rJobAbort = async {
-            try {
-                receiverEngineAbort.receiveFileViaRelayWithRetry(
-                    relayWsUrl = relayUrl,
-                    session = receiverSessionOk.copy(sessionId = sessionIdAsyncAbort, sessionToken = tokenAsyncAbort),
-                    targetFile = targetFileAbort,
-                    expectedSha256 = sha,
-                    sasVerifier = {
-                        senderBlockedInDialog.await()
-                        false
-                    },
-                    maxRetries = 1
-                )
-            } catch (e: Exception) {
-                e
-            }
-        }
-
-        val rAbortRes = rJobAbort.await()
-        val sAbortRes = kotlinx.coroutines.withTimeout(5000L) { sJobAbort.await() }
-        assertTrue("Receiver phải ném SecurityException", rAbortRes is SecurityException)
-        assertTrue("Sender đang treo chờ SAS phải thoát ngay bằng SecurityException khi đối tác hủy", sAbortRes is SecurityException)
-        assertTrue("Coroutine dialog SAS của Sender phải được hủy sạch (khối finally chạy)", senderUnblockedCleanly)
-
-        // Kịch bản 4: Receiver bấm Khớp trước và gửi CONNECT_REQUEST trước khi Sender bấm Khớp -> không mất frame CONNECT_REQUEST
-        val sessionIdEarlyConfirm = UUID.randomUUID().toString()
-        val tokenEarlyConfirm = "sas-early-confirm-token"
-        val senderEngineEarly = RelayClientEngine()
-        val receiverEngineEarly = RelayClientEngine()
-        val targetFileEarly = File(tempFolder.root, "sas_early_confirm.dat")
-        val senderGateEarly = CompletableDeferred<Boolean>()
-        val receiverConfirmedEarly = CompletableDeferred<Unit>()
-
-        val sJobEarly = async {
-            RandomAccessFile(sourceFile, "r").use { raf ->
-                senderEngineEarly.sendFileViaRelayWithRetry(
-                    relayWsUrl = relayUrl,
-                    session = senderSessionOk.copy(sessionId = sessionIdEarlyConfirm, sessionToken = tokenEarlyConfirm),
-                    fileChannel = raf.channel,
-                    expectedSha256 = sha,
-                    sasVerifier = {
-                        receiverConfirmedEarly.await()
-                        kotlinx.coroutines.delay(150) // Đảm bảo Receiver đã gửi xong CONNECT_REQUEST lên Relay
-                        senderGateEarly.await()
-                    },
-                    maxRetries = 1
+                    expectedSenderCertSha256 = expectedSenderFp
                 )
             }
         }
-        val rJobEarly = async {
-            receiverEngineEarly.receiveFileViaRelayWithRetry(
-                relayWsUrl = relayUrl,
-                session = receiverSessionOk.copy(sessionId = sessionIdEarlyConfirm, sessionToken = tokenEarlyConfirm),
-                targetFile = targetFileEarly,
-                expectedSha256 = sha,
-                sasVerifier = {
-                    receiverConfirmedEarly.complete(Unit)
-                    true
-                },
-                maxRetries = 1
-            )
-        }
 
-        senderGateEarly.complete(true)
-        assertTrue("Sender phải truyền thành công dù Receiver gửi CONNECT_REQUEST trước", sJobEarly.await())
-        assertNotNull("Receiver phải nhận file thành công", rJobEarly.await())
-        assertEquals(sha, Sha256StreamCalculator.calculateFileSha256(targetFileEarly))
+        // Chờ Receiver vượt qua TLS mTLS và vào hàng đợi phê duyệt, sau đó Sender bấm Revoke
+        val verifiedReceiverFp = withTimeout(5_000L) { validatorEntered.await() }
+        val revoked = senderEngine.revokeReceiver(verifiedReceiverFp)
+        assertTrue("revokeReceiver phải khớp dấu vân tay mTLS thật và gửi CMD_REVOKE", revoked)
+        holdApprovalGate.complete(false)
+
+        val rResult = withTimeout(5_000L) { rJob.await() }
+        withTimeout(5_000L) { sJob.await() }
+
+        assertTrue("Receiver phải dừng ngay khi bị thu hồi", rResult.isFailure)
+        assertTrue(
+            "Lỗi Receiver phải là DomainError.SessionRevoked (0x106), nhận: ${rResult.exceptionOrNull()}",
+            rResult.exceptionOrNull() is DomainError.SessionRevoked
+        )
+        assertFalse("Không được tạo file đích khi bị thu hồi", targetFile.exists())
     }
 }

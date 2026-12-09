@@ -5,6 +5,7 @@ import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.TransferProgressCallback
+import com.filetransfer.app.core.transfer.lan.LanConnectUnreachableException
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
 import com.filetransfer.app.core.transfer.zip.SafeStreamExtractor
@@ -56,7 +57,8 @@ class RequestConnectionUseCase(
         relayEngineOverride: RelayClientEngine? = null,
         callback: TransferProgressCallback? = null,
         sasVerifier: (suspend (String) -> Boolean)? = null,
-        tempDirectory: File? = null
+        tempDirectory: File? = null,
+        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
     ): Result<File> {
         val effectiveRelay = relayEngineOverride ?: relayEngine
 
@@ -67,14 +69,14 @@ class RequestConnectionUseCase(
             return Result.failure(IOException(err))
         }
 
-        // 2. Khởi tạo phiên nhận cục bộ trong CSDL
+        // 2. Khởi tạo phiên nhận cục bộ trong CSDL (ADR-10: không lưu sessionToken thô xuống DB)
         val session = TransferSession(
             sessionId = payload.sessionId,
             sessionToken = payload.sessionToken,
             direction = TransferDirection.RECEIVER,
             channel = payload.channel,
             peerDeviceModel = payload.senderDeviceModel,
-            peerFingerprint = "",
+            peerFingerprint = payload.senderCertFingerprint,
             transferType = payload.transferType,
             totalBytes = payload.totalBytes,
             confirmedOffset = 0L,
@@ -83,7 +85,7 @@ class RequestConnectionUseCase(
             status = SessionStatus.HANDSHAKING,
             startedAt = System.currentTimeMillis()
         )
-        transferRepository.createSession(session)
+        transferRepository.createSession(session.copy(sessionToken = ""))
 
         val targetName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
         auditRepository?.logEvent(
@@ -98,21 +100,24 @@ class RequestConnectionUseCase(
 
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory, onManifestRiskCheck)
         }
 
-        // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP (thời gian chờ nhanh LAN_FAST_PROBE_TIMEOUT_MS)
+        // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP + TLS mTLS Pinning
         val transferResult = lanEngine.connectReceiver(
             host = payload.senderIp,
             port = payload.senderPort,
             sessionToken = payload.sessionToken,
             sessionId = payload.sessionId,
             targetDirectory = targetDirectory,
+            expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
+            expectedTotalBytes = payload.totalBytes,
             deviceModel = myProfile.model,
             deviceManufacturer = myProfile.manufacturer,
             deviceFingerprint = myProfile.fingerprint,
             timeoutMs = NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS,
             callback = callback,
+            onManifestRiskCheck = onManifestRiskCheck,
             tempDirectory = tempDirectory
         )
 
@@ -134,15 +139,30 @@ class RequestConnectionUseCase(
             return transferResult
         }
 
-        // 5. Kết nối LAN không thành công -> Kiểm tra xem có phải do mạng không thể tiếp cận (ETIMEDOUT, ECONNREFUSED)
+        // 5. Phase 5 Fix (ADR-09): Chỉ chuyển dự phòng sang Relay khi lỗi thực sự là không thể thiết lập TCP LAN
+        // (TUYỆT ĐỐI không fallback khi gặp Read timed out lúc chờ Manual Approval hay lỗi bảo mật / từ chối)
         val exception = transferResult.exceptionOrNull()
         val rawError = exception?.message ?: "Lỗi kết nối không xác định"
-        val isNetworkUnreachable = rawError.contains("ETIMEDOUT", ignoreCase = true) ||
-                rawError.contains("timed out", ignoreCase = true) ||
+        val isSecurityOrBusinessRejection = exception is SecurityException ||
+                exception is DomainError ||
+                rawError.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
+                rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
+                rawError.contains(ErrorCode.ERR_SESSION_REVOKED) ||
+                rawError.contains(ErrorCode.ERR_SESSION_FULL) ||
+                rawError.contains(ErrorCode.ERR_MANIFEST_MISMATCH) ||
+                rawError.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
+                rawError.contains("Read timed out", ignoreCase = true)
+
+        val isNetworkUnreachable = !isSecurityOrBusinessRejection && (
+                exception is LanConnectUnreachableException ||
+                exception is java.net.ConnectException ||
+                exception is java.net.NoRouteToHostException ||
+                rawError.contains("ETIMEDOUT", ignoreCase = true) ||
                 rawError.contains("ECONNREFUSED", ignoreCase = true) ||
                 rawError.contains("Connection refused", ignoreCase = true) ||
                 rawError.contains("No route to host", ignoreCase = true) ||
                 rawError.contains("CONNECT_ERROR", ignoreCase = true)
+            )
 
         val hasRelayCandidate = payload.relayUrl.isNotBlank() || NetworkConfig.configuredRelayHost.isNotBlank()
 
@@ -159,12 +179,22 @@ class RequestConnectionUseCase(
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory)
+            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, sasVerifier, tempDirectory, onManifestRiskCheck)
         }
 
         // Xử lý các lỗi khác không thể fallback (vd: người gửi bấm từ chối 0x102)
-        val isRejected = exception?.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true || exception?.message?.contains("0x102") == true
-        val isSecurityAlert = rawError.contains("checksum", ignoreCase = true) || rawError.contains("credential", ignoreCase = true)
+        val isRejected = exception is DomainError.DeviceRejected ||
+                exception?.cause is DomainError.DeviceRejected ||
+                exception?.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
+                exception?.message?.contains("0x102") == true
+        val isSecurityAlert = exception is DomainError.InvalidCredential ||
+                exception?.cause is DomainError.InvalidCredential ||
+                exception is DomainError.ManifestMismatch ||
+                rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
+                rawError.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
+                rawError.contains(ErrorCode.ERR_MANIFEST_MISMATCH) ||
+                rawError.contains("checksum", ignoreCase = true) ||
+                rawError.contains("credential", ignoreCase = true)
         val status = if (isRejected) SessionStatus.CANCELLED else SessionStatus.FAILED
         transferRepository.updateSessionStatus(payload.sessionId, status, errorCode = exception?.message)
 
@@ -209,7 +239,8 @@ class RequestConnectionUseCase(
         relayEngine: RelayClientEngine,
         callback: TransferProgressCallback? = null,
         sasVerifier: (suspend (String) -> Boolean)? = null,
-        tempDirectory: File? = null
+        tempDirectory: File? = null,
+        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
     ): Result<File> {
         val targetRelayUrl = NetworkConfig.resolveRelayUrlForReceiver(payload.relayUrl)
 
@@ -224,15 +255,10 @@ class RequestConnectionUseCase(
         )
 
         val isArchive = payload.transferType == TransferType.BATCH_FILES
+        // ADR-11 [11A]: Không đọc tên tệp từ QR; RelayClientEngine sẽ tự đổi tên từ SESSION_MANIFEST đã giải mã
         val targetFileName = when (payload.transferType) {
             TransferType.BATCH_FILES -> "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${payload.sessionId.take(8)}${AppConstants.StorageDirectory.ZIP_EXTENSION}"
-            else -> {
-                if (payload.fileName.isNotBlank()) {
-                    FilenameSanitizer.sanitize(payload.fileName)
-                } else {
-                    "${AppConstants.StorageDirectory.FILE_PREFIX}${payload.sessionId.take(8)}"
-                }
-            }
+            else -> "${AppConstants.StorageDirectory.FILE_PREFIX}${payload.sessionId.take(8)}"
         }
         val effectiveTempDir = tempDirectory?.apply { mkdirs() }
         val targetFile = if (isArchive && effectiveTempDir != null) {
@@ -244,6 +270,7 @@ class RequestConnectionUseCase(
         val relaySession = session.copy(
             channel = TransferChannel.RELAY_E2EE
         )
+        val receiverRelayTicket = payload.relayTicketReceiver.ifBlank { payload.sessionToken }
 
         return try {
             val downloadedFile = relayEngine.receiveFileViaRelayWithRetry(
@@ -251,8 +278,12 @@ class RequestConnectionUseCase(
                 session = relaySession,
                 targetFile = targetFile,
                 expectedSha256 = "",
+                relayAuthTicket = receiverRelayTicket,
+                expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
+                localProfile = myProfile,
+                expectedTotalBytes = payload.totalBytes,
                 callback = callback,
-                sasVerifier = sasVerifier,
+                onManifestRiskCheck = onManifestRiskCheck,
                 tempDirectory = effectiveTempDir
             )
 
@@ -260,11 +291,7 @@ class RequestConnectionUseCase(
                 // Nếu là gói nhiều tệp (batch), tự động giải nén an toàn vào completed/ và xóa sạch tệp nén tạm
                 val finalFile = if (isArchive) {
                     val folderPrefix = AppConstants.StorageDirectory.BATCH_DIR_PREFIX
-                    val targetFolderName = if (payload.fileName.isNotBlank()) {
-                        FilenameSanitizer.sanitize(payload.fileName)
-                    } else {
-                        "$folderPrefix${payload.sessionId.take(8)}"
-                    }
+                    val targetFolderName = "$folderPrefix${payload.sessionId.take(8)}"
                     val extractDir = File(targetDirectory, targetFolderName)
                     try {
                         SafeStreamExtractor.extractZipFile(

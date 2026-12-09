@@ -62,18 +62,24 @@ class LanTransferE2ETest {
         val sourceFile = createDummyFile(sizeBytes = 128 * 1024, name = "kma_defense_thesis.pdf") // 128 KB
         val expectedSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
 
+        val senderEngine = LanTransferEngine()
+        val receiverEngine = LanTransferEngine()
         val port = TlsSocketFactory.findAvailablePort()
-        val sessionToken = "session-token-auto-xyz"
-        val sessionId = "session_e2e_001"
+        val kOob = ByteArray(32) { (it + 11).toByte() }
+        val fp = senderEngine.getLocalCertSha256()
 
-        // 1. Phía gửi sinh chuỗi QR Payload ngoài băng (OOB)
-        val senderQr = SessionQrPayload(
-            sessionId = sessionId,
-            sessionToken = sessionToken,
+        // 1. Phía gửi sinh chuỗi QR Payload v2 ngoài băng (OOB)
+        val (senderQr, derived) = SessionQrPayload.createV2(
+            oobSecretBytes = kOob,
+            senderCertSha256 = fp,
             senderIp = "127.0.0.1",
             senderPort = port,
+            totalBytes = sourceFile.length(),
+            itemCount = 1,
             senderDeviceModel = "KMA Sender Node"
         )
+        val sessionId = derived.sessionId
+        val sessionToken = derived.sessionToken
         val qrString = senderQr.toQrString()
         assertTrue("Chuỗi QR phải hợp lệ", qrString.isNotBlank())
 
@@ -85,8 +91,6 @@ class LanTransferE2ETest {
         assertEquals(sessionToken, parsedQr.sessionToken)
         assertFalse("Mã QR 5 phút chưa thể hết hạn ngay lập tức", parsedQr.isExpired)
 
-        val senderEngine = LanTransferEngine()
-        val receiverEngine = LanTransferEngine()
         val serverReady = CompletableDeferred<Unit>()
 
         val senderStates = CopyOnWriteArrayList<TransferEngineState>()
@@ -102,7 +106,6 @@ class LanTransferE2ETest {
                 sessionId = sessionId,
                 expectedSha256 = expectedSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1,
                 callback = object : TransferProgressCallback {
@@ -124,10 +127,11 @@ class LanTransferE2ETest {
             sessionToken = parsedQr.sessionToken,
             sessionId = parsedQr.sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = parsedQr.senderCertFingerprintBytes(),
+            expectedTotalBytes = parsedQr.totalBytes,
             deviceModel = "Redmi Turbo 4 Pro",
             deviceManufacturer = "Xiaomi",
             deviceFingerprint = "SHA256:7a4c9e8b1d2f0a3e",
-            useTls = false,
             callback = object : TransferProgressCallback {
                 override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
                 override fun onStateChanged(newState: TransferEngineState) {
@@ -187,7 +191,6 @@ class LanTransferE2ETest {
                     profile.manufacturer.equals("Samsung", ignoreCase = true) &&
                             profile.model.contains("S23", ignoreCase = true)
                 },
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -203,10 +206,10 @@ class LanTransferE2ETest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Galaxy S23 Ultra",
             deviceManufacturer = "Samsung",
-            deviceFingerprint = "SHA256:samsung998877",
-            useTls = false
+            deviceFingerprint = "SHA256:samsung998877"
         )
 
         assertTrue("Phía gửi phải nhận được sự kiện phê duyệt thủ công", approvalInvoked.get())
@@ -251,7 +254,6 @@ class LanTransferE2ETest {
                     // Người dùng bấm "Từ chối" trên giao diện
                     false
                 },
-                useTls = false,
                 serverTimeoutMs = 2000,
                 maxReceivers = 1
             )
@@ -266,10 +268,10 @@ class LanTransferE2ETest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Untrusted Device",
             deviceManufacturer = "Unknown",
-            deviceFingerprint = "SHA256:untrusted000",
-            useTls = false
+            deviceFingerprint = "SHA256:untrusted000"
         )
 
         assertTrue(approvalInvoked.get())
@@ -327,7 +329,6 @@ class LanTransferE2ETest {
                 sessionId = sessionId,
                 expectedSha256 = expectedSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -342,10 +343,10 @@ class LanTransferE2ETest {
             sessionToken = sessionToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = "Pixel 8 Pro",
             deviceManufacturer = "Google",
-            deviceFingerprint = "SHA256:googlepixel",
-            useTls = false
+            deviceFingerprint = "SHA256:googlepixel"
         )
 
         assertTrue(receiverResult.isSuccess)

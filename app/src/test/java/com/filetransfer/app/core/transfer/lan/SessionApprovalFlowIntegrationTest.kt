@@ -68,7 +68,6 @@ class SessionApprovalFlowIntegrationTest {
                 sessionId = sessionId,
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -84,10 +83,10 @@ class SessionApprovalFlowIntegrationTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = targetModel,
             deviceManufacturer = targetManufacturer,
-            deviceFingerprint = targetFingerprint,
-            useTls = false
+            deviceFingerprint = targetFingerprint
         )
 
         assertTrue("Phía nhận phải truyền nhận thành công ở chế độ AUTO_ACCEPT", receiverResult.isSuccess)
@@ -133,7 +132,6 @@ class SessionApprovalFlowIntegrationTest {
                     // Kiểm tra model thiết bị và đồng ý phê duyệt
                     profile.model == targetModel && profile.manufacturer == targetManufacturer
                 },
-                useTls = false,
                 serverTimeoutMs = 5000,
                 maxReceivers = 1
             )
@@ -148,17 +146,19 @@ class SessionApprovalFlowIntegrationTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = targetModel,
             deviceManufacturer = targetManufacturer,
-            deviceFingerprint = targetFingerprint,
-            useTls = false
+            deviceFingerprint = targetFingerprint
         )
 
         assertTrue(callbackInvoked.get())
         assertNotNull(capturedPeerProfile)
         assertEquals(targetModel, capturedPeerProfile?.model)
         assertEquals(targetManufacturer, capturedPeerProfile?.manufacturer)
-        assertEquals(targetFingerprint, capturedPeerProfile?.fingerprint)
+        // ADR-05 [T1]: Sender lấy fp_R trực tiếp từ chứng chỉ TLS mTLS của Receiver (không tin chuỗi tự khai báo!)
+        val expectedVerifiedFp = com.filetransfer.app.domain.security.SessionSecretDeriver.toLowerHex(receiverEngine.getLocalCertSha256())
+        assertEquals(expectedVerifiedFp, capturedPeerProfile?.fingerprint)
 
         assertTrue("Phía nhận phải truyền nhận thành công khi được phê duyệt", receiverResult.isSuccess)
         val receivedFile = receiverResult.getOrThrow()
@@ -197,8 +197,7 @@ class SessionApprovalFlowIntegrationTest {
                     // Người dùng bấm "Từ chối"
                     false
                 },
-                serverTimeoutMs = 3000,
-                useTls = false
+                serverTimeoutMs = 3000
             )
         }
 
@@ -211,10 +210,10 @@ class SessionApprovalFlowIntegrationTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = targetDir,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
             deviceModel = targetModel,
             deviceManufacturer = targetManufacturer,
-            deviceFingerprint = targetFingerprint,
-            useTls = false
+            deviceFingerprint = targetFingerprint
         )
 
         assertTrue(callbackInvoked.get())
@@ -246,8 +245,7 @@ class SessionApprovalFlowIntegrationTest {
                 file = sourceFile,
                 sessionId = sessionId,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                serverTimeoutMs = 3000,
-                useTls = false
+                serverTimeoutMs = 3000
             )
         }
 
@@ -260,8 +258,8 @@ class SessionApprovalFlowIntegrationTest {
             sessionToken = wrongToken,
             sessionId = sessionId,
             targetDirectory = targetDir,
-            deviceModel = targetModel,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+            deviceModel = targetModel
         )
 
         assertTrue("Phía nhận với sai token phải nhận kết quả thất bại (0x101)", receiverResult.isFailure)

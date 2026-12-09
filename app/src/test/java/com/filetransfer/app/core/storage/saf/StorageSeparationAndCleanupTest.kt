@@ -105,7 +105,6 @@ class StorageSeparationAndCleanupTest {
                 sessionId = sessionId,
                 expectedSha256 = expectedSha,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000
             )
         }
@@ -119,8 +118,8 @@ class StorageSeparationAndCleanupTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = completedDir,
-            tempDirectory = tempDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+            tempDirectory = tempDir
         )
 
         assertTrue("Truyền tệp phải thành công", result.isSuccess)
@@ -159,7 +158,6 @@ class StorageSeparationAndCleanupTest {
                 sessionId = sessionId,
                 expectedSha256 = wrongSha,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 4000
             )
         }
@@ -173,8 +171,8 @@ class StorageSeparationAndCleanupTest {
             sessionToken = token,
             sessionId = sessionId,
             targetDirectory = completedDir,
-            tempDirectory = tempDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+            tempDirectory = tempDir
         )
 
         assertTrue("Checksum sai phải thất bại", result.isFailure)
@@ -318,6 +316,7 @@ class StorageSeparationAndCleanupTest {
 
             val senderEngine = RelayClientEngine()
             val receiverEngine = RelayClientEngine()
+            val expectedSenderFp = senderEngine.getLocalCertSha256()
 
             val sJob = async {
                 RandomAccessFile(sourceFile, "r").use { raf ->
@@ -330,6 +329,7 @@ class StorageSeparationAndCleanupTest {
                     session = receiverSession,
                     targetFile = targetFile,
                     expectedSha256 = expectedSha,
+                    expectedSenderCertSha256 = expectedSenderFp,
                     tempDirectory = tempDir
                 )
             }
@@ -400,8 +400,8 @@ class StorageSeparationAndCleanupTest {
                 totalBytes = maliciousZip.length(),
                 itemCount = 2,
                 relayUrl = relayUrl,
-                streamId = sessionId,
-                fileName = "malicious_batch"
+                fileName = "malicious_batch",
+                senderCertFingerprint = com.filetransfer.app.domain.security.SessionSecretDeriver.encodeBase64Url(senderEngine.getLocalCertSha256())
             )
 
             val sJob = async {
@@ -504,7 +504,6 @@ class StorageSeparationAndCleanupTest {
                 sessionId = sessionIdB,
                 expectedSha256 = expectedShaB,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
-                useTls = false,
                 serverTimeoutMs = 5000
             )
         }
@@ -517,8 +516,8 @@ class StorageSeparationAndCleanupTest {
             sessionToken = token,
             sessionId = sessionIdB,
             targetDirectory = completedDir,
-            tempDirectory = tempDir,
-            useTls = false
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+            tempDirectory = tempDir
         )
 
         assertTrue(resultB.isSuccess)
