@@ -61,11 +61,17 @@ class DeviceIdentityManager(
     private fun resolveDeviceFingerprint(): String {
         return try {
             if (keyManager != null) {
-                val pubKey = keyManager.getPublicKey(DEVICE_KEY_ALIAS)
-                    ?: keyManager.generateDeviceKeyPair()
-                val md = MessageDigest.getInstance("SHA-256")
-                val digest = md.digest(pubKey.encoded)
-                digest.joinToString("") { "%02x".format(it) }
+                keyManager.getPublicKey(DEVICE_KEY_ALIAS) ?: keyManager.generateDeviceKeyPair()
+                val certSha256 = keyManager.getDeviceCertificateSha256(DEVICE_KEY_ALIAS)
+                if (certSha256 != null) {
+                    certSha256.joinToString("") { "%02x".format(it) }
+                } else {
+                    val pubKey = keyManager.getPublicKey(DEVICE_KEY_ALIAS)
+                        ?: keyManager.generateDeviceKeyPair()
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val digest = md.digest(pubKey.encoded)
+                    digest.joinToString("") { "%02x".format(it) }
+                }
             } else {
                 // Fallback khi không có Keystore: Dẫn xuất mã băm SHA-256 từ thông tin phần cứng
                 val seed = "${Build.MANUFACTURER}:${Build.MODEL}:${Build.BOARD}:${Build.HARDWARE}"

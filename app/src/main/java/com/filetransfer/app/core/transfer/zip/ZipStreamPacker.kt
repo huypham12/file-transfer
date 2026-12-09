@@ -113,6 +113,15 @@ object ZipStreamPacker {
         return countingStream.bytesWritten
     }
 
+    /**
+     * Trả về danh sách (đường dẫn tương đối, kích thước byte) của tất cả tệp con trong thư mục nguồn
+     * theo đúng thứ tự từ điển xác định dùng khi đóng gói ZIP.
+     */
+    fun listRelativeFileEntries(sourceDir: File): List<Pair<String, Long>> =
+        collectSortedEntries(sourceDir)
+            .filter { !it.file.isDirectory }
+            .map { it.relativePath to it.file.length() }
+
     private data class PackItem(
         val file: File,
         val relativePath: String

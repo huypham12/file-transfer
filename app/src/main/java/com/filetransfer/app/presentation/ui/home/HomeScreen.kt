@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -404,8 +405,16 @@ fun HomeScreen(
 
     // Hộp thoại Thông tin An ninh & Thiết bị
     if (showSecurityDialog) {
+        val securityContext = LocalContext.current
+        val localFingerprint = remember(securityContext) {
+            runCatching {
+                com.filetransfer.app.core.platform.device.DeviceIdentityManager(
+                    com.filetransfer.app.core.security.keystore.AndroidKeystoreKeyManager(securityContext)
+                ).getDeviceProfile().fingerprint
+            }.getOrNull()
+        }
         SecurityInfoDialog(
-            deviceFingerprint = null,
+            deviceFingerprint = localFingerprint,
             onDismiss = { showSecurityDialog = false }
         )
     }

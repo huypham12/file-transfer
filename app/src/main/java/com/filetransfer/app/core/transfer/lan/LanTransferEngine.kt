@@ -39,8 +39,10 @@ import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -98,11 +100,23 @@ class LanTransferEngine(
     private var activeSessionRegistry: ReceiverRegistry? = null
     private val isPaused = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
+    private val controlIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var currentState: TransferEngineState = TransferEngineState.IDLE
 
     fun getState(): TransferEngineState = currentState
+
+    private fun runControlIo(block: () -> Unit) {
+        val isAndroidMainThread = runCatching {
+            android.os.Looper.getMainLooper()?.thread === Thread.currentThread()
+        }.getOrDefault(false)
+        if (isAndroidMainThread) {
+            controlIoScope.launch { runCatching(block) }
+        } else {
+            runCatching(block)
+        }
+    }
 
     /** Trả về dấu vân tay SHA-256 (32B) chứng chỉ X.509 thiết bị hiện tại dùng cho TLS mTLS. */
     fun getLocalCertSha256(): ByteArray {
@@ -126,48 +140,52 @@ class LanTransferEngine(
     fun cancel() {
         isCancelled.set(true)
         currentState = TransferEngineState.CANCELLED
-        activeReceiverChannel?.let { ch ->
-            runCatching {
-                ch.sendFrame(serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_CANCEL)))
-            }
-            runCatching { ch.close() }
-        }
+        val recvChannel = activeReceiverChannel
         activeReceiverChannel = null
-        runCatching { activeSocket?.close() }
-        activeChannels.values.forEach { ch ->
-            runCatching {
-                ch.sendFrame(serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_CANCEL)))
-            }
-            runCatching { ch.close() }
-        }
+        val singleSocket = activeSocket
+        val channelsSnapshot = activeChannels.values.toList()
         activeChannels.clear()
-        activeSockets.values.forEach { runCatching { it.close() } }
+        val socketsSnapshot = activeSockets.values.toList()
         activeSockets.clear()
         getReceiverRegistry().clearAll()
-        runCatching { activeServerSocket?.close() }
+        val serverSock = activeServerSocket
+        activeServerSocket = null
+
+        runControlIo {
+            recvChannel?.sendControlFrameBestEffortAndClose(
+                serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_CANCEL))
+            )
+            runCatching { singleSocket?.close() }
+            channelsSnapshot.forEach { ch ->
+                ch.sendControlFrameBestEffortAndClose(
+                    serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_CANCEL))
+                )
+            }
+            socketsSnapshot.forEach { runCatching { it.close() } }
+            runCatching { serverSock?.close() }
+        }
     }
 
     /**
      * Người gửi chủ động thu hồi slot của một thiết bị nhận theo `fp_R` đã xác thực mTLS.
-     * Gửi khung tin `[TLS] CONTROL_SIGNAL(CMD_REVOKE, 0x106)` trước khi ngắt kết nối.
+     * Gửi khung tin `[TLS] CONTROL_SIGNAL(CMD_REVOKE, 0x106)` trước khi ngắt kết nối (an toàn ngoài Main Thread).
      */
     fun revokeReceiver(fingerprint: String): Boolean {
-        val slot = getReceiverRegistry().revoke(fingerprint) ?: return false
-        activeChannels.remove(fingerprint)?.let { ch ->
-            runCatching {
-                ch.sendFrame(
-                    serializer.buildControlSignalFrame(
-                        1,
-                        ControlSignalPayload(
-                            command = ControlSignalPayload.CMD_REVOKE,
-                            reasonCode = 0x106
-                        )
+        getReceiverRegistry().revoke(fingerprint) ?: return false
+        val ch = activeChannels.remove(fingerprint)
+        val sock = activeSockets.remove(fingerprint)
+        runControlIo {
+            ch?.sendControlFrameBestEffortAndClose(
+                serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(
+                        command = ControlSignalPayload.CMD_REVOKE,
+                        reasonCode = 0x106
                     )
                 )
-            }
-            runCatching { ch.close() }
+            )
+            runCatching { sock?.close() }
         }
-        activeSockets.remove(fingerprint)?.let { runCatching { it.close() } }
         return true
     }
 
@@ -492,13 +510,26 @@ class LanTransferEngine(
                 mimeType = if (isFolder) "application/zip" else "application/octet-stream",
                 sha256 = calculatedSha
             )
+            val manifestItems = if (isFolder) {
+                val childItems = ZipStreamPacker.listRelativeFileEntries(file).map { (relPath, childSize) ->
+                    ManifestItemPayload(
+                        relativePath = relPath,
+                        fileSize = childSize,
+                        mimeType = "application/octet-stream",
+                        sha256 = ""
+                    )
+                }
+                listOf(manifestItem) + childItems
+            } else {
+                listOf(manifestItem)
+            }
             channel.sendFrame(
                 serializer.buildConnectAcceptedFrame(
                     streamId,
                     ConnectAcceptedPayload(
                         status = ConnectAcceptedPayload.STATUS_APPROVED,
                         transferType = transferType,
-                        manifest = listOf(manifestItem)
+                        manifest = manifestItems
                     )
                 )
             )
@@ -859,7 +890,13 @@ class LanTransferEngine(
 
             // Bước 5C (ADR-11 [11A]): Chạy FileRiskInspector sau khi giải mã SESSION_MANIFEST, trước REQUEST_STREAM
             val sanitizedName = FilenameSanitizer.sanitize(manifestItem.relativePath)
-            val riskyNames = acceptedPayload.manifest
+            val isBatchPayload = acceptedPayload.transferType == "BATCH_FILES" || acceptedPayload.transferType == "FOLDER_ZIP"
+            val entriesToInspect = if (isBatchPayload && acceptedPayload.manifest.size > 1) {
+                acceptedPayload.manifest.drop(1)
+            } else {
+                acceptedPayload.manifest
+            }
+            val riskyNames = entriesToInspect
                 .map { FilenameSanitizer.sanitize(it.relativePath) }
                 .filter { FileRiskInspector.inspectFileName(it).isRisky }
             if (riskyNames.isNotEmpty() && onManifestRiskCheck != null) {

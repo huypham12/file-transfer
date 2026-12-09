@@ -12,6 +12,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
@@ -41,6 +42,7 @@ class TlsSecureChannel private constructor(
 
     @Volatile
     private var closed = false
+    val isClosed: Boolean get() = closed
 
     // Bộ đệm giải mã luồng mạng vào và luồng ứng dụng đã giải mã (chỉ truy cập dưới readLock / handshake)
     private var netInBuf: ByteBuffer = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(32 * 1024))
@@ -142,34 +144,76 @@ class TlsSecureChannel private constructor(
     fun sendRawApplicationBytes(data: ByteArray) {
         if (data.isEmpty()) return
         writeLock.withLock {
-            if (closed) throw IOException("Kênh TLS đã đóng")
-            try {
-                val src = ByteBuffer.wrap(data)
-                while (src.hasRemaining()) {
-                    netOutBuf.clear()
-                    val res = engine.wrap(src, netOutBuf)
-                    when (res.status) {
-                        SSLEngineResult.Status.OK -> {
-                            flushNetOutBuf()
-                        }
-                        SSLEngineResult.Status.BUFFER_OVERFLOW -> {
-                            netOutBuf = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(netOutBuf.capacity() * 2))
-                        }
-                        SSLEngineResult.Status.CLOSED -> {
-                            flushNetOutBuf()
-                            throw EOFException("Kênh TLS đã đóng khi đang gửi dữ liệu")
-                        }
-                        else -> throw SSLException("Lỗi wrap TLS: ${res.status}")
+            sendRawApplicationBytesLocked(data)
+        }
+    }
+
+    private fun sendRawApplicationBytesLocked(data: ByteArray) {
+        if (closed) throw IOException("Kênh TLS đã đóng")
+        try {
+            val src = ByteBuffer.wrap(data)
+            while (src.hasRemaining()) {
+                netOutBuf.clear()
+                val res = engine.wrap(src, netOutBuf)
+                when (res.status) {
+                    SSLEngineResult.Status.OK -> {
+                        flushNetOutBuf()
                     }
-                    if (res.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                        runDelegatedTasks()
+                    SSLEngineResult.Status.BUFFER_OVERFLOW -> {
+                        netOutBuf = ByteBuffer.allocate(engine.session.packetBufferSize.coerceAtLeast(netOutBuf.capacity() * 2))
+                    }
+                    SSLEngineResult.Status.CLOSED -> {
+                        flushNetOutBuf()
+                        throw EOFException("Kênh TLS đã đóng khi đang gửi dữ liệu")
+                    }
+                    else -> throw SSLException("Lỗi wrap TLS: ${res.status}")
+                }
+                if (res.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_TASK) {
+                    runDelegatedTasks()
+                }
+            }
+        } catch (e: SSLException) {
+            close()
+            throw IOException("${DomainError.CryptoTampered.code}: Lỗi mã hóa TLS Record: ${e.message}", DomainError.CryptoTampered)
+        }
+    }
+
+    /**
+     * Gửi khung tin điều khiển (vd: CMD_REVOKE / CMD_CANCEL) có giới hạn thời gian chờ khóa ghi
+     * rồi lập tức đóng kênh TLS. Nếu luồng truyền dữ liệu đang kẹt giữ `writeLock`, vẫn cưỡng chế đóng
+     * transport ngay sau [lockTimeoutMs] để chống deadlock/treo luồng.
+     */
+    fun sendControlFrameBestEffortAndClose(frame: ChunkFrame, lockTimeoutMs: Long = 250L) {
+        if (closed) {
+            runCatching { transport.close() }
+            return
+        }
+        val acquired = runCatching {
+            writeLock.tryLock(lockTimeoutMs, TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (acquired) {
+            try {
+                if (!closed) {
+                    val raw = serializer.serialize(frame)
+                    runCatching { sendRawApplicationBytesLocked(raw) }
+                }
+                closed = true
+                runCatching {
+                    engine.closeOutbound()
+                    netOutBuf.clear()
+                    val res = engine.wrap(ByteBuffer.allocate(0), netOutBuf)
+                    if (res.bytesProduced() > 0) {
+                        flushNetOutBuf()
                     }
                 }
-            } catch (e: SSLException) {
-                close()
-                throw IOException("${DomainError.CryptoTampered.code}: Lỗi mã hóa TLS Record: ${e.message}", DomainError.CryptoTampered)
+            } finally {
+                writeLock.unlock()
             }
+        } else {
+            closed = true
+            runCatching { engine.closeOutbound() }
         }
+        runCatching { transport.close() }
     }
 
     /**
