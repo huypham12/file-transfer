@@ -25,8 +25,10 @@ type ServerConfig struct {
 	RateLimitRPS        float64
 	RateLimitBurst      int
 	RateLimitMaxBuckets int
-	TrustProxyHeaders   bool
-	TrustLoopbackProxy  bool
+	TrustProxyHeaders    bool
+	TrustLoopbackProxy   bool
+	PreSenderWaitTimeout time.Duration
+	MaxBridgeTTL         time.Duration
 }
 
 // DefaultConfig nạp cấu hình mặc định, ưu tiên đọc biến môi trường nếu có.
@@ -43,26 +45,40 @@ func DefaultConfig() *ServerConfig {
 	rateMaxBuckets := getEnvAsInt("RATE_LIMIT_MAX_BUCKETS", 10000)
 	trustProxy := getEnvAsBool("TRUST_PROXY_HEADERS", false)
 	trustLoopback := getEnvAsBool("TRUST_LOOPBACK_PROXY", true)
+	preSenderWaitSec := clampInt(getEnvAsInt("PRE_SENDER_WAIT_TIMEOUT_SECONDS", 30), 5, 120)
+	maxBridgeTtlSec := clampInt(getEnvAsInt("MAX_BRIDGE_TTL_SECONDS", 3600), 60, 86400)
 
 	return &ServerConfig{
-		Port:                port,
-		MaxActiveBridges:    maxBridges,
-		ChannelQueueSize:    queueSize,
-		SocketBufferSize:    socketBuf,
-		AttachTimeout:       15 * time.Second,
-		WriteTimeout:        30 * time.Second,
-		ReadTimeout:         30 * time.Second,
-		IdleTimeout:         120 * time.Second,
-		GracefulStopTimeout: 10 * time.Second,
-		RequireAuthTicket:   requireTicket,
-		MinAuthTicketLength: minTicketLen,
-		AuthTicketSecret:    ticketSecret,
-		RateLimitRPS:        rateRPS,
-		RateLimitBurst:      rateBurst,
-		RateLimitMaxBuckets: rateMaxBuckets,
-		TrustProxyHeaders:   trustProxy,
-		TrustLoopbackProxy:  trustLoopback,
+		Port:                 port,
+		MaxActiveBridges:     maxBridges,
+		ChannelQueueSize:     queueSize,
+		SocketBufferSize:     socketBuf,
+		AttachTimeout:        15 * time.Second,
+		WriteTimeout:         30 * time.Second,
+		ReadTimeout:          30 * time.Second,
+		IdleTimeout:          120 * time.Second,
+		GracefulStopTimeout:  10 * time.Second,
+		RequireAuthTicket:    requireTicket,
+		MinAuthTicketLength:  minTicketLen,
+		AuthTicketSecret:     ticketSecret,
+		RateLimitRPS:         rateRPS,
+		RateLimitBurst:       rateBurst,
+		RateLimitMaxBuckets:  rateMaxBuckets,
+		TrustProxyHeaders:    trustProxy,
+		TrustLoopbackProxy:   trustLoopback,
+		PreSenderWaitTimeout: time.Duration(preSenderWaitSec) * time.Second,
+		MaxBridgeTTL:         time.Duration(maxBridgeTtlSec) * time.Second,
 	}
+}
+
+func clampInt(v, minVal, maxVal int) int {
+	if v < minVal {
+		return minVal
+	}
+	if v > maxVal {
+		return maxVal
+	}
+	return v
 }
 
 func getEnv(key, fallback string) string {

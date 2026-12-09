@@ -18,8 +18,33 @@ const (
 	DefaultWriteDeadline = 20 * time.Second
 	// DefaultBridgeTTL là thời gian sống mặc định của kênh nếu không được chỉ định trong handshake
 	DefaultBridgeTTL = 300 * time.Second
+	// DefaultPreSenderWaitTimeout là thời gian tối đa giữ chỗ RECEIVER_WAITING khi Receiver đến trước Sender
+	DefaultPreSenderWaitTimeout = 30 * time.Second
+	// DefaultMaxBridgeTTL là trần TTL tối đa bảo vệ tài nguyên máy chủ
+	DefaultMaxBridgeTTL = 3600 * time.Second
 	// DefaultQueueCapacity là dung lượng hàng đợi đệm RAM mặc định
 	DefaultQueueCapacity = 80
+)
+
+// BridgeState định nghĩa máy trạng thái nguyên tử 4+1 trạng thái cho ChannelBridge (ADR-08 [8B]).
+type BridgeState int
+
+const (
+	StateEmpty BridgeState = iota
+	StateSenderOnly
+	StateReceiverWaiting
+	StateActive
+	StateClosed
+)
+
+// AttachOutcome phân biệt nguyên nhân thành công / từ chối khi gắn kết nối vào ChannelBridge.
+type AttachOutcome int
+
+const (
+	AttachOK AttachOutcome = iota
+	AttachAuthFailed
+	AttachBusy
+	AttachClosed
 )
 
 // SafeConn bọc websocket.Conn với Mutex để bảo đảm an toàn khi ghi đồng thời.
@@ -39,62 +64,88 @@ func (sc *SafeConn) WriteMessage(messageType int, data []byte) error {
 	return sc.Conn.WriteMessage(messageType, data)
 }
 
+func (sc *SafeConn) WriteJSON(v interface{}) error {
+	sc.writeMu.Lock()
+	defer sc.writeMu.Unlock()
+	_ = sc.Conn.SetWriteDeadline(time.Now().Add(DefaultWriteDeadline))
+	return sc.Conn.WriteJSON(v)
+}
+
 type StreamPayload struct {
 	MsgType int
 	Data    []byte
 }
 
 // ChannelBridge đại diện cho một kênh chuyển tiếp hai chiều ghép cặp giữa Sender và Receiver trên RAM.
-// CAM KẾT ZERO-KNOWLEDGE:
-// - Toàn bộ dữ liệu chuyển tiếp trực tiếp trong RAM thông qua goroutine pipe.
-// - Tuyệt đối không lưu trữ dữ liệu tệp tin trên bất kỳ đĩa cứng hay cơ sở dữ liệu nào.
+// Thực thi máy trạng thái nguyên tử dưới `mu` (ADR-08 [8B]):
+//   EMPTY -> SENDER_ONLY | RECEIVER_WAITING -> ACTIVE -> CLOSED
+// - Dynamic TTL qua `time.Timer` được bảo vệ bằng `timerGen` chống race condition.
+// - Dual-ticket binding: tách biệt `senderTicketHash` và `expectedReceiverHash` (`peerTicketHash`).
+// - CAM KẾT ZERO-KNOWLEDGE: 100% dữ liệu chuyển tiếp trong RAM, không lưu đĩa.
 type ChannelBridge struct {
-	StreamId      string
-	SenderConn    *SafeConn
-	ReceiverConn  *SafeConn
-	fromSender    chan StreamPayload
-	fromReceiver  chan StreamPayload
-	senderReady   chan struct{}
-	receiverReady chan struct{}
-	senderOnce    sync.Once
-	receiverOnce  sync.Once
-	done          chan struct{}
-	doneOnce      sync.Once
-	CreatedAt     time.Time
-	TtlDuration   time.Duration
-	ticketHash    []byte
-	mu            sync.Mutex
-	closeOnce     sync.Once
-	isClosed      bool
-	onClosed      func(streamId string)
+	StreamId                  string
+	SenderConn                *SafeConn
+	ReceiverConn              *SafeConn
+	fromSender                chan StreamPayload
+	fromReceiver              chan StreamPayload
+	done                      chan struct{}
+	doneOnce                  sync.Once
+	CreatedAt                 time.Time
+	TtlDuration               time.Duration
+	preSenderWaitTimeout      time.Duration
+	maxBridgeTTL              time.Duration
+	requireAuthTicket         bool
+	state                     BridgeState
+	senderTicketHash          []byte
+	expectedReceiverHash      []byte
+	pendingReceiverTicketHash []byte
+	ttlTimer                  *time.Timer
+	preSenderTimer            *time.Timer
+	timerGen                  uint64
+	forwardStarted            bool
+	mu                        sync.Mutex
+	closeOnce                 sync.Once
+	onClosed                  func(streamId string)
 }
 
-// NewChannelBridge khởi tạo một cầu nối chuyển tiếp mới cho streamId.
+// NewChannelBridge khởi tạo một cầu nối chuyển tiếp mới ở trạng thái StateEmpty.
 func NewChannelBridge(streamId string, config *ServerConfig, onClosed func(streamId string)) *ChannelBridge {
 	queueSize := DefaultQueueCapacity
-	if config != nil && config.ChannelQueueSize > 0 {
-		queueSize = config.ChannelQueueSize
+	preWait := DefaultPreSenderWaitTimeout
+	maxTTL := DefaultMaxBridgeTTL
+	requireAuth := true
+	if config != nil {
+		if config.ChannelQueueSize > 0 {
+			queueSize = config.ChannelQueueSize
+		}
+		if config.PreSenderWaitTimeout > 0 {
+			preWait = config.PreSenderWaitTimeout
+		}
+		if config.MaxBridgeTTL > 0 {
+			maxTTL = config.MaxBridgeTTL
+		}
+		requireAuth = config.RequireAuthTicket
 	}
 	return &ChannelBridge{
-		StreamId:      streamId,
-		fromSender:    make(chan StreamPayload, queueSize),
-		fromReceiver:  make(chan StreamPayload, queueSize),
-		senderReady:   make(chan struct{}),
-		receiverReady: make(chan struct{}),
-		done:          make(chan struct{}),
-		CreatedAt:     time.Now(),
-		TtlDuration:   DefaultBridgeTTL,
-		onClosed:      onClosed,
+		StreamId:             streamId,
+		fromSender:           make(chan StreamPayload, queueSize),
+		fromReceiver:         make(chan StreamPayload, queueSize),
+		done:                 make(chan struct{}),
+		CreatedAt:            time.Now(),
+		TtlDuration:          DefaultBridgeTTL,
+		preSenderWaitTimeout: preWait,
+		maxBridgeTTL:         maxTTL,
+		requireAuthTicket:    requireAuth,
+		state:                StateEmpty,
+		onClosed:             onClosed,
 	}
 }
 
-// SetTTL cập nhật thời gian sống tùy biến cho phiên từ thông điệp của máy phát.
-func (b *ChannelBridge) SetTTL(duration time.Duration) {
+// State trả về trạng thái hiện tại của ChannelBridge (phục vụ kiểm thử & giám sát).
+func (b *ChannelBridge) State() BridgeState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if duration > 0 {
-		b.TtlDuration = duration
-	}
+	return b.state
 }
 
 // VerifySignedTicket kiểm tra chữ ký HMAC-SHA256 dạng "<nonce>.<hmacHex>" khi server cấu hình AUTH_TICKET_SECRET.
@@ -120,75 +171,252 @@ func VerifySignedTicket(streamId string, authTicket string, secret string) bool 
 	return hmac.Equal(sigBytes, expected)
 }
 
-// VerifyAndBindTicket ràng buộc SHA-256(authTicket) ở lần kết nối đầu tiên (Zero-Knowledge)
-// và đối chiếu constant-time cho mọi kết nối tiếp theo vào cùng streamId.
-func (b *ChannelBridge) VerifyAndBindTicket(authTicket string) bool {
-	sum := sha256.Sum256([]byte(authTicket))
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.isClosed {
-		return false
+// DecodePeerTicketHash kiểm tra và giải mã chuỗi hex SHA-256 (64 ký tự) của peerTicketHash.
+func DecodePeerTicketHash(hexStr string) ([]byte, bool) {
+	trimmed := strings.TrimSpace(hexStr)
+	if trimmed == "" {
+		return nil, true
 	}
-	if len(b.ticketHash) == 0 {
-		b.ticketHash = make([]byte, len(sum))
-		copy(b.ticketHash, sum[:])
-		return true
+	if len(trimmed) != sha256.Size*2 {
+		return nil, false
 	}
-	return subtle.ConstantTimeCompare(b.ticketHash, sum[:]) == 1
+	decoded, err := hex.DecodeString(trimmed)
+	if err != nil || len(decoded) != sha256.Size {
+		return nil, false
+	}
+	return decoded, true
 }
 
-// AttachSender gắn kết nối của Sender vào cầu nối và kích hoạt vòng đọc RAM tức thì.
-func (b *ChannelBridge) AttachSender(conn *websocket.Conn) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+func (b *ChannelBridge) clampTTL(ttlSeconds int) time.Duration {
+	if ttlSeconds <= 0 {
+		return DefaultBridgeTTL
+	}
+	d := time.Duration(ttlSeconds) * time.Second
+	if b.maxBridgeTTL > 0 && d > b.maxBridgeTTL {
+		return b.maxBridgeTTL
+	}
+	return d
+}
 
-	if b.isClosed {
-		return false
+// resetTTLTimerLocked khởi động hoặc cập nhật động bộ đếm TTL (chỉ gọi khi đang giữ b.mu).
+func (b *ChannelBridge) resetTTLTimerLocked(ttl time.Duration) {
+	if b.ttlTimer != nil {
+		b.ttlTimer.Stop()
+	}
+	b.TtlDuration = ttl
+	b.timerGen++
+	gen := b.timerGen
+	b.ttlTimer = time.AfterFunc(ttl, func() {
+		b.mu.Lock()
+		if b.state == StateClosed || b.timerGen != gen {
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		log.Printf("[Bridge %s] Hết thời gian sống TTL (%v). Đóng cầu nối.", b.StreamId, ttl)
+		b.Close()
+	})
+}
+
+// startPreSenderTimerLocked đặt thời hạn chờ Sender khi Receiver đến trước (chỉ gọi khi đang giữ b.mu).
+func (b *ChannelBridge) startPreSenderTimerLocked() {
+	if b.preSenderTimer != nil {
+		b.preSenderTimer.Stop()
+	}
+	b.timerGen++
+	gen := b.timerGen
+	wait := b.preSenderWaitTimeout
+	b.preSenderTimer = time.AfterFunc(wait, func() {
+		b.mu.Lock()
+		if b.state != StateReceiverWaiting || b.timerGen != gen {
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		log.Printf("[Bridge %s] Quá thời gian chờ Sender (%v) cho Receiver đang đợi. Đóng cầu nối.", b.StreamId, wait)
+		b.Close()
+	})
+}
+
+func (b *ChannelBridge) stopPreSenderTimerLocked() {
+	if b.preSenderTimer != nil {
+		b.preSenderTimer.Stop()
+		b.preSenderTimer = nil
+	}
+}
+
+// AttachSender gắn kết nối SENDER một cách nguyên tử với dual-ticket binding & Dynamic TTL (ADR-08 [8B]).
+func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, peerTicketHashBytes []byte, ttlSeconds int) AttachOutcome {
+	senderHash := sha256.Sum256([]byte(authTicket))
+	expectedRecvHash := peerTicketHashBytes
+	if len(expectedRecvHash) == 0 {
+		// Tương thích ngược với các test nội bộ dùng cùng một authTicket cho 2 bên
+		expectedRecvHash = make([]byte, len(senderHash))
+		copy(expectedRecvHash, senderHash[:])
 	}
 
+	b.mu.Lock()
+	if b.state == StateClosed {
+		b.mu.Unlock()
+		return AttachClosed
+	}
+
+	// Nếu đã có senderTicketHash trước đó (SENDER_ONLY hoặc ACTIVE), bắt buộc khớp constant-time!
+	if b.requireAuthTicket && len(b.senderTicketHash) > 0 {
+		if subtle.ConstantTimeCompare(b.senderTicketHash, senderHash[:]) != 1 {
+			b.mu.Unlock()
+			return AttachAuthFailed
+		}
+	}
+
+	// Ràng buộc vé Sender & expectedReceiverHash từ Sender chính chủ
+	if len(b.senderTicketHash) == 0 {
+		b.senderTicketHash = make([]byte, len(senderHash))
+		copy(b.senderTicketHash, senderHash[:])
+		b.expectedReceiverHash = make([]byte, len(expectedRecvHash))
+		copy(b.expectedReceiverHash, expectedRecvHash)
+	}
+
+	// Thay thế kết nối Sender cũ nếu Sender reconnect
+	var oldSender *SafeConn
 	if b.SenderConn != nil {
-		log.Printf("[Bridge %s] Thay thế kết nối SENDER cũ bằng kết nối mới (Client Retry)", b.StreamId)
-		oldConn := b.SenderConn
-		b.SenderConn = NewSafeConn(conn)
-		_ = oldConn.Close()
-	} else {
-		b.SenderConn = NewSafeConn(conn)
+		log.Printf("[Bridge %s] Thay thế kết nối SENDER cũ bằng kết nối mới (Sender Retry)", b.StreamId)
+		oldSender = b.SenderConn
+	}
+	b.SenderConn = newSender
+
+	// Cập nhật Dynamic TTL theo giá trị của Sender
+	ttl := b.clampTTL(ttlSeconds)
+	b.resetTTLTimerLocked(ttl)
+
+	var kickedRogueReceiver *SafeConn
+	shouldStartForward := false
+
+	switch b.state {
+	case StateEmpty:
+		b.state = StateSenderOnly
+	case StateReceiverWaiting:
+		b.stopPreSenderTimerLocked()
+		// Đối chiếu pendingReceiverTicketHash với expectedReceiverHash của Sender
+		if !b.requireAuthTicket || subtle.ConstantTimeCompare(b.pendingReceiverTicketHash, b.expectedReceiverHash) == 1 {
+			b.state = StateActive
+			if !b.forwardStarted {
+				b.forwardStarted = true
+				shouldStartForward = true
+			}
+		} else {
+			// Phát hiện Rogue Receiver chiếm slot trước -> đá ngay, giữ cầu ở SENDER_ONLY!
+			log.Printf("[Bridge %s] Cảnh báo an ninh: Đá Receiver giả mạo chiếm slot trước vì không khớp peerTicketHash", b.StreamId)
+			kickedRogueReceiver = b.ReceiverConn
+			b.ReceiverConn = nil
+			b.pendingReceiverTicketHash = nil
+			b.state = StateSenderOnly
+		}
+	case StateSenderOnly, StateActive:
+		// Sender chính chủ reconnect -> giữ nguyên trạng thái hiện tại với TTL đã reset
+	}
+	b.mu.Unlock()
+
+	if oldSender != nil {
+		_ = oldSender.Close()
+	}
+	if kickedRogueReceiver != nil {
+		_ = kickedRogueReceiver.WriteJSON(AttachResponse{
+			Status:   "ERROR",
+			StreamId: b.StreamId,
+			Role:     "RECEIVER",
+			Message:  "Xác thực vé ủy quyền thất bại khi đối chiếu với người gửi",
+		})
+		_ = kickedRogueReceiver.Close()
 	}
 
-	b.senderOnce.Do(func() {
-		close(b.senderReady)
+	// Gửi xác nhận ATTACHED qua SafeConn (writeMu) TRƯỚC khi khởi động vòng lặp forwarding
+	_ = newSender.WriteJSON(AttachResponse{
+		Status:   "ATTACHED",
+		StreamId: b.StreamId,
+		Role:     "SENDER",
+		Message:  "Đã kết nối vào kênh chuyển tiếp Zero-Knowledge thành công",
 	})
 
-	// Bắt đầu đọc từ Sender ngay để xử lý Ping/Pong và nhận dữ liệu vào RAM
-	go b.readLoop(b.SenderConn, b.fromSender, "Sender")
-	return true
+	go b.readLoop(newSender, b.fromSender, "Sender")
+	if shouldStartForward {
+		go b.runForwardingLoops()
+	}
+	return AttachOK
 }
 
-// AttachReceiver gắn kết nối của Receiver vào cầu nối và kích hoạt vòng đọc RAM tức thì.
-// Trả về: (attached bool, isBusy bool). Nếu kênh đã có Receiver hoạt động, trả về (false, true).
-func (b *ChannelBridge) AttachReceiver(conn *websocket.Conn) (bool, bool) {
+// AttachReceiver gắn kết nối RECEIVER nguyên tử theo máy trạng thái 4 trạng thái (ADR-08 [8B]).
+func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) AttachOutcome {
+	recvHash := sha256.Sum256([]byte(authTicket))
+
 	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.isClosed {
-		return false, false
+	if b.state == StateClosed {
+		b.mu.Unlock()
+		return AttachClosed
 	}
 
-	if b.ReceiverConn != nil {
-		// ADR-01: Zero-Knowledge Relay chuẩn hóa Point-to-Point 1-1 trong giai đoạn hiện tại.
-		// Nếu kênh đã có một bên nhận đang truyền dữ liệu, báo trạng thái BẬN (isBusy = true).
+	switch b.state {
+	case StateEmpty:
+		// Receiver đến trước Sender -> chỉ lưu tạm vào RECEIVER_WAITING, KHÔNG ghi senderTicketHash!
+		b.ReceiverConn = newRecv
+		b.pendingReceiverTicketHash = make([]byte, len(recvHash))
+		copy(b.pendingReceiverTicketHash, recvHash[:])
+		b.state = StateReceiverWaiting
+		b.startPreSenderTimerLocked()
+		b.mu.Unlock()
+		_ = newRecv.WriteJSON(AttachResponse{
+			Status:   "ATTACHED",
+			StreamId: b.StreamId,
+			Role:     "RECEIVER",
+			Message:  "Đã kết nối vào kênh chuyển tiếp Zero-Knowledge thành công",
+		})
+		go b.readLoop(newRecv, b.fromReceiver, "Receiver")
+		return AttachOK
+
+	case StateSenderOnly:
+		// Đối chiếu constant-time với expectedReceiverHash do Sender đăng ký
+		if b.requireAuthTicket && subtle.ConstantTimeCompare(b.expectedReceiverHash, recvHash[:]) != 1 {
+			b.mu.Unlock()
+			return AttachAuthFailed
+		}
+		b.ReceiverConn = newRecv
+		b.state = StateActive
+		shouldStartForward := false
+		if !b.forwardStarted {
+			b.forwardStarted = true
+			shouldStartForward = true
+		}
+		b.mu.Unlock()
+		_ = newRecv.WriteJSON(AttachResponse{
+			Status:   "ATTACHED",
+			StreamId: b.StreamId,
+			Role:     "RECEIVER",
+			Message:  "Đã kết nối vào kênh chuyển tiếp Zero-Knowledge thành công",
+		})
+		go b.readLoop(newRecv, b.fromReceiver, "Receiver")
+		if shouldStartForward {
+			go b.runForwardingLoops()
+		}
+		return AttachOK
+
+	case StateReceiverWaiting:
+		// Chống DoS ghi đè slot chờ của Receiver trước
+		b.mu.Unlock()
+		return AttachBusy
+
+	case StateActive:
+		// Nếu vé sai -> báo lỗi xác thực; nếu vé đúng nhưng đang có máy nhận khác -> BUSY (1-1 limit)
+		if b.requireAuthTicket && subtle.ConstantTimeCompare(b.expectedReceiverHash, recvHash[:]) != 1 {
+			b.mu.Unlock()
+			return AttachAuthFailed
+		}
 		log.Printf("[Bridge %s] Kênh đang bận phục vụ RECEIVER khác (1-1 Conflict)", b.StreamId)
-		return false, true
+		b.mu.Unlock()
+		return AttachBusy
 	}
-	b.ReceiverConn = NewSafeConn(conn)
 
-	b.receiverOnce.Do(func() {
-		close(b.receiverReady)
-	})
-
-	// Bắt đầu đọc từ Receiver ngay để xử lý Ping/Pong và nhận dữ liệu vào RAM
-	go b.readLoop(b.ReceiverConn, b.fromReceiver, "Receiver")
-	return true, false
+	b.mu.Unlock()
+	return AttachClosed
 }
 
 func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role string) {
@@ -210,7 +438,10 @@ func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role 
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
-			if !b.isClosed {
+			b.mu.Lock()
+			closed := b.state == StateClosed
+			b.mu.Unlock()
+			if !closed {
 				log.Printf("[Bridge %s] Kết nối %s bị ngắt: %v", b.StreamId, role, err)
 			}
 			return
@@ -227,42 +458,13 @@ func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role 
 	}
 }
 
-// StartForwarding bắt đầu vòng lặp chuyển tiếp dữ liệu nhị phân hai chiều giữa Sender và Receiver.
-func (b *ChannelBridge) StartForwarding() {
-	b.mu.Lock()
-	ttl := b.TtlDuration
-	if ttl <= 0 {
-		ttl = 300 * time.Second
-	}
-	b.mu.Unlock()
-
-	// Chờ cả 2 bên Sender và Receiver gắn kết nối trong tối đa ttl
-	select {
-	case <-b.done:
-		return
-	case <-b.senderReady:
-	case <-time.After(ttl):
-		log.Printf("[Bridge %s] Quá thời gian chờ Sender ghép cặp (%v). Hủy cầu nối.", b.StreamId, ttl)
-		b.Close()
-		return
-	}
-
-	select {
-	case <-b.done:
-		return
-	case <-b.receiverReady:
-	case <-time.After(ttl):
-		log.Printf("[Bridge %s] Quá thời gian chờ Receiver ghép cặp (%v). Hủy cầu nối.", b.StreamId, ttl)
-		b.Close()
-		return
-	}
-
+func (b *ChannelBridge) runForwardingLoops() {
 	log.Printf("[Bridge %s] Cả hai bên Sender và Receiver đã sẵn sàng. Bắt đầu chuyển tiếp E2EE...", b.StreamId)
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// Goroutine 1: Chuyển tiếp từ Sender sang Receiver (Data Chunks, Handshake, Manifest)
+	// Goroutine 1: Chuyển tiếp từ Sender sang Receiver
 	go func() {
 		defer wg.Done()
 		for {
@@ -288,7 +490,7 @@ func (b *ChannelBridge) StartForwarding() {
 		}
 	}()
 
-	// Goroutine 2: Chuyển tiếp từ Receiver sang Sender (Chunk ACKs, Manifest Response, Verify Result)
+	// Goroutine 2: Chuyển tiếp từ Receiver sang Sender
 	go func() {
 		defer wg.Done()
 		for {
@@ -318,13 +520,24 @@ func (b *ChannelBridge) StartForwarding() {
 	log.Printf("[Bridge %s] Phiên chuyển tiếp hoàn tất và đã đóng an toàn.", b.StreamId)
 }
 
-// Close dọn dẹp và đóng cả hai kết nối an toàn.
+// Close dọn dẹp timer, chuyển trạng thái sang StateClosed và đóng an toàn cả hai kết nối.
 func (b *ChannelBridge) Close() {
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
-		b.isClosed = true
+		b.state = StateClosed
+		b.timerGen++
+		if b.ttlTimer != nil {
+			b.ttlTimer.Stop()
+			b.ttlTimer = nil
+		}
+		if b.preSenderTimer != nil {
+			b.preSenderTimer.Stop()
+			b.preSenderTimer = nil
+		}
 		sc := b.SenderConn
 		rc := b.ReceiverConn
+		b.SenderConn = nil
+		b.ReceiverConn = nil
 		b.mu.Unlock()
 
 		b.doneOnce.Do(func() {

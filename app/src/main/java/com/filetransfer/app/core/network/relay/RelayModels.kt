@@ -10,6 +10,7 @@ data class AttachStreamRequest(
     val streamId: String,
     val role: String, // "SENDER" hoặc "RECEIVER"
     val authTicket: String? = null,
+    val peerTicketHash: String? = null,
     val ttlSeconds: Int = 0
 ) {
     fun toJson(): String {
@@ -18,6 +19,7 @@ data class AttachStreamRequest(
         json.put("streamId", streamId)
         json.put("role", role)
         authTicket?.let { json.put("authTicket", it) }
+        peerTicketHash?.takeIf { it.isNotBlank() }?.let { json.put("peerTicketHash", it) }
         if (ttlSeconds > 0) {
             json.put("ttlSeconds", ttlSeconds)
         }
@@ -32,6 +34,7 @@ data class AttachStreamRequest(
                 streamId = json.getString("streamId"),
                 role = json.getString("role"),
                 authTicket = if (json.has("authTicket")) json.getString("authTicket") else null,
+                peerTicketHash = if (json.has("peerTicketHash")) json.getString("peerTicketHash") else null,
                 ttlSeconds = json.optInt("ttlSeconds", 0)
             )
         }

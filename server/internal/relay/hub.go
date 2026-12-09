@@ -43,8 +43,9 @@ func (h *Hub) GetOrCreateBridge(streamId string) (*ChannelBridge, bool) {
 		return nil, false
 	}
 
-	newBridge := NewChannelBridge(streamId, h.Config(), func(id string) {
-		h.RemoveBridge(id)
+	var newBridge *ChannelBridge
+	newBridge = NewChannelBridge(streamId, h.Config(), func(id string) {
+		h.RemoveBridgeIfSame(id, newBridge)
 	})
 
 	actual, loaded := h.bridges.LoadOrStore(streamId, newBridge)
@@ -54,6 +55,17 @@ func (h *Hub) GetOrCreateBridge(streamId string) (*ChannelBridge, bool) {
 
 	log.Printf("[Hub] Đã tạo mới ChannelBridge cho StreamId: %s", streamId)
 	return newBridge, true
+}
+
+// RemoveBridgeIfSame loại bỏ đúng instance ChannelBridge khỏi RAM (atomic CompareAndDelete).
+func (h *Hub) RemoveBridgeIfSame(streamId string, target *ChannelBridge) {
+	if target == nil {
+		h.RemoveBridge(streamId)
+		return
+	}
+	if h.bridges.CompareAndDelete(streamId, target) {
+		log.Printf("[Hub] Đã dọn dẹp ChannelBridge khỏi RAM cho StreamId: %s", streamId)
+	}
 }
 
 // RemoveBridge loại bỏ ChannelBridge khỏi danh sách khi phiên kết thúc.

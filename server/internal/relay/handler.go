@@ -19,13 +19,14 @@ var upgrader = websocket.Upgrader{
 	WriteBufferSize: 64 * 1024,
 }
 
-// AttachStreamMessage đại diện cho bản tin JSON thiết lập kênh từ Client theo SDD mục 6.3.
+// AttachStreamMessage đại diện cho bản tin JSON thiết lập kênh từ Client (Protocol v2 / ADR-08 [8B]).
 type AttachStreamMessage struct {
-	Action     string `json:"action"`
-	StreamId   string `json:"streamId"`
-	Role       string `json:"role"` // "SENDER" hoặc "RECEIVER"
-	AuthTicket string `json:"authTicket,omitempty"`
-	TtlSeconds int    `json:"ttlSeconds,omitempty"`
+	Action         string `json:"action"`
+	StreamId       string `json:"streamId"`
+	Role           string `json:"role"` // "SENDER" hoặc "RECEIVER"
+	AuthTicket     string `json:"authTicket,omitempty"`
+	PeerTicketHash string `json:"peerTicketHash,omitempty"` // 64 lowercase hex SHA-256(relayTicketR), chỉ dùng bởi SENDER
+	TtlSeconds     int    `json:"ttlSeconds,omitempty"`
 }
 
 // AttachResponse phản hồi xác nhận kênh đã gắn thành công.
@@ -100,79 +101,92 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 			return
 		}
 
-		bridge, isNew := hub.GetOrCreateBridge(attachMsg.StreamId)
-		if bridge == nil {
-			_ = conn.WriteJSON(AttachResponse{
-				Status:  "ERROR",
-				Message: "Máy chủ đang quá tải số phiên chuyển tiếp đồng thời (vui lòng thử lại sau)",
-			})
-			_ = conn.Close()
-			return
+		var peerHashBytes []byte
+		if attachMsg.Role == "SENDER" {
+			var ok bool
+			peerHashBytes, ok = DecodePeerTicketHash(attachMsg.PeerTicketHash)
+			if !ok {
+				log.Printf("[Handler] Từ chối stream [%s] (SENDER): peerTicketHash không hợp lệ", attachMsg.StreamId)
+				_ = conn.WriteJSON(AttachResponse{
+					Status:   "ERROR",
+					StreamId: attachMsg.StreamId,
+					Role:     attachMsg.Role,
+					Message:  "peerTicketHash phải là chuỗi SHA-256 hex 64 ký tự hợp lệ",
+				})
+				_ = conn.Close()
+				return
+			}
 		}
 
-		if cfg.RequireAuthTicket && !bridge.VerifyAndBindTicket(attachMsg.AuthTicket) {
+		// Bọc SafeConn một lần duy nhất để mọi WriteJSON / WriteMessage đều đồng bộ qua writeMu
+		safeConn := NewSafeConn(conn)
+
+		// Thử tối đa 2 lần phòng trường hợp bridge cũ vừa chuyển StateClosed ngay khoảnh khắc tra cứu
+		var outcome AttachOutcome
+		for attempt := 0; attempt < 2; attempt++ {
+			bridge, isNew := hub.GetOrCreateBridge(attachMsg.StreamId)
+			if bridge == nil {
+				_ = safeConn.WriteJSON(AttachResponse{
+					Status:  "ERROR",
+					Message: "Máy chủ đang quá tải số phiên chuyển tiếp đồng thời (vui lòng thử lại sau)",
+				})
+				_ = safeConn.Close()
+				return
+			}
+
+			switch attachMsg.Role {
+			case "SENDER":
+				outcome = bridge.AttachSender(safeConn, attachMsg.AuthTicket, peerHashBytes, attachMsg.TtlSeconds)
+			case "RECEIVER":
+				outcome = bridge.AttachReceiver(safeConn, attachMsg.AuthTicket)
+			}
+
+			if outcome == AttachClosed && !isNew {
+				hub.RemoveBridgeIfSame(attachMsg.StreamId, bridge)
+				continue
+			}
+			if outcome != AttachOK && isNew {
+				bridge.Close()
+			}
+			break
+		}
+
+		switch outcome {
+		case AttachAuthFailed:
 			log.Printf("[Handler] Cảnh báo an ninh: authTicket không khớp cho stream [%s] (%s) từ %s", attachMsg.StreamId, attachMsg.Role, r.RemoteAddr)
-			_ = conn.WriteJSON(AttachResponse{
+			_ = safeConn.WriteJSON(AttachResponse{
 				Status:   "ERROR",
 				StreamId: attachMsg.StreamId,
 				Role:     attachMsg.Role,
 				Message:  "Xác thực authTicket thất bại hoặc vé ủy quyền không hợp lệ",
 			})
-			_ = conn.Close()
-			if isNew {
-				bridge.Close()
-			}
+			_ = safeConn.Close()
+			return
+
+		case AttachBusy:
+			log.Printf("[Handler] Kênh %s đang bận phục vụ Receiver khác (1-1 Limit)", attachMsg.StreamId)
+			_ = safeConn.WriteJSON(AttachResponse{
+				Status:   "BUSY",
+				StreamId: attachMsg.StreamId,
+				Role:     attachMsg.Role,
+				Message:  "Kênh chuyển tiếp Relay hiện đang bận phục vụ một thiết bị khác. Máy chủ Relay đang trong giai đoạn thử nghiệm giới hạn 1-1. Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung mạng Wi-Fi (LAN) để truyền tốc độ cao.",
+			})
+			_ = safeConn.Close()
+			return
+
+		case AttachClosed:
+			log.Printf("[Handler] Không thể gắn kết nối: phiên %s đã đóng", attachMsg.StreamId)
+			_ = safeConn.WriteJSON(AttachResponse{
+				Status:   "ERROR",
+				StreamId: attachMsg.StreamId,
+				Role:     attachMsg.Role,
+				Message:  "Phiên chuyển tiếp đã đóng",
+			})
+			_ = safeConn.Close()
 			return
 		}
 
-		if attachMsg.TtlSeconds > 0 {
-			bridge.SetTTL(time.Duration(attachMsg.TtlSeconds) * time.Second)
-		}
-		attached := false
-		isBusy := false
-
-		switch attachMsg.Role {
-		case "SENDER":
-			attached = bridge.AttachSender(conn)
-		case "RECEIVER":
-			attached, isBusy = bridge.AttachReceiver(conn)
-		}
-
-		if !attached {
-			if isBusy {
-				log.Printf("[Handler] Kênh %s đang bận phục vụ Receiver khác (1-1 Limit)", attachMsg.StreamId)
-				_ = conn.WriteJSON(AttachResponse{
-					Status:   "BUSY",
-					StreamId: attachMsg.StreamId,
-					Role:     attachMsg.Role,
-					Message:  "Kênh chuyển tiếp Relay hiện đang bận phục vụ một thiết bị khác. Máy chủ Relay đang trong giai đoạn thử nghiệm giới hạn 1-1. Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung mạng Wi-Fi (LAN) để truyền tốc độ cao.",
-				})
-			} else {
-				log.Printf("[Handler] Không thể gắn kết nối (kênh đã có %s hoặc đã đóng)", attachMsg.Role)
-				_ = conn.WriteJSON(AttachResponse{
-					Status:   "ERROR",
-					StreamId: attachMsg.StreamId,
-					Role:     attachMsg.Role,
-					Message:  "Vai trò này đã được gắn trong phiên hoặc phiên đã đóng",
-				})
-			}
-			_ = conn.Close()
-			return
-		}
-
-		// Phản hồi xác nhận gắn kênh thành công
-		_ = conn.WriteJSON(AttachResponse{
-			Status:   "ATTACHED",
-			StreamId: attachMsg.StreamId,
-			Role:     attachMsg.Role,
-			Message:  "Đã kết nối vào kênh chuyển tiếp Zero-Knowledge thành công",
-		})
 		log.Printf("[Relay] Stream [%s]: Da gan ket noi %s thanh cong (dia chi: %s)", attachMsg.StreamId, attachMsg.Role, r.RemoteAddr)
-
-		// Nếu là người tạo bridge mới thì kích hoạt goroutine chờ bên còn lại
-		if isNew {
-			go bridge.StartForwarding()
-		}
 	}
 }
 
@@ -204,12 +218,10 @@ func GetHostLanIP() string {
 				continue
 			}
 			ipStr := ip.String()
-			// Bỏ qua dải APIPA 169.254.x và card ảo Docker/VMware
 			if strings.HasPrefix(ipStr, "169.254.") {
 				continue
 			}
 			nameLower := strings.ToLower(iface.Name)
-			// Ưu tiên card Wi-Fi hoặc Wireless LAN
 			if strings.Contains(nameLower, "wi-fi") || strings.Contains(nameLower, "wlan") || strings.Contains(nameLower, "wireless") {
 				return ipStr
 			}
@@ -237,4 +249,3 @@ func HandleHealth(hub *Hub) http.HandlerFunc {
 		})
 	}
 }
-
