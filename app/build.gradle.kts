@@ -69,11 +69,13 @@ android {
             val backupHost = localProperties.getProperty("BACKUP_RELAY_HOST")?.trim()?.ifBlank { null } ?: ""
             val relayPort = localProperties.getProperty("RELAY_PORT")?.trim()?.toIntOrNull() ?: 8080
             val lanPort = localProperties.getProperty("LAN_PORT")?.trim()?.toIntOrNull() ?: 8889
+            val lanHost = localProperties.getProperty("LAN_HOST")?.trim() ?: ""
 
             buildConfigField("String", "DEFAULT_RELAY_HOST", "\"$host\"")
             buildConfigField("String", "BACKUP_RELAY_HOST", "\"$backupHost\"")
             buildConfigField("int", "DEFAULT_RELAY_PORT", "$relayPort")
             buildConfigField("int", "DEFAULT_LAN_PORT", "$lanPort")
+            buildConfigField("String", "DEFAULT_LAN_HOST", "\"$lanHost\"")
             buildConfigField("String", "RELAY_URL", "\"ws://$host:$relayPort/v1/stream\"")
         }
         release {
@@ -86,6 +88,7 @@ android {
             buildConfigField("String", "BACKUP_RELAY_HOST", "\"\"")
             buildConfigField("int", "DEFAULT_RELAY_PORT", "443")
             buildConfigField("int", "DEFAULT_LAN_PORT", "8889")
+            buildConfigField("String", "DEFAULT_LAN_HOST", "\"\"")
             buildConfigField("String", "RELAY_URL", "\"wss://relay.filetransfer.app/v1/stream\"")
 
             proguardFiles(
@@ -114,6 +117,7 @@ ksp {
 }
 
 dependencies {
+    implementation(libs.tink.android)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

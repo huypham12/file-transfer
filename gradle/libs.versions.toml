@@ -23,6 +23,7 @@ camera = "1.4.1"
 mlkitBarcode = "17.3.0"
 
 [libraries]
+tink-android = { module = "com.google.crypto.tink:tink-android", version = "1.15.0" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
