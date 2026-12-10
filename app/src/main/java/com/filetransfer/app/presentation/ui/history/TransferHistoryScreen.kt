@@ -109,7 +109,8 @@ private sealed class DuplicateSaveTarget {
 fun TransferHistoryScreen(
     viewModel: HistoryViewModel,
     onBackClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenVault: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -154,6 +155,7 @@ fun TransferHistoryScreen(
                     }
                 },
                 actions = {
+                    if (onOpenVault != null) TextButton(onClick = onOpenVault) { Text(stringResource(R.string.vault_title)) }
                     IconButton(onClick = { viewModel.loadHistory() }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -287,12 +289,18 @@ fun TransferHistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(currentList, key = { it.sessionId }) { session ->
+                        val vaultCount = uiState.vaultCounts[session.sessionId] ?: 0
+                        if (vaultCount > 0 && onOpenVault != null) {
+                            TextButton(onClick = onOpenVault) { Text(stringResource(R.string.vault_history_count, vaultCount)) }
+                        }
                         HistorySessionCard(
                             session = session,
                             onClick = { selectedDetailSession = session },
                             onOpenFile = {
                                 val resolvedFile = viewModel.resolveSessionFile(activity, session)
-                                if (resolvedFile != null && resolvedFile.isDirectory) {
+                                if (resolvedFile == null && vaultCount > 0 && onOpenVault != null) {
+                                    onOpenVault()
+                                } else if (resolvedFile != null && resolvedFile.isDirectory) {
                                     val childFiles = resolvedFile.listFiles()?.filterNot { it.name.startsWith(".") }?.sortedBy { it.name } ?: emptyList()
                                     folderDialogSession = Pair(session, childFiles)
                                 } else {
@@ -315,6 +323,7 @@ fun TransferHistoryScreen(
                             onSaveToDownloads = {
                                 val resolvedFile = viewModel.resolveSessionFile(context, session)
                                 if (resolvedFile == null || !resolvedFile.exists()) {
+                                    if (vaultCount > 0 && onOpenVault != null) onOpenVault() else
                                     coroutineScope.launch {
                                         snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
                                     }

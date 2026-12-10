@@ -51,6 +51,11 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     }
     private val auditRepo by lazy { AuditRepositoryImpl(database.auditLogDao(), database.transferSessionDao()) }
 
+    val vaultRepository by lazy {
+        com.filetransfer.app.data.repository.VaultRepositoryImpl.getInstance(context, database.vaultDao(), transferRepo)
+    }
+    val vaultViewModel by lazy { com.filetransfer.app.presentation.viewmodel.VaultViewModel(vaultRepository) }
+
     private val dirManager by lazy { StorageDirectoryManager(context) }
     private val networkMonitor by lazy { AndroidNetworkMonitor(context) }
 
@@ -169,6 +174,7 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     // 5. HistoryViewModel
     val historyViewModel by lazy {
         HistoryViewModel(
+            vaultRepository = vaultRepository,
             transferRepository = transferRepo,
             openFileSecurelyUseCase = OpenFileSecurelyUseCase(
                 biometricAuthManager = biometricAuthManager,
@@ -182,6 +188,7 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return when {
+            modelClass.isAssignableFrom(com.filetransfer.app.presentation.viewmodel.VaultViewModel::class.java) -> vaultViewModel as T
             modelClass.isAssignableFrom(SenderViewModel::class.java) -> senderViewModel as T
             modelClass.isAssignableFrom(ReceiverViewModel::class.java) -> receiverViewModel as T
             modelClass.isAssignableFrom(TransferViewModel::class.java) -> transferViewModel as T

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <files-path name="vault_preview" path="vault_preview/" />
     <!-- Chỉ cấp quyền đọc cho các tệp đã kiểm tra toàn vẹn trong thư mục completed -->
     <files-path name="completed_files" path="transfers/completed/" />
 </paths>

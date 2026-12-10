@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -86,6 +87,7 @@ fun HomeScreen(
     onNavigateToHistory: () -> Unit = {},
     onNavigateToProgress: (String) -> Unit,
     onNavigateToReceiverHome: (() -> Unit)? = null,
+    onNavigateToVault: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val transferUiState by transferViewModel.uiState.collectAsState()
@@ -361,7 +363,19 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // 4. Action Card: Lịch sử chia sẻ (FR-HIS-01)
+            // 4. Action Card: Kho bảo mật (Secure Vault)
+            if (onNavigateToVault != null) {
+                HeroActionCard(
+                    title = stringResource(R.string.vault_title),
+                    subtitle = "Quản lý và mở các tệp đã mã hóa trên thiết bị",
+                    icon = Icons.Default.Lock,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    onClick = onNavigateToVault
+                )
+            }
+
+            // 5. Action Card: Lịch sử chia sẻ (FR-HIS-01)
             HeroActionCard(
                 title = "Lịch sử chia sẻ",
                 subtitle = "Xem lại các tệp đã gửi và nhận",

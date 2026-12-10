@@ -98,7 +98,8 @@ fun TransferProgressScreen(
     sessionId: String,
     viewModel: TransferViewModel,
     onBackClick: () -> Unit,
-    onReturnHome: () -> Unit = onBackClick
+    onReturnHome: () -> Unit = onBackClick,
+    onOpenVault: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -540,6 +541,11 @@ fun TransferProgressScreen(
 
             // Phần 4: Nút Mở tệp an toàn hoặc Duyệt danh sách tệp (Khi đã Hoàn tất)
             if (uiState.state == TransferEngineState.COMPLETED) {
+                if (onOpenVault != null && (uiState.completedFilePath != null || uiState.receivedFileList.isNotEmpty())) {
+                    OutlinedButton(onClick = onOpenVault, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.vault_move))
+                    }
+                }
                 val activity = context as? FragmentActivity
                 val targetFilePath = uiState.completedFilePath
                 val targetFile = if (!targetFilePath.isNullOrBlank()) File(targetFilePath) else File(context.filesDir, "${AppConstants.StorageDirectory.TRANSFERS}/${AppConstants.StorageDirectory.COMPLETED}/${uiState.fileName}")

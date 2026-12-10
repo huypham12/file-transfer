@@ -24,6 +24,7 @@ sealed class Screen(val route: String) {
     }
 
     object TransferHistory : Screen("transfer_history")
+    object Vault : Screen("vault")
 
     object AuditLog : Screen("audit_log")
 }

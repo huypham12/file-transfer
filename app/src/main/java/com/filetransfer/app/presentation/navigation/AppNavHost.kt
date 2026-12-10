@@ -35,13 +35,20 @@ fun AppNavHost(
     auditViewModel: AuditViewModel,
     historyViewModel: HistoryViewModel? = null,
     modifier: Modifier = Modifier,
-    startDestination: String = Screen.Home.route
+    startDestination: String = Screen.Home.route,
+    vaultViewModel: com.filetransfer.app.presentation.viewmodel.VaultViewModel? = null
 ) {
     NavHost(
         navController = navController,
         startDestination = startDestination,
         modifier = modifier
     ) {
+        composable(Screen.Vault.route) {
+            if (vaultViewModel != null) com.filetransfer.app.presentation.ui.vault.VaultScreen(vaultViewModel) {
+                navController.popBackStack()
+                historyViewModel?.loadHistory()
+            }
+        }
         // 1. Màn hình Chính (Home Screen)
         composable(Screen.Home.route) {
             HomeScreen(
@@ -56,7 +63,8 @@ fun AppNavHost(
                 },
                 onNavigateToReceiverHome = {
                     navController.navigate(Screen.ReceiverHome.route)
-                }
+                },
+                onNavigateToVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
             )
         }
 
@@ -134,7 +142,8 @@ fun AppNavHost(
                         popUpTo(Screen.Home.route) { inclusive = false }
                         launchSingleTop = true
                     }
-                }
+                },
+                onOpenVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
             )
         }
 
@@ -151,7 +160,8 @@ fun AppNavHost(
             if (historyViewModel != null) {
                 TransferHistoryScreen(
                     viewModel = historyViewModel,
-                    onBackClick = { navController.popBackStack() }
+                    onBackClick = { navController.popBackStack() },
+                    onOpenVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
                 )
             }
         }

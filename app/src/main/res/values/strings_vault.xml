@@ -1,0 +1,31 @@
+<resources>
+    <string name="vault_history_count">Có %1$d tệp đã chuyển vào kho bảo mật</string>
+    <string name="vault_title">Kho bảo mật</string>
+    <string name="vault_lock">Khóa kho</string>
+    <string name="vault_unlock">Mở khóa</string>
+    <string name="vault_setup">Thiết lập kho bảo mật</string>
+    <string name="vault_password">Mật khẩu (ít nhất 12 ký tự)</string>
+    <string name="vault_confirm_password">Nhập lại mật khẩu</string>
+    <string name="vault_current_password">Mật khẩu hiện tại</string>
+    <string name="vault_new_password">Mật khẩu mới (ít nhất 12 ký tự)</string>
+    <string name="vault_change_password">Đổi mật khẩu</string>
+    <string name="vault_received_files">Tệp đã nhận có thể chuyển</string>
+    <string name="vault_select_all">Tất cả</string>
+    <string name="vault_select_none">Bỏ chọn</string>
+    <string name="vault_move_selected">Chuyển %1$d tệp vào kho</string>
+    <string name="vault_move">Đưa vào kho bảo mật</string>
+    <string name="vault_stored_files">Tệp trong kho</string>
+    <string name="vault_empty">Chưa có tệp trong kho.</string>
+    <string name="vault_ready">Đã mã hóa; đã xóa bản thường trong ứng dụng</string>
+    <string name="vault_pending">Chưa hoàn tất chuyển hoặc dọn bản thường. Cần kiểm tra lại.</string>
+    <string name="vault_retry_cleanup">Thử dọn bản thường lại</string>
+    <string name="vault_open">Mở</string>
+    <string name="vault_export">Xuất bản thường</string>
+    <string name="vault_delete">Xóa tệp</string>
+    <string name="vault_cancel">Hủy</string>
+    <string name="vault_reset">Đặt lại kho</string>
+    <string name="vault_reset_warning">Mọi tệp trong kho sẽ bị xóa và không thể khôi phục. Nhập XOA để xác nhận. Các tệp thường chưa chuyển không bị xóa.</string>
+    <string name="vault_export_warning">Bản xuất không được mã hóa và không còn được kho bảo mật bảo vệ. Ứng dụng khác có thể sao chép nội dung.</string>
+    <string name="vault_move_warning">Các tệp được chọn sẽ được mã hóa, kiểm chứng rồi xóa bản thường trong ứng dụng. Không xóa được các bản sao đã xuất hoặc bảo đảm xóa vật lý trên flash. Cần thêm dung lượng cho một tệp trong lúc chuyển. Giữ ứng dụng ở màn hình này đến khi hoàn tất.</string>
+    <string name="vault_limits">Kho chỉ dùng trên máy hiện tại. Quên mật khẩu, mất khóa thiết bị hoặc gỡ ứng dụng có thể làm mất vĩnh viễn nội dung. File đã nhận vẫn là bản thường cho đến khi chuyển vào kho. Khi mở xem, bản giải mã tạm được dọn sau 5 phút hoặc khi kho bị khóa; ứng dụng xem vẫn có thể sao chép dữ liệu.</string>
+</resources>

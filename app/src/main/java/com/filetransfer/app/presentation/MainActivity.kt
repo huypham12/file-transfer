@@ -37,12 +37,20 @@ import com.filetransfer.app.presentation.ui.theme.filetransferTheme
  */
 class MainActivity : FragmentActivity() {
 
+    private val vaultScreenOffReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) viewModelFactory.vaultRepository.lock()
+        }
+    }
+
     private val viewModelFactory by lazy { ViewModelFactory(applicationContext) }
     private var pendingSessionId by mutableStateOf<String?>(null)
     private var pendingNavigateToSendHome by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        androidx.core.content.ContextCompat.registerReceiver(this, vaultScreenOffReceiver,
+            android.content.IntentFilter(Intent.ACTION_SCREEN_OFF), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         WindowSecurityManager.applyFlagSecure(this)
         enableEdgeToEdge()
 
@@ -98,7 +106,8 @@ class MainActivity : FragmentActivity() {
                         receiverViewModel = viewModelFactory.receiverViewModel,
                         transferViewModel = viewModelFactory.transferViewModel,
                         auditViewModel = viewModelFactory.auditViewModel,
-                        historyViewModel = viewModelFactory.historyViewModel
+                        historyViewModel = viewModelFactory.historyViewModel,
+                        vaultViewModel = viewModelFactory.vaultViewModel
                     )
                 }
             }
@@ -108,6 +117,16 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onStop() {
+        viewModelFactory.vaultRepository.lockForBackground()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(vaultScreenOffReceiver)
+        super.onDestroy()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

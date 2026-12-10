@@ -34,7 +34,8 @@ data class HistoryUiState(
     val selectedTab: HistoryTab = HistoryTab.RECEIVED,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val actionFeedbackMessage: String? = null
+    val actionFeedbackMessage: String? = null,
+    val vaultCounts: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -46,7 +47,8 @@ class HistoryViewModel(
     private val openFileSecurelyUseCase: OpenFileSecurelyUseCase? = null,
     private val biometricAuthManager: com.filetransfer.app.core.security.biometric.IBiometricAuthManager? = null,
     private val fileProviderGateway: com.filetransfer.app.core.storage.saf.FileProviderGateway? = null,
-    private val customScope: CoroutineScope? = null
+    private val customScope: CoroutineScope? = null,
+    private val vaultRepository: com.filetransfer.app.domain.repository.IVaultRepository? = null
 ) : ViewModel() {
 
     private val scope: CoroutineScope get() = customScope ?: viewModelScope
@@ -66,12 +68,14 @@ class HistoryViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 transferRepository.getAllSessions().collect { sessions ->
+                    val vaultCounts = vaultRepository?.sessionCounts() ?: emptyMap()
                     val received = sessions.filter { it.direction.isReceiver }
                     val sent = sessions.filter { it.direction.isSender }
                     _uiState.update { current ->
                         current.copy(
                             receivedSessions = received,
                             sentSessions = sent,
+                            vaultCounts = vaultCounts,
                             isLoading = false
                         )
                     }
@@ -164,7 +168,7 @@ class HistoryViewModel(
         }
         val isBiometricEnforced = prefs?.requireBiometricForOpen?.value ?: false
         val canAuth = biometricAuthManager?.canAuthenticate() ?: true
-        val requireBiometric = isBiometricEnforced && canAuth
+        val requireBiometric = isBiometricEnforced
 
         scope.launch {
             try {
@@ -172,8 +176,8 @@ class HistoryViewModel(
                     file = file,
                     requireBiometric = requireBiometric,
                     authenticate = {
-                        val bio = biometricAuthManager ?: return@execute true
-                        if (activity == null) return@execute true
+                        val bio = biometricAuthManager ?: return@execute false
+                        if (activity == null) return@execute false
                         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         bio.authenticate(
                             activity = activity,
@@ -197,25 +201,26 @@ class HistoryViewModel(
                         }
                         activity.startActivity(intent)
                     }
-                    val feedbackMsg = if (isBiometricEnforced && !canAuth) {
-                        "Mở tệp trực tiếp (thiết bị chưa cài mã khóa màn hình)"
-                    } else {
-                        null
-                    }
-                    onResult(true, feedbackMsg)
+                    onResult(true, null)
                 }.onFailure { err ->
-                    val userFriendlyMsg = if (err.message?.contains("0x401") == true) {
-                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
-                    } else {
-                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
+                    val userFriendlyMsg = when {
+                        err.message?.contains("0x401") == true && !canAuth ->
+                            "Thiết bị chưa cài mã khóa màn hình. Hãy cài PIN/vân tay hoặc tắt \"Xác nhận khi mở tệp\" trong Cài đặt."
+                        err.message?.contains("0x401") == true ->
+                            "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
+                        else ->
+                            "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                     }
                     onResult(false, userFriendlyMsg)
                 }
             } catch (e: Exception) {
-                val userFriendlyMsg = if (e.message?.contains("0x401") == true) {
-                    "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
-                } else {
-                    "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
+                val userFriendlyMsg = when {
+                    e.message?.contains("0x401") == true && !canAuth ->
+                        "Thiết bị chưa cài mã khóa màn hình. Hãy cài PIN/vân tay hoặc tắt \"Xác nhận khi mở tệp\" trong Cài đặt."
+                    e.message?.contains("0x401") == true ->
+                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
+                    else ->
+                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                 }
                 onResult(false, userFriendlyMsg)
             }
