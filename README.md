@@ -518,3 +518,8 @@ Dự án áp dụng chặt chẽ chuẩn **Conventional Commits** và tự độ
   <b>HỌC VIỆN KỸ THUẬT MẬT MÃ – KHOA CÔNG NGHỆ THÔNG TIN</b><br>
   <i>Đề tài Nghiên cứu & Phát triển Ứng dụng An toàn Bảo mật Di động © 2026</i>
 </p>
+
+
+## Secure Vault — mở rộng lưu trữ sau khi nhận (09/12/2026)
+
+Kho bảo mật tùy chọn cho file đơn, nhiều file và thư mục: nhận hoàn tất rồi chọn file để mã hóa và dọn bản thường. Mật khẩu riêng kết hợp Android Keystore, không khôi phục hoặc chuyển máy. Không thay đổi giao thức TLS/checkpoint. Xem [thiết kế và giới hạn Secure Vault](docs/implementation/secure-vault.md). Ghi đè/xóa plaintext chỉ là best effort, không bảo đảm xóa vật lý trên flash.
