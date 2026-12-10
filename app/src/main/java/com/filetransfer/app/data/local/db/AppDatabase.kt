@@ -26,13 +26,15 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     entities = [
         TransferSessionEntity::class,
         SecurityAuditLogEntity::class,
-        SessionReceiverEntity::class
+        SessionReceiverEntity::class, com.filetransfer.app.data.local.db.entity.VaultConfigEntity::class, com.filetransfer.app.data.local.db.entity.VaultFileEntity::class
     ],
-    version = 5,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
+
+    abstract fun vaultDao(): com.filetransfer.app.data.local.db.dao.VaultDao
 
     abstract fun transferSessionDao(): TransferSessionDao
     abstract fun auditLogDao(): AuditLogDao
@@ -113,6 +115,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS vault_config (id INTEGER NOT NULL PRIMARY KEY, version INTEGER NOT NULL, salt BLOB NOT NULL, iterations INTEGER NOT NULL, wrappedMaster BLOB NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS vault_files (id TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL, sourcePath TEXT NOT NULL, relativePath TEXT NOT NULL, size INTEGER NOT NULL, sourceModifiedAt INTEGER NOT NULL, sha256 TEXT NOT NULL, wrappedKeyset BLOB NOT NULL, state TEXT NOT NULL, createdAt INTEGER NOT NULL, formatVersion INTEGER NOT NULL)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_vault_files_sourcePath ON vault_files(sourcePath)")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS index_vault_files_sourcePath")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_vault_files_sourcePath ON vault_files(sourcePath)")
+            }
+        }
         init {
             try {
                 System.loadLibrary("sqlcipher")
@@ -128,8 +144,8 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
                 .openHelperFactory(factory)
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5)
-                .fallbackToDestructiveMigration()
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                
                 .build()
         }
 
@@ -141,8 +157,8 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
                 .allowMainThreadQueries()
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5)
-                .fallbackToDestructiveMigration()
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                
                 .build()
         }
     }
