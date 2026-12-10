@@ -91,9 +91,9 @@ class RequestConnectionUseCase(
             SecurityAuditLog(
                 sessionId = payload.sessionId,
                 actorDevice = myProfile.model,
-                eventType = AuditEventType.DEVICE_CONNECTED,
+                eventType = AuditEventType.TRANSFER_STARTED,
                 severity = AuditSeverity.INFO,
-                details = "Đang kết nối với $targetName..."
+                details = "Đang yêu cầu kết nối với $targetName..."
             )
         )
 
@@ -174,7 +174,7 @@ class RequestConnectionUseCase(
                 SecurityAuditLog(
                     sessionId = payload.sessionId,
                     actorDevice = myProfile.model,
-                    eventType = AuditEventType.DEVICE_CONNECTED,
+                    eventType = AuditEventType.TRANSFER_STARTED,
                     severity = AuditSeverity.WARNING,
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
@@ -247,7 +247,7 @@ class RequestConnectionUseCase(
             SecurityAuditLog(
                 sessionId = payload.sessionId,
                 actorDevice = myProfile.model,
-                eventType = AuditEventType.DEVICE_CONNECTED,
+                eventType = AuditEventType.TRANSFER_STARTED,
                 severity = AuditSeverity.INFO,
                 details = "Đang thiết lập kết nối an toàn để nhận tệp..."
             )

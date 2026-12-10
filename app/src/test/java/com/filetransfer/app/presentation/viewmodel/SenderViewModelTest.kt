@@ -481,4 +481,52 @@ class SenderViewModelTest {
         assertTrue(state.connectedDevices.any { it.fingerprint == "fp_s23" })
         assertTrue(state.receiverProgressMap.containsKey("fp_s23"))
     }
+
+    @Test
+    fun testNetworkConfig_isUsableLanAdvertisedHost_rejectsEmulatorNatAndLinkLocal() {
+        val nc = com.filetransfer.app.core.platform.network.NetworkConfig
+        assertFalse(nc.isUsableLanAdvertisedHost(""))
+        assertFalse(nc.isUsableLanAdvertisedHost("localhost"))
+        assertFalse(nc.isUsableLanAdvertisedHost("127.0.0.1"))
+        assertFalse(nc.isUsableLanAdvertisedHost("10.0.2.2"))
+        assertFalse(nc.isUsableLanAdvertisedHost("10.0.2.15"))
+        assertFalse(nc.isUsableLanAdvertisedHost("10.0.2.16"))
+        assertFalse(nc.isUsableLanAdvertisedHost("169.254.10.20"))
+        assertTrue(nc.isUsableLanAdvertisedHost("192.168.1.20"))
+    }
+
+    @Test
+    fun testStartSharingSession_whenLanBindFails_marksSessionFailedAndCleansBatchDir() = runBlocking {
+        val occupiedPortSocket = java.net.ServerSocket(0)
+        try {
+            val lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine()
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                lanEngine = lanEngine,
+                transferRepository = transferRepository,
+                customScope = CoroutineScope(Dispatchers.Unconfined)
+            )
+
+            val f1 = createSampleFile("part1.bin", 256)
+            val f2 = createSampleFile("part2.bin", 256)
+            vm.onFilesSelected(listOf(f1, f2))
+
+            vm.startSharingSession(
+                senderIp = "192.168.1.10",
+                senderPort = occupiedPortSocket.localPort
+            ).join()
+
+            val state = vm.uiState.value
+            assertFalse("Phải tắt isPreparingSession khi bind thất bại", state.isPreparingSession)
+            assertFalse("Không được bật isSharing khi bind thất bại", state.isSharing)
+            assertTrue("Phải báo lỗi bind thất bại", !state.errorMessage.isNullOrBlank() || state.errorResId != null)
+
+            val batchDirs = tempFolder.root.listFiles()?.filter { it.isDirectory && it.name.startsWith("batch_") }.orEmpty()
+            assertTrue("Phải dọn sạch thư mục batch_ tạm khi khởi động thất bại", batchDirs.isEmpty())
+        } finally {
+            occupiedPortSocket.close()
+        }
+    }
 }

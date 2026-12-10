@@ -210,19 +210,33 @@ class LanTransferEngine(
         onClientProgress: ((DeviceProfile, Long, Long, Long) -> Unit)? = null,
         onClientCompleted: ((DeviceProfile) -> Unit)? = null,
         onClientFailed: ((DeviceProfile, Throwable) -> Unit)? = null,
-        sharedRegistry: ReceiverRegistry? = null
+        sharedRegistry: ReceiverRegistry? = null,
+        onReady: (() -> Unit)? = null,
+        onStartupFailed: ((Throwable) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         require(file.exists() && (file.isFile || file.isDirectory)) {
             "Tệp hoặc thư mục nguồn không tồn tại: ${file.absolutePath}"
         }
 
         // Khởi tạo sẵn SSLContext mTLS cho Server từ Keystore phần cứng (TEE/StrongBox)
-        if (!keyManager.hasKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)) {
-            keyManager.generateDeviceKeyPair()
+        val serverSslContext = try {
+            if (!keyManager.hasKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)) {
+                keyManager.generateDeviceKeyPair()
+            }
+            TlsContextFactory.createMtlsServerSslContext(
+                keyManager.getTlsKeyManager(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
+            )
+        } catch (e: Throwable) {
+            currentState = TransferEngineState.FAILED
+            callback?.onStateChanged(currentState)
+            val startupError = IOException(
+                "${ErrorCode.ERR_SERVER_BIND_ERROR}: Không thể khởi tạo TLS mTLS cho ServerSocket: ${e.message}",
+                e
+            )
+            callback?.onError(ErrorCode.ERR_SERVER_BIND_ERROR, startupError.message ?: "TLS server initialization failed")
+            onStartupFailed?.invoke(startupError)
+            return@withContext Result.failure(startupError)
         }
-        val serverSslContext = TlsContextFactory.createMtlsServerSslContext(
-            keyManager.getTlsKeyManager(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
-        )
 
         activeSessionRegistry = sharedRegistry
         val registry = getReceiverRegistry()
@@ -239,9 +253,17 @@ class LanTransferEngine(
         } catch (e: Exception) {
             currentState = TransferEngineState.FAILED
             callback?.onStateChanged(currentState)
-            callback?.onError(ErrorCode.ERR_SERVER_BIND_ERROR, "Không thể mở ServerSocket tại cổng $port: ${e.message}")
-            return@withContext Result.failure(e)
+            val bindError = IOException(
+                "${ErrorCode.ERR_SERVER_BIND_ERROR}: Không thể mở ServerSocket tại cổng $port: ${e.message}",
+                e
+            )
+            callback?.onError(ErrorCode.ERR_SERVER_BIND_ERROR, bindError.message ?: "LAN server bind failed")
+            onStartupFailed?.invoke(bindError)
+            return@withContext Result.failure(bindError)
         }
+
+        // Chỉ sau khi ServerSocket đã bind thành công mới cho phép Presentation phát QR.
+        onReady?.invoke()
 
         try {
             if (serverTimeoutMs > 0) {

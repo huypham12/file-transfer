@@ -22,6 +22,7 @@ object NetworkConfig {
     // 1. CỔNG KẾT NỐI GIAO THỨC MẶC ĐỊNH (Từ BuildConfig / AppConstants)
     // =========================================================================
     val DEFAULT_LAN_PORT: Int = BuildConfig.DEFAULT_LAN_PORT
+    val DEFAULT_LAN_HOST: String = BuildConfig.DEFAULT_LAN_HOST
     val DEFAULT_RELAY_PORT: Int = BuildConfig.DEFAULT_RELAY_PORT
 
     // =========================================================================
@@ -359,6 +360,22 @@ object NetworkConfig {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Kiểm tra địa chỉ có thể quảng bá trong QR cho một thiết bị bên ngoài Emulator.
+     * Các địa chỉ loopback và dải loopback đặc biệt của Android Emulator chỉ có ý nghĩa
+     * bên trong máy ảo, không thể dùng làm đích TCP cho máy thật.
+     */
+    fun isUsableLanAdvertisedHost(host: String): Boolean {
+        val value = host.trim()
+        if (value.isBlank() || value.equals("localhost", ignoreCase = true)) return false
+        if (value == DEFAULT_FALLBACK_IP || value == EMULATOR_LOOPBACK_HOST) return false
+        if (value.startsWith("127.") || value.startsWith("10.0.2.") || value.startsWith("169.254.")) return false
+        val ipv4Parts = value.split('.')
+        val validIpv4 = ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
+        val looksLikeIpv4 = value.all { it.isDigit() || it == '.' }
+        return if (looksLikeIpv4) validIpv4 else value.matches(Regex("^[A-Za-z0-9.-]+$"))
     }
 }
 

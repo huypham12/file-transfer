@@ -34,8 +34,10 @@ import com.filetransfer.app.presentation.ui.mapper.UiErrorMapper
 import com.filetransfer.app.presentation.ui.qr.QrCodeBitmapGenerator
 import androidx.fragment.app.FragmentActivity
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -327,12 +329,15 @@ class SenderViewModel(
 
             // Tự động lấy IP Wi-Fi thực tế của thiết bị (hoặc IP Wi-Fi host máy tính nếu là máy ảo)
             val fallbackIp = NetworkConfig.DEFAULT_FALLBACK_IP
-            val resolvedIp = if (!senderIp.isNullOrBlank() && senderIp != fallbackIp) {
-                senderIp
-            } else if (isEmulator && NetworkConfig.detectedHostLanIp.isNotBlank()) {
-                NetworkConfig.detectedHostLanIp
-            } else {
-                NetworkAddressHelper.getLocalIpv4Address() ?: fallbackIp
+            val explicitSenderIp = senderIp?.trim()?.takeIf { it.isNotBlank() && it != fallbackIp }
+            val explicitLanHost = NetworkConfig.DEFAULT_LAN_HOST.trim().takeIf {
+                NetworkConfig.isUsableLanAdvertisedHost(it)
+            }
+            val resolvedIp = when {
+                explicitSenderIp != null -> explicitSenderIp
+                isEmulator && explicitLanHost != null -> explicitLanHost
+                isEmulator && NetworkConfig.detectedHostLanIp.isNotBlank() -> NetworkConfig.detectedHostLanIp
+                else -> NetworkAddressHelper.getLocalIpv4Address() ?: fallbackIp
             }
 
             // Kiểm chứng Relay khả dụng thực tế (WebSocket ATTACH_STREAM) trước khi sinh mã QR
@@ -348,7 +353,33 @@ class SenderViewModel(
             } else {
                 ""
             }
-            val primaryChannel = if (isEmulator && relayAvailable) TransferChannel.RELAY_E2EE else TransferChannel.DIRECT_LAN
+            val hasExplicitEmulatorLan = isEmulator && (explicitSenderIp != null || explicitLanHost != null)
+            val lanEndpointUsable = NetworkConfig.isUsableLanAdvertisedHost(resolvedIp) && (!isEmulator || hasExplicitEmulatorLan)
+            val primaryChannel = if (lanEngine != null && !lanEndpointUsable && relayAvailable) {
+                TransferChannel.RELAY_E2EE
+            } else {
+                TransferChannel.DIRECT_LAN
+            }
+
+            if (lanEngine != null &&
+                primaryChannel == TransferChannel.DIRECT_LAN &&
+                !lanEndpointUsable
+            ) {
+                val errMsg = if (isEmulator && !relayAvailable) {
+                    "Máy ảo không có máy chủ Relay khả dụng để máy thật kết nối ($resolvedIp). Vui lòng bật Relay Server hoặc cấu hình LAN_HOST."
+                } else {
+                    "Không có địa chỉ LAN hợp lệ để thiết bị nhận kết nối tới máy gửi ($resolvedIp)."
+                }
+                _uiState.update {
+                    it.copy(
+                        isPreparingSession = false,
+                        isSharing = false,
+                        errorResId = R.string.err_0x203_bind_error,
+                        errorMessage = errMsg
+                    )
+                }
+                return@launch
+            }
 
             val sessionMaxReceivers = preferencesManager?.maxSessionReceivers?.value ?: _uiState.value.defaultMaxReceivers
             _uiState.update { it.copy(maxReceivers = sessionMaxReceivers) }
@@ -356,17 +387,21 @@ class SenderViewModel(
             val sessionRegistry = ReceiverRegistry(maxCapacity = sessionMaxReceivers)
             activeSessionRegistry = sessionRegistry
 
-            val result = createSenderSessionUseCase.execute(
-                files = files,
-                senderIp = resolvedIp,
-                senderPort = senderPort,
-                approvalMode = _uiState.value.approvalMode,
-                channel = primaryChannel,
-                relayUrl = relayQrUrl,
-                ttlSeconds = _uiState.value.selectedTtlSeconds
-            )
+            var createdSessionId: String? = null
+            try {
+                val result = createSenderSessionUseCase.execute(
+                    files = files,
+                    senderIp = resolvedIp,
+                    senderPort = senderPort,
+                    approvalMode = _uiState.value.approvalMode,
+                    channel = primaryChannel,
+                    relayUrl = relayQrUrl,
+                    ttlSeconds = _uiState.value.selectedTtlSeconds
+                )
 
-            result.onSuccess { sessionData ->
+                val sessionData = result.getOrThrow()
+                createdSessionId = sessionData.session.sessionId
+
                 approvedPeerFingerprints.clear()
                 rejectedPeerFingerprints.clear()
                 lastReceiverProgressTime.clear()
@@ -377,6 +412,24 @@ class SenderViewModel(
                     null
                 }
 
+                val preparedFile = prepareFileToSend(files, sessionData.session.sessionId)
+
+                // 1. Mở ServerSocket trên máy phát để lắng nghe kết nối từ máy nhận qua LAN
+                val serverReadiness = startSenderServerJob(
+                    fileToSend = preparedFile,
+                    sessionId = sessionData.session.sessionId,
+                    sessionToken = sessionData.session.sessionToken,
+                    port = senderPort
+                )
+                if (primaryChannel == TransferChannel.DIRECT_LAN) {
+                    val readinessResult = serverReadiness.await()
+                    if (readinessResult.isFailure) {
+                        throw (readinessResult.exceptionOrNull()
+                            ?: IOException("Không thể khởi động ServerSocket LAN"))
+                    }
+                }
+
+                // Chỉ phát QR sau khi TLS context và ServerSocket đã sẵn sàng.
                 _uiState.update {
                     it.copy(
                         isPreparingSession = false,
@@ -402,16 +455,6 @@ class SenderViewModel(
                     )
                 } catch (_: Exception) {}
 
-                val preparedFile = prepareFileToSend(files, sessionData.session.sessionId)
-
-                // 1. Mở ServerSocket trên máy phát để lắng nghe kết nối từ máy nhận qua LAN
-                startSenderServerJob(
-                    fileToSend = preparedFile,
-                    sessionId = sessionData.session.sessionId,
-                    sessionToken = sessionData.session.sessionToken,
-                    port = senderPort
-                )
-
                 // 2. Chỉ gắn kênh vào Server Go Relay khi đã xác thực Relay khả dụng
                 if (relayEngine != null && verifiedSenderRelayUrl != null) {
                     startSenderRelayJob(
@@ -427,17 +470,50 @@ class SenderViewModel(
 
                 startTtlTimer()
                 onSessionCreated?.invoke(sessionData.session.sessionId)
-            }.onFailure { error ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Throwable) {
+                cleanupFailedSessionStartup(createdSessionId, error)
                 val domainErr = DomainError.fromThrowable(error)
-                val resId = UiErrorMapper.mapToStringRes(domainErr)
                 _uiState.update {
                     it.copy(
                         isPreparingSession = false,
                         isSharing = false,
-                        errorResId = resId,
-                        errorMessage = if (domainErr is DomainError.GeneralException) domainErr.details else null
+                        errorResId = UiErrorMapper.mapToStringRes(domainErr),
+                        errorMessage = if (domainErr is DomainError.GeneralException) domainErr.details else error.message
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun cleanupFailedSessionStartup(sessionId: String?, error: Throwable) {
+        serverJob?.cancel()
+        serverJob = null
+        relayJob?.cancel()
+        relayJob = null
+        activeSessionRegistry = null
+        val prepared = activePreparedFile
+        if (prepared != null && prepared.isDirectory &&
+            prepared.name.startsWith(AppConstants.StorageDirectory.BATCH_DIR_PREFIX)
+        ) {
+            activePreparedFile = null
+            runCatching { SafeFileDeleter.wipeDirectory(prepared) }
+        } else {
+            activePreparedFile = null
+        }
+        val relayZip = activeRelayZipFile
+        if (relayZip != null) {
+            activeRelayZipFile = null
+            runCatching { SafeFileDeleter.wipeAndSanitizeFile(relayZip) }
+        }
+        if (!sessionId.isNullOrBlank()) {
+            runCatching {
+                transferRepository?.updateSessionStatus(
+                    sessionId = sessionId,
+                    status = SessionStatus.FAILED,
+                    errorCode = error.message
+                )
             }
         }
     }
@@ -470,11 +546,17 @@ class SenderViewModel(
         sessionId: String,
         sessionToken: String,
         port: Int
-    ) {
-        val engine = lanEngine ?: return
+    ): CompletableDeferred<Result<Unit>> {
+        val readiness = CompletableDeferred<Result<Unit>>()
+        val engine = lanEngine
+        if (engine == null) {
+            // Giữ hành vi mock/UI-only của ViewModel khi chưa được cấp engine.
+            readiness.complete(Result.success(Unit))
+            return readiness
+        }
         serverJob?.cancel()
         serverJob = scope.launch(Dispatchers.IO) {
-            engine.startSenderServer(
+            val result = engine.startSenderServer(
                 port = port,
                 sessionToken = sessionToken,
                 file = fileToSend,
@@ -497,9 +579,20 @@ class SenderViewModel(
                 },
                 maxReceivers = _uiState.value.maxReceivers,
                 serverTimeoutMs = AppConstants.Timeout.SERVER_SOCKET_ACCEPT_TIMEOUT_MS,
-                sharedRegistry = activeSessionRegistry
+                sharedRegistry = activeSessionRegistry,
+                onReady = {
+                    if (!readiness.isCompleted) readiness.complete(Result.success(Unit))
+                },
+                onStartupFailed = { error ->
+                    if (!readiness.isCompleted) readiness.complete(Result.failure(error))
+                }
             )
+            // Bảo vệ trường hợp engine thất bại trước khi gọi callback startup.
+            if (result.isFailure && !readiness.isCompleted) {
+                readiness.complete(Result.failure(result.exceptionOrNull() ?: IOException("Không thể khởi động LAN server")))
+            }
         }
+        return readiness
     }
 
     /**
