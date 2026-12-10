@@ -48,6 +48,7 @@ class OpenFileSecurelyUseCase(
                 return Result.failure(SecurityException(err))
             }
 
+            if (authenticate == null) return Result.failure(SecurityException("Thiếu phương thức xác thực bảo mật"))
             if (authenticate != null) {
                 try {
                     val succeeded = authenticate()

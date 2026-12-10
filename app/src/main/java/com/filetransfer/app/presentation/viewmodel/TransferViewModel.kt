@@ -279,9 +279,11 @@ class TransferViewModel(
                     else -> message
                 }
                 _uiState.update { current ->
+                    val retrying = current.state == TransferEngineState.RECONNECTING &&
+                        errorCode == ErrorCode.ERR_RELAY_UNAVAILABLE
                     current.copy(
                         sessionId = sessionId,
-                        state = TransferEngineState.FAILED,
+                        state = if (retrying) TransferEngineState.RECONNECTING else TransferEngineState.FAILED,
                         pendingRiskyManifestFiles = emptyList(),
                         isWaitingManifestRiskConfirm = false,
                         errorCode = errorCode,
@@ -437,7 +439,7 @@ class TransferViewModel(
         }
         val isBiometricEnforced = prefs?.requireBiometricForOpen?.value ?: false
         val canAuth = biometricAuthManager?.canAuthenticate() ?: true
-        val requireBiometric = isBiometricEnforced && canAuth
+        val requireBiometric = isBiometricEnforced
 
         scope.launch {
             try {
@@ -445,8 +447,8 @@ class TransferViewModel(
                     file = file,
                     requireBiometric = requireBiometric,
                     authenticate = {
-                        val bio = biometricAuthManager ?: return@execute true
-                        if (activity == null) return@execute true
+                        val bio = biometricAuthManager ?: return@execute false
+                        if (activity == null) return@execute false
                         val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                         bio.authenticate(
                             activity = activity,
@@ -470,25 +472,26 @@ class TransferViewModel(
                         }
                         activity.startActivity(intent)
                     }
-                    val feedbackMsg = if (isBiometricEnforced && !canAuth) {
-                        "Mở tệp trực tiếp (thiết bị chưa cài mã khóa màn hình)"
-                    } else {
-                        null
-                    }
-                    onResult(true, feedbackMsg)
+                    onResult(true, null)
                 }.onFailure { err ->
-                    val userFriendlyMsg = if (err.message?.contains("0x401") == true) {
-                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
-                    } else {
-                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
+                    val userFriendlyMsg = when {
+                        err.message?.contains("0x401") == true && !canAuth ->
+                            "Thiết bị chưa cài mã khóa màn hình. Hãy cài PIN/vân tay hoặc tắt \"Xác nhận khi mở tệp\" trong Cài đặt."
+                        err.message?.contains("0x401") == true ->
+                            "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
+                        else ->
+                            "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                     }
                     onResult(false, userFriendlyMsg)
                 }
             } catch (e: Exception) {
-                val userFriendlyMsg = if (e.message?.contains("0x401") == true) {
-                    "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
-                } else {
-                    "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
+                val userFriendlyMsg = when {
+                    e.message?.contains("0x401") == true && !canAuth ->
+                        "Thiết bị chưa cài mã khóa màn hình. Hãy cài PIN/vân tay hoặc tắt \"Xác nhận khi mở tệp\" trong Cài đặt."
+                    e.message?.contains("0x401") == true ->
+                        "Chưa xác nhận được. Thử lại bằng vân tay hoặc mã khóa màn hình."
+                    else ->
+                        "Chưa mở được tệp. Kiểm tra tệp còn trên máy và đã có ứng dụng phù hợp để mở."
                 }
                 onResult(false, userFriendlyMsg)
             }
