@@ -74,6 +74,8 @@ class PublicStorageExporter(private val context: Context) {
         subDir: String? = null,
         overwriteMode: ExportOverwriteMode = ExportOverwriteMode.CREATE_NEW_COPY
     ): Result<String> = withContext(Dispatchers.IO) {
+        try { VaultFileAccess.acquire(sourceFile) } catch (e: Exception) { return@withContext Result.failure(e) }
+        try {
         if (!sourceFile.exists()) {
             return@withContext Result.failure(IOException("Tệp nguồn không tồn tại"))
         }
@@ -124,6 +126,7 @@ class PublicStorageExporter(private val context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+        } finally { VaultFileAccess.release(sourceFile) }
     }
 
     /**

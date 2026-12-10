@@ -7,7 +7,8 @@ import java.io.RandomAccessFile
 import java.util.Arrays
 
 /**
- * Tiêu hủy tệp an toàn chống khôi phục pháp chứng số (Anti-Forensics Wipe).
+ * Best-effort overwrite and unlink. Flash wear leveling and filesystem snapshots
+ * mean this cannot guarantee physical erasure or defeat forensic recovery.
  * Tuân thủ chuẩn OWASP MASVS-STORAGE:
  * Ghi đè toàn bộ độ dài tệp vật lý bằng byte 0x00 và đồng bộ trực tiếp xuống Flash
  * trước khi xóa liên kết inode trên hệ thống tệp.
@@ -52,6 +53,7 @@ object SafeFileDeleter {
      * @return true nếu xóa thành công hoặc tệp không tồn tại
      */
     fun wipeAndSanitizeFile(file: File): Boolean {
+        if (runCatching { VaultFileAccess.requireAvailable(file) }.isFailure) return false
         if (!file.exists()) return true
         if (file.isDirectory) return wipeDirectory(file)
 
@@ -80,6 +82,7 @@ object SafeFileDeleter {
      * Quét đệ quy và tiêu hủy an toàn toàn bộ tệp trong thư mục.
      */
     fun wipeDirectory(dir: File): Boolean {
+        if (runCatching { VaultFileAccess.requireAvailable(dir) }.isFailure) return false
         if (!dir.exists()) return true
         var success = true
         dir.listFiles()?.forEach { child ->

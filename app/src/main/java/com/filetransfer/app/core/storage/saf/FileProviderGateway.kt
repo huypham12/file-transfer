@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.storage.saf
+package com.filetransfer.app.core.storage.saf
 
 import android.content.Context
 import android.content.Intent
@@ -25,6 +25,7 @@ open class FileProviderGateway(
      * Tạo Content URI an toàn trỏ tới tệp tin (Scoped Storage).
      */
     open fun getShareableUri(file: File): Uri {
+        VaultFileAccess.requireAvailable(file)
         uriProvider?.let { return it(file, authority) }
         val ctx = context ?: throw IllegalStateException("Context không được để trống khi không cung cấp uriProvider")
         return FileProvider.getUriForFile(ctx, authority, file)
