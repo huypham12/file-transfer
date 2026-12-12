@@ -29,6 +29,8 @@ type ServerConfig struct {
 	TrustLoopbackProxy   bool
 	PreSenderWaitTimeout time.Duration
 	MaxBridgeTTL         time.Duration
+	DiscoveryEnabled     bool
+	DiscoveryPort        int
 }
 
 // DefaultConfig nạp cấu hình mặc định, ưu tiên đọc biến môi trường nếu có.
@@ -47,6 +49,8 @@ func DefaultConfig() *ServerConfig {
 	trustLoopback := getEnvAsBool("TRUST_LOOPBACK_PROXY", true)
 	preSenderWaitSec := clampInt(getEnvAsInt("PRE_SENDER_WAIT_TIMEOUT_SECONDS", 30), 5, 120)
 	maxBridgeTtlSec := clampInt(getEnvAsInt("MAX_BRIDGE_TTL_SECONDS", 3600), 60, 86400)
+	discoveryEnabled := getEnvAsBool("RELAY_DISCOVERY_ENABLED", true)
+	discoveryPort := clampInt(getEnvAsInt("RELAY_DISCOVERY_PORT", 8081), 1, 65535)
 
 	return &ServerConfig{
 		Port:                 port,
@@ -68,6 +72,8 @@ func DefaultConfig() *ServerConfig {
 		TrustLoopbackProxy:   trustLoopback,
 		PreSenderWaitTimeout: time.Duration(preSenderWaitSec) * time.Second,
 		MaxBridgeTTL:         time.Duration(maxBridgeTtlSec) * time.Second,
+		DiscoveryEnabled:     discoveryEnabled,
+		DiscoveryPort:        discoveryPort,
 	}
 }
 

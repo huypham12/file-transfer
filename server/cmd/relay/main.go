@@ -24,6 +24,9 @@ func main() {
 	}
 
 	hub := relay.NewHub(cfg)
+	discoveryCtx, cancelDiscovery := context.WithCancel(context.Background())
+	defer cancelDiscovery()
+	relay.StartLanDiscoveryResponder(discoveryCtx, cfg)
 	rateLimiter := relay.NewIPRateLimiterWithOptions(
 		cfg.RateLimitRPS,
 		cfg.RateLimitBurst,
@@ -64,6 +67,7 @@ func main() {
 
 	<-stopChan
 	log.Println("[filetransfer Relay] Nhan tin hieu dung, dang tat may chu an toan (Graceful Shutdown)...")
+	cancelDiscovery()
 
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulStopTimeout)
 	defer cancel()

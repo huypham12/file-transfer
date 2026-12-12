@@ -164,12 +164,12 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 			return
 
 		case AttachBusy:
-			log.Printf("[Handler] Kênh %s đang bận phục vụ Receiver khác (1-1 Limit)", attachMsg.StreamId)
+			log.Printf("[Handler] Kênh %s đang bận phục vụ Receiver khác", attachMsg.StreamId)
 			_ = safeConn.WriteJSON(AttachResponse{
 				Status:   "BUSY",
 				StreamId: attachMsg.StreamId,
 				Role:     attachMsg.Role,
-				Message:  "Kênh chuyển tiếp Relay hiện đang bận phục vụ một thiết bị khác. Máy chủ Relay đang trong giai đoạn thử nghiệm giới hạn 1-1. Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung mạng Wi-Fi (LAN) để truyền tốc độ cao.",
+				Message:  "Kênh chuyển tiếp Relay hiện đang bận truyền dữ liệu cho một thiết bị khác. Vui lòng chờ thiết bị trước hoàn tất hoặc kết nối chung mạng Wi-Fi (LAN) để nhận đồng thời.",
 			})
 			_ = safeConn.Close()
 			return
