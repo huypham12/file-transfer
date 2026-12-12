@@ -1,16 +1,23 @@
 package com.filetransfer.app.core.platform.network
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Build
 import com.filetransfer.app.BuildConfig
 import com.filetransfer.app.core.constant.AppConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.UUID
 
 /**
  * Trung tâm Quản lý Cấu hình Mạng Toàn diện (Network Configuration Center).
@@ -36,8 +43,8 @@ object NetworkConfig {
     // =========================================================================
     // 3. ENDPOINTS MÁY CHỦ ZERO-KNOWLEDGE RELAY
     // =========================================================================
-    const val RELAY_STREAM_ENDPOINT = "v1/stream"
-    const val RELAY_HEALTH_ENDPOINT = "health"
+    const val RELAY_STREAM_ENDPOINT = AppConstants.Network.RELAY_STREAM_ENDPOINT
+    const val RELAY_HEALTH_ENDPOINT = AppConstants.Network.RELAY_HEALTH_ENDPOINT
 
     // =========================================================================
     // 4. THỜI GIAN CHỜ VÀ HIỆU LỰC (TIMEOUTS)
@@ -65,10 +72,20 @@ object NetworkConfig {
     @Volatile
     var detectedHostLanIp: String = ""
 
+    /** URL Relay Server trong mạng Wi-Fi LAN tự động dò được qua UDP broadcast */
+    @Volatile
+    var discoveredLanRelayUrl: String = ""
+
+    @Volatile
+    private var discoveredLanRelayAtMs: Long = 0L
+
+    private var appContextRef: WeakReference<Context>? = null
+
     /**
      * Khởi tạo và nạp cấu hình đã lưu từ SharedPreferences khi ứng dụng khởi chạy.
      */
     fun init(context: Context) {
+        appContextRef = WeakReference(context.applicationContext ?: context)
         try {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val saved = prefs.getString(KEY_RELAY_HOST, "")?.trim() ?: ""
@@ -108,7 +125,7 @@ object NetworkConfig {
     suspend fun autoDetectRelayHostFromEmulator(): String? = withContext(Dispatchers.IO) {
         if (!isEmulator()) return@withContext null
         try {
-            val url = URL("http://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$RELAY_HEALTH_ENDPOINT")
+            val url = URL("${AppConstants.Network.SCHEME_HTTP}://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$RELAY_HEALTH_ENDPOINT")
             val conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = AppConstants.Timeout.HTTP_PROBE_TIMEOUT_MS
             conn.readTimeout = AppConstants.Timeout.HTTP_PROBE_TIMEOUT_MS
@@ -125,6 +142,13 @@ object NetworkConfig {
         return@withContext null
     }
 
+    private fun stripScheme(raw: String): String = raw
+        .removePrefix("${AppConstants.Network.SCHEME_WSS}://")
+        .removePrefix("${AppConstants.Network.SCHEME_WS}://")
+        .removePrefix("${AppConstants.Network.SCHEME_HTTPS}://")
+        .removePrefix("${AppConstants.Network.SCHEME_HTTP}://")
+        .trimEnd('/')
+
     /**
      * Chuẩn hóa chuỗi Host/IP/URL thành WebSocket URL đầy đủ cho Relay Server.
      */
@@ -133,15 +157,10 @@ object NetworkConfig {
         if (trimmed.isBlank()) return ""
 
         val cleanEndpoint = endpoint.trimStart('/')
-        val isHttpsOrWss = trimmed.startsWith("wss://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
+        val isHttpsOrWss = trimmed.startsWith("${AppConstants.Network.SCHEME_WSS}://", ignoreCase = true) ||
+            trimmed.startsWith("${AppConstants.Network.SCHEME_HTTPS}://", ignoreCase = true)
 
-        val withoutScheme = trimmed
-            .removePrefix("wss://")
-            .removePrefix("ws://")
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .trimEnd('/')
+        val withoutScheme = stripScheme(trimmed)
 
         val hostPortPart = if (withoutScheme.contains("/")) {
             withoutScheme.substringBefore("/")
@@ -150,24 +169,24 @@ object NetworkConfig {
         }
         if (hostPortPart.isBlank()) return ""
 
-        val scheme = if (isHttpsOrWss || hostPortPart.endsWith(":443") ||
+        val scheme = if (isHttpsOrWss || hostPortPart.endsWith(":${AppConstants.Network.HTTPS_DEFAULT_PORT}") ||
             (!hostPortPart.contains(":") && !isIpAddressOrLocalhost(hostPortPart))
         ) {
-            "wss"
+            AppConstants.Network.SCHEME_WSS
         } else {
-            "ws"
+            AppConstants.Network.SCHEME_WS
         }
 
         val hostWithPort = when {
             hostPortPart.contains(":") -> hostPortPart
-            scheme == "wss" -> hostPortPart
+            scheme == AppConstants.Network.SCHEME_WSS -> hostPortPart
             else -> "$hostPortPart:$DEFAULT_RELAY_PORT"
         }
         return "$scheme://$hostWithPort/$cleanEndpoint"
     }
 
     private fun isIpAddressOrLocalhost(host: String): Boolean {
-        return host.equals("localhost", ignoreCase = true) ||
+        return host.equals(AppConstants.Network.HOST_LOCALHOST, ignoreCase = true) ||
             host.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))
     }
 
@@ -188,7 +207,9 @@ object NetworkConfig {
         val emulator = isEmulator()
 
         if (emulator) {
-            candidates.add("ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint")
+            candidates.add("${AppConstants.Network.SCHEME_WS}://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint")
+        } else {
+            getCachedDiscoveredLanRelayUrl(endpoint)?.let { candidates.add(it) }
         }
 
         val defaultHost = DEFAULT_PRODUCTION_RELAY_HOST.trim()
@@ -209,6 +230,168 @@ object NetworkConfig {
     }
 
     /**
+     * Trả về URL Relay LAN vừa tự động dò được nếu vẫn còn trong hạn cache.
+     */
+    fun getCachedDiscoveredLanRelayUrl(endpoint: String = RELAY_STREAM_ENDPOINT): String? {
+        val url = discoveredLanRelayUrl.trim()
+        if (url.isBlank()) return null
+        val ageMs = System.currentTimeMillis() - discoveredLanRelayAtMs
+        if (ageMs < 0L || ageMs > AppConstants.Timeout.RELAY_DISCOVERY_CACHE_TTL_MS) {
+            return null
+        }
+        return if (endpoint == RELAY_STREAM_ENDPOINT) url else formatRelayUrl(url, endpoint)
+    }
+
+    /**
+     * Chủ động dò tìm Go Relay Server trên cùng mạng Wi-Fi LAN bằng UDP broadcast (:8081),
+     * lấy đúng IP nguồn từ gói phản hồi của PC (tránh hardcode IP vào local.properties).
+     */
+    suspend fun discoverLanRelayUrl(
+        timeoutMs: Long = AppConstants.Timeout.RELAY_DISCOVERY_TIMEOUT_MS,
+        forceRefresh: Boolean = false
+    ): String? = withContext(Dispatchers.IO) {
+        if (configuredRelayHost.isNotBlank()) {
+            return@withContext formatRelayUrl(configuredRelayHost)
+        }
+        if (!forceRefresh) {
+            getCachedDiscoveredLanRelayUrl()?.let { return@withContext it }
+        }
+
+        val multicastLock = runCatching {
+            val ctx = appContextRef?.get() ?: return@runCatching null
+            val wifiManager = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wifiManager?.createMulticastLock("filetransfer_relay_discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
+        var socket: DatagramSocket? = null
+        try {
+            val targets = collectLanBroadcastAddresses()
+            if (targets.isEmpty()) return@withContext null
+
+            val nonce = UUID.randomUUID().toString().replace("-", "").take(16)
+            val probeBytes = "${AppConstants.Network.RELAY_DISCOVERY_PROBE_PREFIX}$nonce".toByteArray(Charsets.UTF_8)
+            socket = DatagramSocket().apply {
+                broadcast = true
+            }
+
+            fun sendProbeBurst() {
+                for (addr in targets) {
+                    runCatching {
+                        val packet = DatagramPacket(
+                            probeBytes,
+                            probeBytes.size,
+                            addr,
+                            AppConstants.Network.DEFAULT_RELAY_DISCOVERY_PORT
+                        )
+                        socket.send(packet)
+                    }
+                }
+            }
+
+            sendProbeBurst()
+            val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(200L)
+            var secondBurstSent = false
+            val recvBuf = ByteArray(1024)
+
+            while (System.currentTimeMillis() < deadlineMs) {
+                val remaining = (deadlineMs - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                val stepTimeout = if (!secondBurstSent && remaining > 250) 250 else remaining
+                socket.soTimeout = stepTimeout
+                val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
+                try {
+                    socket.receive(recvPacket)
+                    val senderIp = recvPacket.address?.hostAddress?.trim().orEmpty()
+                    val jsonText = String(recvPacket.data, recvPacket.offset, recvPacket.length, Charsets.UTF_8)
+                    val parsedUrl = parseDiscoveryResponsePacket(jsonText, nonce, senderIp)
+                    if (!parsedUrl.isNullOrBlank()) {
+                        discoveredLanRelayUrl = parsedUrl
+                        discoveredLanRelayAtMs = System.currentTimeMillis()
+                        return@withContext parsedUrl
+                    }
+                } catch (_: SocketTimeoutException) {
+                    if (!secondBurstSent && System.currentTimeMillis() < deadlineMs) {
+                        secondBurstSent = true
+                        sendProbeBurst()
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { socket?.close() }
+            runCatching {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock.release()
+                }
+            }
+        }
+        return@withContext null
+    }
+
+    /**
+     * Lấy danh sách Relay URL ứng viên kết hợp tự động dò LAN khi chưa cấu hình tay.
+     */
+    suspend fun resolveRelayCandidatesWithDiscovery(
+        endpoint: String = RELAY_STREAM_ENDPOINT
+    ): List<String> {
+        if (configuredRelayHost.isBlank() && !isEmulator()) {
+            discoverLanRelayUrl()
+        }
+        return getRelayCandidateUrls(endpoint)
+    }
+
+    internal fun parseDiscoveryResponsePacket(
+        jsonText: String,
+        expectedNonce: String,
+        sourceAddress: String
+    ): String? {
+        val cleanIp = sourceAddress.trim()
+        if (!isUsableLanAdvertisedHost(cleanIp)) return null
+        return try {
+            val json = JSONObject(jsonText)
+            val service = json.optString("service", "")
+            val nonce = json.optString("nonce", "")
+            val scheme = json.optString("scheme", AppConstants.Network.SCHEME_WS).lowercase()
+            val port = json.optInt("port", -1)
+            if (service != AppConstants.Network.RELAY_DISCOVERY_SERVICE_NAME) return null
+            if (nonce.isBlank() || nonce != expectedNonce) return null
+            if (scheme != AppConstants.Network.SCHEME_WS && scheme != AppConstants.Network.SCHEME_WSS) return null
+            if (port !in 1..65535) return null
+            "$scheme://$cleanIp:$port/${RELAY_STREAM_ENDPOINT.trimStart('/')}"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun collectLanBroadcastAddresses(): List<InetAddress> {
+        val addresses = linkedSetOf<InetAddress>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val netIf = interfaces.nextElement()
+                if (!netIf.isUp || netIf.isLoopback) continue
+                val ifName = netIf.name.lowercase()
+                if (ifName.contains("dummy") || ifName.contains("tun") ||
+                    ifName.contains("rmnet") || ifName.contains("ccmni")
+                ) {
+                    continue
+                }
+                for (ifAddr in netIf.interfaceAddresses) {
+                    val addr = ifAddr.address
+                    val bcast = ifAddr.broadcast
+                    if (addr is Inet4Address && bcast is Inet4Address && !bcast.isLoopbackAddress) {
+                        addresses.add(bcast)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        runCatching { addresses.add(InetAddress.getByName(AppConstants.Network.BROADCAST_ALL_IP)) }
+        return addresses.toList()
+    }
+
+    /**
      * Ánh xạ URL Relay đã được xác thực phía Sender sang URL nhúng vào mã QR cho Receiver.
      * Nếu Sender là máy ảo sử dụng 10.0.2.2 và đã phát hiện IP LAN thật của máy host,
      * đổi sang IP LAN thật để điện thoại bên ngoài có thể kết nối tới.
@@ -223,61 +406,32 @@ object NetworkConfig {
     }
 
     /**
-     * Xác định URL Relay Server chuẩn cho bên gửi kết nối vào.
-     */
-    fun resolveRelayUrlForSender(endpoint: String = RELAY_STREAM_ENDPOINT): String {
-        if (configuredRelayHost.isNotBlank()) {
-            return formatRelayUrl(configuredRelayHost, endpoint)
-        }
-        if (isEmulator()) {
-            return "ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint"
-        }
-        return getRelayCandidateUrls(endpoint).firstOrNull()
-            ?: formatRelayUrl(DEFAULT_PRODUCTION_RELAY_HOST, endpoint)
-    }
-
-    /**
-     * Xác định URL Relay Server nhúng vào mã QR để máy nhận quét và kết nối tới.
-     */
-    fun resolveRelayUrlForQr(endpoint: String = RELAY_STREAM_ENDPOINT): String {
-        if (configuredRelayHost.isNotBlank()) {
-            return formatRelayUrl(configuredRelayHost, endpoint)
-        }
-        val host = when {
-            detectedHostLanIp.isNotBlank() -> detectedHostLanIp
-            isEmulator() -> EMULATOR_LOOPBACK_HOST
-            else -> DEFAULT_PRODUCTION_RELAY_HOST
-        }
-        return formatRelayUrl(host, endpoint)
-    }
-
-    /**
-     * Chuẩn hóa URL Relay Server cho máy nhận: Nếu máy nhận đang chạy trên máy ảo,
-     * tự động chuyển các địa chỉ máy tính host về 10.0.2.2.
+     * Trả về URL Relay Server cho máy nhận:
+     * - Nếu chạy trên Emulator và URL trỏ về localhost/IP host -> quy đổi sang 10.0.2.2.
+     * - Nếu URL rỗng -> lấy ứng viên đầu tiên từ cấu hình/auto-discovery (nếu có).
      */
     fun resolveRelayUrlForReceiver(rawUrl: String, endpoint: String = RELAY_STREAM_ENDPOINT): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) {
-            return resolveRelayUrlForSender(endpoint)
+            return getRelayCandidateUrls(endpoint).firstOrNull().orEmpty()
         }
         if (isEmulator()) {
-            val backupHostOnly = BACKUP_PRODUCTION_RELAY_HOST.trim()
-                .removePrefix("ws://").removePrefix("wss://")
-                .removePrefix("http://").removePrefix("https://")
+            val backupHostOnly = stripScheme(BACKUP_PRODUCTION_RELAY_HOST.trim())
                 .substringBefore(":").substringBefore("/")
             // Trên máy ảo, nếu URL trỏ về localhost hoặc IP Wi-Fi của máy host thì đổi sang 10.0.2.2
-            if (trimmed.contains("127.0.0.1") || trimmed.contains("localhost") ||
+            if (trimmed.contains(DEFAULT_FALLBACK_IP) || trimmed.contains(AppConstants.Network.HOST_LOCALHOST) ||
                 (detectedHostLanIp.isNotBlank() && trimmed.contains(detectedHostLanIp)) ||
                 (backupHostOnly.isNotBlank() && isIpAddressOrLocalhost(backupHostOnly) && trimmed.contains(backupHostOnly))
             ) {
-                return "ws://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint"
+                return "${AppConstants.Network.SCHEME_WS}://$EMULATOR_LOOPBACK_HOST:$DEFAULT_RELAY_PORT/$endpoint"
             }
         }
         return trimmed
     }
 
     /**
-     * Tự động lấy địa chỉ IPv4 nội bộ đang hoạt động (ưu tiên Wi-Fi wlan/ap/hotspot -> eth).
+     * Tự động lấy địa chỉ IPv4 mạng nội bộ LAN (ưu tiên Hotspot -> Wi-Fi -> Ethernet).
+     * Tuyệt đối loại bỏ các giao diện di động (rmnet/ccmni/pdp/clat), VPN (tun/tap/ppp) và ảo (dummy).
      */
     fun getLocalIpv4Address(): String? {
         try {
@@ -289,8 +443,11 @@ object NetworkConfig {
                 if (!netIf.isUp || netIf.isLoopback) continue
 
                 val ifName = netIf.name.lowercase()
-                // Bỏ qua các giao diện mạng ảo hoặc mạng di động nếu không cần thiết
-                if (ifName.contains("dummy") || ifName.contains("tun") || ifName.contains("rmnet_data")) {
+                if (ifName.contains("dummy") || ifName.contains("tun") ||
+                    ifName.contains("tap") || ifName.contains("ppp") ||
+                    ifName.contains("rmnet") || ifName.contains("ccmni") ||
+                    ifName.contains("pdp") || ifName.contains("clat")
+                ) {
                     continue
                 }
 
@@ -299,17 +456,18 @@ object NetworkConfig {
                     val addr = addresses.nextElement()
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
                         val hostAddress = addr.hostAddress ?: continue
+                        if (hostAddress.startsWith(AppConstants.Network.LINK_LOCAL_PREFIX)) continue
                         candidates.add(netIf.name to hostAddress)
                     }
                 }
             }
 
             // 1. Ưu tiên điểm phát sóng Hotspot Android (thường là 192.168.43.1 hoặc dải ap/softap/tether)
-            val hotspotCandidate = candidates.firstOrNull { 
-                it.second.startsWith("192.168.43.") || 
-                it.first.contains("ap", ignoreCase = true) || 
-                it.first.contains("softap", ignoreCase = true) ||
-                it.first.contains("tether", ignoreCase = true)
+            val hotspotCandidate = candidates.firstOrNull {
+                it.second.startsWith(AppConstants.Network.HOTSPOT_SUBNET_PREFIX) ||
+                    it.first.contains("ap", ignoreCase = true) ||
+                    it.first.contains("softap", ignoreCase = true) ||
+                    it.first.contains("tether", ignoreCase = true)
             }
             if (hotspotCandidate != null) return hotspotCandidate.second
 
@@ -320,15 +478,6 @@ object NetworkConfig {
             // 3. Ưu tiên Ethernet (eth)
             val ethCandidate = candidates.firstOrNull { it.first.contains("eth", ignoreCase = true) }
             if (ethCandidate != null) return ethCandidate.second
-
-            // 4. Lọc bỏ các mạng di động rmnet/ccmni nếu còn các mạng khác
-            val nonCellular = candidates.filterNot { 
-                it.first.contains("rmnet", ignoreCase = true) || 
-                it.first.contains("ccmni", ignoreCase = true) 
-            }
-            if (nonCellular.isNotEmpty()) {
-                return nonCellular.first().second
-            }
 
             return candidates.firstOrNull()?.second
         } catch (_: Exception) {
@@ -369,9 +518,12 @@ object NetworkConfig {
      */
     fun isUsableLanAdvertisedHost(host: String): Boolean {
         val value = host.trim()
-        if (value.isBlank() || value.equals("localhost", ignoreCase = true)) return false
+        if (value.isBlank() || value.equals(AppConstants.Network.HOST_LOCALHOST, ignoreCase = true)) return false
         if (value == DEFAULT_FALLBACK_IP || value == EMULATOR_LOOPBACK_HOST) return false
-        if (value.startsWith("127.") || value.startsWith("10.0.2.") || value.startsWith("169.254.")) return false
+        if (value.startsWith(AppConstants.Network.LOOPBACK_PREFIX) ||
+            value.startsWith(AppConstants.Network.EMULATOR_SUBNET_PREFIX) ||
+            value.startsWith(AppConstants.Network.LINK_LOCAL_PREFIX)
+        ) return false
         val ipv4Parts = value.split('.')
         val validIpv4 = ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
         val looksLikeIpv4 = value.all { it.isDigit() || it == '.' }

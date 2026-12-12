@@ -529,4 +529,109 @@ class SenderViewModelTest {
             occupiedPortSocket.close()
         }
     }
+
+    @Test
+    fun testStartSharingSession_whenRelayUnreachableOnValidLan_startsLanWithoutError() = runBlocking {
+        com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = "127.0.0.1:1"
+        try {
+            val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+                relayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine(),
+                customScope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            val file = createSampleFile("lan_no_relay.bin", 1024)
+            vm.onFilesSelected(listOf(file))
+            vm.startSharingSession(senderIp = "192.168.1.50", senderPort = port).join()
+
+            val state = vm.uiState.value
+            assertTrue("Phải khởi tạo phiên LAN thành công ngay cả khi Relay chưa bật", state.isSharing)
+            assertNull("Không được báo lỗi khi LAN khả dụng và Relay tắt", state.errorMessage)
+            assertNull("Không được gán errorResId khi LAN khả dụng và Relay tắt", state.errorResId)
+            assertEquals(com.filetransfer.app.domain.model.TransferChannel.DIRECT_LAN, state.qrPayload?.channel)
+            assertEquals("", state.qrPayload?.relayUrl)
+            vm.stopSharingSession().join()
+        } finally {
+            com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = ""
+        }
+    }
+
+    @Test
+    fun testStartSharingSession_whenCellularAndRelayUnavailable_doesNotShowBindError() = runBlocking {
+        val cellularMonitor = object : com.filetransfer.app.core.platform.network.INetworkMonitor {
+            private val _state = kotlinx.coroutines.flow.MutableStateFlow(
+                com.filetransfer.app.core.platform.network.NetworkState(
+                    type = com.filetransfer.app.core.platform.network.NetworkType.CELLULAR,
+                    isConnected = true,
+                    isMetered = true,
+                    hasInternetCapability = true
+                )
+            )
+            override val networkState = _state
+            override fun getCurrentNetworkType() = _state.value.type
+            override fun getCurrentNetworkState() = _state.value
+            override fun isOnline() = true
+            override fun startMonitoring() {}
+            override fun stopMonitoring() {}
+        }
+        com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = "127.0.0.1:1"
+        try {
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+                relayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine(),
+                networkMonitor = cellularMonitor,
+                customScope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            val file = createSampleFile("cellular_no_relay.bin", 512)
+            vm.onFilesSelected(listOf(file))
+            vm.startSharingSession(senderIp = "169.254.1.1").join()
+
+            val state = vm.uiState.value
+            assertFalse(state.isSharing)
+            assertNull("Không được gán err_0x203_bind_error khi chỉ thiếu Wi-Fi/Relay", state.errorResId)
+            assertNotNull(state.errorMessage)
+            assertTrue(
+                "Thông báo phải phân biệt mạng di động / Wi-Fi / Relay: ${state.errorMessage}",
+                state.errorMessage!!.contains("mạng di động", ignoreCase = true) ||
+                    state.errorMessage!!.contains("máy ảo", ignoreCase = true)
+            )
+        } finally {
+            com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = ""
+        }
+    }
+
+    @Test
+    fun testStartSharingSession_propagatesConfiguredMaxReceiversToRepository() = runBlocking {
+        val fakePrefs = object : com.filetransfer.app.core.platform.preference.IAppPreferencesManager {
+            override val themeMode = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.core.platform.preference.ThemeMode.SYSTEM)
+            override val requireBiometricForOpen = kotlinx.coroutines.flow.MutableStateFlow(false)
+            override val maxSessionReceivers = kotlinx.coroutines.flow.MutableStateFlow(3)
+            override val allowScreenshots = kotlinx.coroutines.flow.MutableStateFlow(false)
+            override fun setThemeMode(mode: com.filetransfer.app.core.platform.preference.ThemeMode) {}
+            override fun setRequireBiometricForOpen(required: Boolean) {}
+            override fun setMaxSessionReceivers(count: Int) {}
+            override fun setAllowScreenshots(allow: Boolean) {}
+        }
+
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            preferencesManager = fakePrefs,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+        val file = createSampleFile("limit3.bin", 512)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.30", senderPort = 8889).join()
+
+        val saved = transferRepository.getSessionById(vm.uiState.value.sessionId)
+        assertEquals(3, saved?.maxReceivers)
+        vm.stopSharingSession().join()
+    }
 }

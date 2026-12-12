@@ -4,8 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
-import com.filetransfer.app.core.platform.network.NetworkAddressHelper
+import com.filetransfer.app.core.platform.network.INetworkMonitor
 import com.filetransfer.app.core.platform.network.NetworkConfig
+import com.filetransfer.app.core.platform.network.NetworkType
 import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.lan.AdmissionResult
@@ -43,6 +44,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +72,7 @@ class SenderViewModel(
     private val transferRepository: ITransferRepository? = null,
     private val preferencesManager: com.filetransfer.app.core.platform.preference.IAppPreferencesManager? = null,
     private val stopSharingSessionUseCase: StopSharingSessionUseCase? = null,
+    private val networkMonitor: INetworkMonitor? = null,
     private val customScope: CoroutineScope? = null
 ) : ViewModel() {
 
@@ -110,6 +113,7 @@ class SenderViewModel(
     private val lastReceiverProgressTime = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
     private val stagedCacheFiles = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cleanupMutex = Mutex()
+    private val approvalMutex = Mutex()
     @Volatile
     private var outgoingSharesDir: File? = null
     private var activePreparedFile: File? = null
@@ -323,30 +327,37 @@ class SenderViewModel(
                 }
             }
 
-            if (isEmulator && NetworkConfig.detectedHostLanIp.isBlank()) {
-                NetworkConfig.autoDetectRelayHostFromEmulator()
+            val relayProbeDeferred = if (relayEngine != null) {
+                async(Dispatchers.IO) {
+                    if (isEmulator && NetworkConfig.detectedHostLanIp.isBlank()) {
+                        NetworkConfig.autoDetectRelayHostFromEmulator()
+                    }
+                    val candidates = NetworkConfig.resolveRelayCandidatesWithDiscovery()
+                    relayEngine.selectAvailableRelay(candidates)
+                }
+            } else {
+                null
             }
 
-            // Tự động lấy IP Wi-Fi thực tế của thiết bị (hoặc IP Wi-Fi host máy tính nếu là máy ảo)
+            // Tự động lấy IPv4 LAN thực tế của thiết bị (Wi-Fi / Hotspot / Ethernet)
             val fallbackIp = NetworkConfig.DEFAULT_FALLBACK_IP
             val explicitSenderIp = senderIp?.trim()?.takeIf { it.isNotBlank() && it != fallbackIp }
             val explicitLanHost = NetworkConfig.DEFAULT_LAN_HOST.trim().takeIf {
                 NetworkConfig.isUsableLanAdvertisedHost(it)
             }
+            val localLanIp = if (explicitSenderIp == null && (!isEmulator || explicitLanHost == null)) {
+                NetworkConfig.getLocalIpv4Address()
+            } else {
+                null
+            }
+            val verifiedSenderRelayUrl = relayProbeDeferred?.await()
             val resolvedIp = when {
                 explicitSenderIp != null -> explicitSenderIp
                 isEmulator && explicitLanHost != null -> explicitLanHost
                 isEmulator && NetworkConfig.detectedHostLanIp.isNotBlank() -> NetworkConfig.detectedHostLanIp
-                else -> NetworkAddressHelper.getLocalIpv4Address() ?: fallbackIp
+                else -> localLanIp ?: fallbackIp
             }
 
-            // Kiểm chứng Relay khả dụng thực tế (WebSocket ATTACH_STREAM) trước khi sinh mã QR
-            val verifiedSenderRelayUrl = if (relayEngine != null) {
-                val candidates = NetworkConfig.getRelayCandidateUrls()
-                relayEngine.selectAvailableRelay(candidates)
-            } else {
-                null
-            }
             val relayAvailable = verifiedSenderRelayUrl != null
             val relayQrUrl = if (verifiedSenderRelayUrl != null) {
                 NetworkConfig.resolveQrRelayUrl(verifiedSenderRelayUrl)
@@ -365,16 +376,22 @@ class SenderViewModel(
                 primaryChannel == TransferChannel.DIRECT_LAN &&
                 !lanEndpointUsable
             ) {
-                val errMsg = if (isEmulator && !relayAvailable) {
-                    "Máy ảo không có máy chủ Relay khả dụng để máy thật kết nối ($resolvedIp). Vui lòng bật Relay Server hoặc cấu hình LAN_HOST."
-                } else {
-                    "Không có địa chỉ LAN hợp lệ để thiết bị nhận kết nối tới máy gửi ($resolvedIp)."
+                val netState = networkMonitor?.getCurrentNetworkState()
+                val errMsg = when {
+                    isEmulator ->
+                        "Đang chạy trên máy ảo Android ($resolvedIp). Thiết bị khác không thể kết nối trực tiếp vào IP máy ảo khi chưa bật Relay Server hoặc cấu hình LAN_HOST."
+                    netState?.type == NetworkType.CELLULAR ->
+                        "Thiết bị đang dùng mạng di động (chưa có Wi-Fi/Điểm phát sóng để gửi trực tiếp) và kết nối qua máy chủ trung chuyển chưa sẵn sàng. Hãy bật Wi-Fi/Điểm phát sóng hoặc thử lại sau."
+                    netState != null && !netState.isConnected ->
+                        "Thiết bị chưa kết nối mạng. Hãy bật Wi-Fi hoặc Điểm phát sóng để chia sẻ trực tiếp."
+                    else ->
+                        "Chưa tìm thấy mạng Wi-Fi hoặc Điểm phát sóng để gửi trực tiếp. Hãy kết nối Wi-Fi/Điểm phát sóng rồi thử lại."
                 }
                 _uiState.update {
                     it.copy(
                         isPreparingSession = false,
                         isSharing = false,
-                        errorResId = R.string.err_0x203_bind_error,
+                        errorResId = null,
                         errorMessage = errMsg
                     )
                 }
@@ -396,7 +413,8 @@ class SenderViewModel(
                     approvalMode = _uiState.value.approvalMode,
                     channel = primaryChannel,
                     relayUrl = relayQrUrl,
-                    ttlSeconds = _uiState.value.selectedTtlSeconds
+                    ttlSeconds = _uiState.value.selectedTtlSeconds,
+                    maxReceivers = sessionMaxReceivers
                 )
 
                 val sessionData = result.getOrThrow()
@@ -649,7 +667,8 @@ class SenderViewModel(
             )
 
             try {
-                while (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getOccupiedCount() ?: 0) > 0)) {
+                var consecutiveRelayErrors = 0
+                while (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getInFlightCount() ?: 0) > 0)) {
                     val completedSlots = activeSessionRegistry?.getCompletedCount() ?: 0
                     if (completedSlots >= _uiState.value.maxReceivers) {
                         lanEngine?.cancel()
@@ -670,22 +689,16 @@ class SenderViewModel(
                             peerTicketHash = peerTicketHash,
                             callback = object : TransferProgressCallback {
                                 override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
-                                    val peer = currentRelayPeer
-                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
-                                        ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
+                                    val peer = currentRelayPeer ?: return
                                     onReceiverProgress(peer, bytesTransferred, totalBytes, speedBytesPerSec)
                                 }
                                 override fun onCompleted(transferId: String, finalSha256: String) {
-                                    val peer = currentRelayPeer
-                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
-                                        ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
+                                    val peer = currentRelayPeer ?: return
                                     activeSessionRegistry?.markCompleted(peer.fingerprint)
                                     onReceiverCompleted(peer)
                                 }
                                 override fun onError(errorCode: String, message: String) {
-                                    val peer = currentRelayPeer
-                                        ?: _uiState.value.connectedDevices.firstOrNull { it.fingerprint.isNotBlank() }
-                                        ?: DeviceProfile(manufacturer = "Relay", model = "Receiver", fingerprint = "relay_peer")
+                                    val peer = currentRelayPeer ?: return
                                     activeSessionRegistry?.markFailed(peer.fingerprint)
                                     val friendlyErr = if (errorCode == ErrorCode.ERR_DEVICE_REJECTED) {
                                         "Đã từ chối thiết bị nhận"
@@ -721,11 +734,15 @@ class SenderViewModel(
                                 }
                             },
                             onPeerConnected = { peerProfile ->
+                                consecutiveRelayErrors = 0
                                 currentRelayPeer = peerProfile
                                 activeRelayPeerFingerprint = peerProfile.fingerprint
+                                _uiState.update { it.copy(isRelayAvailable = true, relayDiagnosticNote = null) }
                                 onDeviceConnectionRequested(peerProfile)
                             }
                         )
+                        consecutiveRelayErrors = 0
+                        _uiState.update { it.copy(isRelayAvailable = true, relayDiagnosticNote = null) }
                         val totalDone = activeSessionRegistry?.getCompletedCount() ?: 0
                         if (totalDone >= _uiState.value.maxReceivers) {
                             lanEngine?.cancel()
@@ -750,17 +767,26 @@ class SenderViewModel(
                                 e.message?.contains("0x105") == true ||
                                 e.message?.contains("đã đầy", ignoreCase = true) == true
                         if (!isRejection && !isSessionFull && _uiState.value.isSharing) {
+                            consecutiveRelayErrors++
                             _uiState.update {
                                 it.copy(isRelayAvailable = false, relayDiagnosticNote = e.message)
                             }
+                        } else {
+                            consecutiveRelayErrors = 0
                         }
                     } finally {
                         activeRelayPeerFingerprint = null
                         try { raf?.close() } catch (_: Exception) {}
                     }
 
-                    if (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getOccupiedCount() ?: 0) > 0)) {
-                        delay(500L)
+                    if (isActive && _uiState.value.isSharing && (_uiState.value.remainingTtlSeconds > 0 || (activeSessionRegistry?.getInFlightCount() ?: 0) > 0)) {
+                        val backoffMs = when {
+                            consecutiveRelayErrors == 0 -> 500L
+                            consecutiveRelayErrors == 1 -> 1000L
+                            consecutiveRelayErrors == 2 -> 2500L
+                            else -> 5000L
+                        }
+                        delay(backoffMs)
                     }
                 }
             } finally {
@@ -770,7 +796,7 @@ class SenderViewModel(
     }
 
     /**
-     * Xử lý phê duyệt thiết bị (Auto Accept hoặc Manual Dialog có Session Cache chống lặp).
+     * Xử lý phê duyệt thiết bị (Auto Accept hoặc Manual Dialog có Session Cache & Mutex tuần tự hóa 1-N).
      */
     private suspend fun handleDeviceApproval(peerProfile: DeviceProfile): Boolean {
         if (approvedPeerFingerprints.contains(peerProfile.fingerprint)) {
@@ -785,23 +811,36 @@ class SenderViewModel(
             return true
         }
 
-        // Tránh trùng lặp khi cả LAN và Relay cùng kích hoạt phê duyệt cho cùng một thiết bị
-        val currentPending = _uiState.value.pendingApprovalDevice
-        val existingDeferred = pendingApprovalDeferred
-        if (currentPending?.fingerprint == peerProfile.fingerprint && existingDeferred != null) {
-            return existingDeferred.await()
-        }
+        return approvalMutex.withLock {
+            if (approvedPeerFingerprints.contains(peerProfile.fingerprint)) {
+                return@withLock true
+            }
+            if (rejectedPeerFingerprints.contains(peerProfile.fingerprint)) {
+                return@withLock false
+            }
+            if (_uiState.value.approvalMode == ApprovalMode.AUTO_ACCEPT) {
+                approvedPeerFingerprints.add(peerProfile.fingerprint)
+                onDeviceConnectionRequested(peerProfile)
+                return@withLock true
+            }
 
-        val deferred = CompletableDeferred<Boolean>()
-        pendingApprovalDeferred = deferred
-        _uiState.update { it.copy(pendingApprovalDevice = peerProfile) }
-        val approved = deferred.await()
-        if (approved) {
-            approvedPeerFingerprints.add(peerProfile.fingerprint)
-        } else {
-            rejectedPeerFingerprints.add(peerProfile.fingerprint)
+            val deferred = CompletableDeferred<Boolean>()
+            pendingApprovalDeferred = deferred
+            _uiState.update { it.copy(pendingApprovalDevice = peerProfile) }
+            val approved = try {
+                deferred.await()
+            } finally {
+                if (pendingApprovalDeferred === deferred) {
+                    pendingApprovalDeferred = null
+                }
+            }
+            if (approved) {
+                approvedPeerFingerprints.add(peerProfile.fingerprint)
+            } else {
+                rejectedPeerFingerprints.add(peerProfile.fingerprint)
+            }
+            approved
         }
-        return approved
     }
 
     /**
@@ -826,36 +865,38 @@ class SenderViewModel(
                     )
                 }
 
-                val occupiedReceivers = activeSessionRegistry?.getOccupiedCount() ?: 0
-                val sId = _uiState.value.sessionId
-
-                // Chỉ đóng phiên khi KHÔNG còn bất kỳ thiết bị nào chiếm chỗ (WAITING_APPROVAL, TRANSFERRING, DISCONNECTED)
-                if (occupiedReceivers == 0) {
-                    if (sId.isNotBlank()) {
-                        scope.launch {
-                            if (stopSharingSessionUseCase != null) {
-                                stopSharingSessionUseCase(sId, isExpired = true)
-                            } else if (transferRepository != null) {
-                                val stopUseCase = StopSharingSessionUseCase(transferRepository)
-                                stopUseCase(sId, isExpired = true)
-                            }
-                        }
-                    }
-                    serverJob?.cancel()
-                    serverJob = null
-                    relayJob?.cancel()
-                    relayJob = null
-                    scope.launch(Dispatchers.IO) {
-                        lanEngine?.cancel()
-                        relayEngine?.cancel()
-                    }
-                    try {
-                        serviceLauncher?.stopService()
-                    } catch (_: Exception) {}
-                    _uiState.update { it.copy(isSharing = false) }
+                val inFlightReceivers = activeSessionRegistry?.getInFlightCount() ?: 0
+                // Chỉ đóng phiên khi KHÔNG còn thiết bị nào đang chờ duyệt / đang tải / tạm mất kết nối chờ resume
+                if (inFlightReceivers == 0) {
+                    finalizeBackgroundSharingSession(isExpired = true)
                 }
-                // Nếu đang có thiết bị kết nối/tải dở (activeReceivers > 0),
-                // máy đó vẫn tiếp tục tải đến 100%, khi hoàn tất onReceiverCompleted sẽ tự đóng phiên.
+            }
+        }
+    }
+
+    private fun finalizeBackgroundSharingSession(isExpired: Boolean) {
+        val sId = _uiState.value.sessionId
+        ttlTimerJob?.cancel()
+        ttlTimerJob = null
+        serverJob?.cancel()
+        serverJob = null
+        relayJob?.cancel()
+        relayJob = null
+        pendingApprovalDeferred?.complete(false)
+        pendingApprovalDeferred = null
+        _uiState.update { it.copy(isSharing = false, pendingApprovalDevice = null) }
+        try {
+            serviceLauncher?.stopService()
+        } catch (_: Exception) {}
+        scope.launch(Dispatchers.IO) {
+            lanEngine?.cancel()
+            relayEngine?.cancel()
+            if (sId.isNotBlank()) {
+                if (stopSharingSessionUseCase != null) {
+                    stopSharingSessionUseCase(sId, isExpired = isExpired)
+                } else if (transferRepository != null) {
+                    StopSharingSessionUseCase(transferRepository)(sId, isExpired = isExpired)
+                }
             }
         }
     }
@@ -872,10 +913,11 @@ class SenderViewModel(
                 updatedList.add(device)
             }
             val updatedMap = _uiState.value.receiverProgressMap.toMutableMap()
-            if (!updatedMap.containsKey(device.fingerprint)) {
+            val existing = updatedMap[device.fingerprint]
+            if (existing == null || existing.status == ReceiverTransferStatus.FAILED) {
                 updatedMap[device.fingerprint] = ReceiverProgressInfo(
                     device = device,
-                    bytesTransferred = 0L,
+                    bytesTransferred = existing?.bytesTransferred ?: 0L,
                     totalBytes = _uiState.value.totalBytes,
                     status = ReceiverTransferStatus.CONNECTING
                 )
@@ -908,10 +950,11 @@ class SenderViewModel(
                 updatedList.add(device)
             }
             val updatedMap = _uiState.value.receiverProgressMap.toMutableMap()
-            if (!updatedMap.containsKey(device.fingerprint)) {
+            val existing = updatedMap[device.fingerprint]
+            if (existing == null || existing.status == ReceiverTransferStatus.FAILED) {
                 updatedMap[device.fingerprint] = ReceiverProgressInfo(
                     device = device,
-                    bytesTransferred = 0L,
+                    bytesTransferred = existing?.bytesTransferred ?: 0L,
                     totalBytes = _uiState.value.totalBytes,
                     status = ReceiverTransferStatus.CONNECTING
                 )
@@ -1069,10 +1112,13 @@ class SenderViewModel(
             current.copy(receiverProgressMap = updatedMap)
         }
 
-        // Nếu mã QR đã hết hạn hiệu lực và không còn thiết bị nào đang tải dở, tự động đóng phiên
-        val activeCount = activeSessionRegistry?.getActiveCount() ?: 0
-        if (_uiState.value.isQrExpired && activeCount <= 0) {
-            stopSharingSession()
+        // Nếu đã đạt giới hạn thiết bị nhận tối đa hoặc mã QR đã hết hạn và không còn máy đang tải, đóng nền an toàn
+        val completedCount = activeSessionRegistry?.getCompletedCount() ?: 0
+        val inFlightCount = activeSessionRegistry?.getInFlightCount() ?: 0
+        if ((completedCount >= _uiState.value.maxReceivers && inFlightCount == 0) ||
+            (_uiState.value.isQrExpired && inFlightCount == 0)
+        ) {
+            finalizeBackgroundSharingSession(isExpired = _uiState.value.isQrExpired && completedCount < _uiState.value.maxReceivers)
         }
     }
 
@@ -1094,9 +1140,9 @@ class SenderViewModel(
         }
 
         // Nếu mã QR đã hết hạn hiệu lực và không còn thiết bị nào đang tải dở, tự động đóng phiên
-        val activeCount = activeSessionRegistry?.getActiveCount() ?: 0
-        if (_uiState.value.isQrExpired && activeCount <= 0) {
-            stopSharingSession()
+        val inFlightCount = activeSessionRegistry?.getInFlightCount() ?: 0
+        if (_uiState.value.isQrExpired && inFlightCount == 0) {
+            finalizeBackgroundSharingSession(isExpired = true)
         }
     }
 

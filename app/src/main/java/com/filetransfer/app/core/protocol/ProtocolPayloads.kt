@@ -18,11 +18,7 @@ data class ConnectRequestPayload(
     val deviceModel: String,
     val deviceManufacturer: String,
     val deviceFingerprint: String,
-    val clientNonce: String,
-    val clientPublicKey: String = "",
-    val authSignature: String = "",
-    val e2ePublicKeyHex: String = "",
-    val e2eNonceHex: String = ""
+    val clientNonce: String
 ) {
     fun toBytes(): ByteArray {
         val json = JSONObject().apply {
@@ -31,18 +27,6 @@ data class ConnectRequestPayload(
             put("deviceManufacturer", deviceManufacturer)
             put("deviceFingerprint", deviceFingerprint)
             put("clientNonce", clientNonce)
-            if (clientPublicKey.isNotBlank()) {
-                put("clientPublicKey", clientPublicKey)
-            }
-            if (authSignature.isNotBlank()) {
-                put("authSignature", authSignature)
-            }
-            if (e2ePublicKeyHex.isNotBlank()) {
-                put("e2ePublicKeyHex", e2ePublicKeyHex)
-            }
-            if (e2eNonceHex.isNotBlank()) {
-                put("e2eNonceHex", e2eNonceHex)
-            }
         }
         return json.toString().toByteArray(Charsets.UTF_8)
     }
@@ -55,11 +39,7 @@ data class ConnectRequestPayload(
                 deviceModel = json.optString("deviceModel", "Unknown Model"),
                 deviceManufacturer = json.optString("deviceManufacturer", "Unknown Manufacturer"),
                 deviceFingerprint = json.optString("deviceFingerprint", ""),
-                clientNonce = json.optString("clientNonce", ""),
-                clientPublicKey = json.optString("clientPublicKey", ""),
-                authSignature = json.optString("authSignature", ""),
-                e2ePublicKeyHex = json.optString("e2ePublicKeyHex", ""),
-                e2eNonceHex = json.optString("e2eNonceHex", "")
+                clientNonce = json.optString("clientNonce", "")
             )
         }
     }
@@ -121,12 +101,26 @@ data class ConnectAcceptedPayload(
     val status: String, // "APPROVED" | "REJECTED"
     val rejectionReason: String? = null,
     val reasonCode: String? = null, // e.g. "0x105" for ERR_SESSION_FULL
-    val transferType: String = "SINGLE_FILE", // "SINGLE_FILE" | "BATCH_FILES" | "FOLDER_ZIP"
-    val manifest: List<ManifestItemPayload> = emptyList(),
-    val e2ePublicKeyHex: String = "",
-    val e2eNonceHex: String = ""
+    val transferType: String = "SINGLE_FILE", // "SINGLE_FILE" | "BATCH_FILES"
+    val manifest: List<ManifestItemPayload> = emptyList()
 ) {
     val isApproved: Boolean get() = status.equals("APPROVED", ignoreCase = true)
+
+    /** Chuẩn hóa danh mục tệp đã giải mã thành JSON lưu DB lịch sử phiên nhận. */
+    fun toManifestJson(): String {
+        val entries = if (
+            (transferType == "BATCH_FILES" || transferType == "FOLDER_ZIP") &&
+            manifest.size > 1 &&
+            manifest.first().relativePath.endsWith(".zip", ignoreCase = true)
+        ) {
+            manifest.drop(1)
+        } else {
+            manifest
+        }
+        return JSONArray().apply {
+            entries.forEach { put(it.toJson()) }
+        }.toString()
+    }
 
     fun toBytes(): ByteArray {
         val json = JSONObject().apply {
@@ -141,12 +135,6 @@ data class ConnectAcceptedPayload(
             val manifestArray = JSONArray()
             manifest.forEach { manifestArray.put(it.toJson()) }
             put("manifest", manifestArray)
-            if (e2ePublicKeyHex.isNotBlank()) {
-                put("e2ePublicKeyHex", e2ePublicKeyHex)
-            }
-            if (e2eNonceHex.isNotBlank()) {
-                put("e2eNonceHex", e2eNonceHex)
-            }
         }
         return json.toString().toByteArray(Charsets.UTF_8)
     }
@@ -173,9 +161,7 @@ data class ConnectAcceptedPayload(
                     json.getString("reasonCode")
                 } else null,
                 transferType = json.optString("transferType", "SINGLE_FILE"),
-                manifest = manifestList,
-                e2ePublicKeyHex = json.optString("e2ePublicKeyHex", ""),
-                e2eNonceHex = json.optString("e2eNonceHex", "")
+                manifest = manifestList
             )
         }
     }

@@ -332,7 +332,18 @@ fun AppSettingsDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                listOf(1, 2, 3, 5, 8).forEach { count ->
+                                val receiverLimitOptions = remember {
+                                    listOf(
+                                        1,
+                                        2,
+                                        3,
+                                        com.filetransfer.app.core.constant.AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
+                                        com.filetransfer.app.core.constant.AppConstants.Buffer.MAX_SUPPORTED_SESSION_RECEIVERS
+                                    ).distinct().sorted().filter {
+                                        it <= com.filetransfer.app.core.constant.AppConstants.Buffer.MAX_SUPPORTED_SESSION_RECEIVERS
+                                    }
+                                }
+                                receiverLimitOptions.forEach { count ->
                                     val isSelected = currentMaxReceivers == count
                                     Surface(
                                         modifier = Modifier
@@ -446,7 +457,9 @@ fun AppSettingsDialog(
                                         devStatusMsg = null
                                     },
                                     label = { Text("Custom Relay Host / URL") },
-                                    placeholder = { Text("vd: https://*.trycloudflare.com hoặc IP:8080") },
+                                    placeholder = {
+                                        Text("vd: https://*.trycloudflare.com hoặc IP:${com.filetransfer.app.core.constant.AppConstants.Network.DEFAULT_RELAY_PORT}")
+                                    },
                                     singleLine = false,
                                     maxLines = 2,
                                     trailingIcon = {

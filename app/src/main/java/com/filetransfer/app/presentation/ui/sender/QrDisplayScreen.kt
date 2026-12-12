@@ -114,7 +114,7 @@ fun QrDisplayScreen(
         )
     }
 
-    // Đã bỏ hộp thoại chặn SAS (ADR-11 [11D]); kênh Relay sử dụng TLS 1.3 Pinning + OOB secret + ECDSA PoP
+    // Đã bỏ hộp thoại chặn SAS (ADR-11 [11D]); kênh Relay sử dụng TLS mTLS + QR Certificate Pinning
 
     if (showStopConfirmDialog) {
         AlertDialog(
@@ -186,9 +186,10 @@ fun QrDisplayScreen(
                         val st = uiState.receiverProgressMap[dev.fingerprint]?.status
                         st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.CONNECTING
                     }
-                    val allCompleted = uiState.connectedDevices.isNotEmpty() && uiState.connectedDevices.all { dev ->
+                    val completedCount = uiState.connectedDevices.count { dev ->
                         uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.COMPLETED
                     }
+                    val allCompleted = uiState.maxReceivers > 0 && completedCount >= uiState.maxReceivers && !hasActiveReceivers
 
                     if (uiState.isQrExpired && !hasActiveReceivers) {
                         Button(
@@ -285,8 +286,8 @@ fun QrDisplayScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             val activeError = uiState.errorResId?.let { resId ->
-                if (resId == R.string.err_unknown) {
-                    stringResource(resId, uiState.errorMessage ?: "")
+                if (resId == R.string.err_unknown && !uiState.errorMessage.isNullOrBlank()) {
+                    uiState.errorMessage
                 } else {
                     stringResource(resId)
                 }

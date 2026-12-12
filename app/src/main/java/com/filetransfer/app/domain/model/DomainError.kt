@@ -80,7 +80,7 @@ sealed class DomainError(
     object ServerBindError : DomainError(
         code = ErrorCode.ERR_SERVER_BIND_ERROR,
         technicalMessage = "Failed to bind ServerSocket to listening port",
-        severity = AuditSeverity.SECURITY_ALERT
+        severity = AuditSeverity.ERROR
     )
 
     // =========================================================================
@@ -100,7 +100,7 @@ sealed class DomainError(
 
     object RelayChannelBusy : DomainError(
         code = ErrorCode.ERR_RELAY_CHANNEL_BUSY,
-        technicalMessage = "Relay channel is currently busy serving another device (1-1 preview mode)",
+        technicalMessage = "Relay channel is currently busy serving another receiver",
         severity = AuditSeverity.WARNING
     )
 

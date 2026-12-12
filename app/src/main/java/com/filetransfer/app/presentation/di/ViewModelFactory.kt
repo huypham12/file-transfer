@@ -124,7 +124,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             biometricAuthManager = biometricAuthManager,
             serviceLauncher = serviceLauncher,
             transferRepository = transferRepo,
-            preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context)
+            preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context),
+            networkMonitor = networkMonitor
         )
     }
 

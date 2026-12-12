@@ -205,8 +205,8 @@ fun SenderHomeScreen(
         modifier = modifier
     ) { paddingValues ->
         val activeError = uiState.errorResId?.let { resId ->
-            if (resId == R.string.err_unknown) {
-                stringResource(resId, uiState.errorMessage ?: "")
+            if (resId == R.string.err_unknown && !uiState.errorMessage.isNullOrBlank()) {
+                uiState.errorMessage
             } else {
                 stringResource(resId)
             }

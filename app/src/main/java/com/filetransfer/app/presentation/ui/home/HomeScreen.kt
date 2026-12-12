@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,7 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.filetransfer.app.R
+import com.filetransfer.app.core.platform.network.AndroidNetworkMonitor
 import com.filetransfer.app.core.platform.network.NetworkConfig
+import com.filetransfer.app.core.platform.network.NetworkType
 import com.filetransfer.app.core.platform.share.ShareCodeHelper
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.presentation.ui.components.AppSettingsDialog
@@ -434,10 +437,63 @@ fun HomeScreen(
     }
 }
 
+private data class NetworkStatusDisplay(
+    val icon: ImageVector,
+    val tint: androidx.compose.ui.graphics.Color,
+    val title: String,
+    val subtitle: String
+)
+
 @Composable
 private fun NetworkStatusCard() {
-    val localIp = remember { NetworkConfig.getLocalIpv4Address() }
-    val isConnected = !localIp.isNullOrBlank()
+    val context = LocalContext.current
+    val networkMonitor = remember(context) { AndroidNetworkMonitor(context.applicationContext ?: context) }
+    DisposableEffect(networkMonitor) {
+        networkMonitor.startMonitoring()
+        onDispose { networkMonitor.stopMonitoring() }
+    }
+    val networkState by networkMonitor.networkState.collectAsState()
+    val localIp = remember(networkState) { NetworkConfig.getLocalIpv4Address() }
+    val isEmulator = remember { NetworkConfig.isEmulator() }
+    val hasExplicitLanHost = remember { NetworkConfig.isUsableLanAdvertisedHost(NetworkConfig.DEFAULT_LAN_HOST) }
+    val hasUsableLan = !localIp.isNullOrBlank() &&
+        NetworkConfig.isUsableLanAdvertisedHost(localIp) &&
+        (!isEmulator || hasExplicitLanHost)
+    val isCellularOnly = !hasUsableLan && networkState.type == NetworkType.CELLULAR && networkState.isConnected
+    val isEmulatorNat = !hasUsableLan && isEmulator && networkState.isConnected
+
+    val display = when {
+        hasUsableLan -> NetworkStatusDisplay(
+            icon = Icons.Default.Lan,
+            tint = MaterialTheme.colorScheme.primary,
+            title = "Sẵn sàng gửi trực tiếp qua Wi-Fi",
+            subtitle = "Hai thiết bị cùng Wi-Fi hoặc Điểm phát sóng có thể gửi nhận trực tiếp, không cần Relay."
+        )
+        isEmulatorNat -> NetworkStatusDisplay(
+            icon = Icons.Default.Wifi,
+            tint = MaterialTheme.colorScheme.tertiary,
+            title = "Máy ảo Android (NAT nội bộ)",
+            subtitle = "Có thể nhận trực tiếp từ máy cùng Wi-Fi, hoặc bật Relay Server khi cần phát tệp từ máy ảo."
+        )
+        isCellularOnly -> NetworkStatusDisplay(
+            icon = Icons.Default.Wifi,
+            tint = MaterialTheme.colorScheme.tertiary,
+            title = "Đang dùng mạng di động (Internet)",
+            subtitle = "Bật Wi-Fi để gửi trực tiếp nội bộ, hoặc chia sẻ qua máy chủ Relay khi khả dụng."
+        )
+        networkState.isConnected -> NetworkStatusDisplay(
+            icon = Icons.Default.Wifi,
+            tint = MaterialTheme.colorScheme.primary,
+            title = "Đã kết nối mạng",
+            subtitle = "Bật Wi-Fi hoặc Điểm phát sóng để gửi trực tiếp giữa hai thiết bị."
+        )
+        else -> NetworkStatusDisplay(
+            icon = Icons.Default.WifiOff,
+            tint = MaterialTheme.colorScheme.error,
+            title = "Chưa có kết nối mạng",
+            subtitle = "Kết nối Wi-Fi hoặc Điểm phát sóng để gửi trực tiếp, hoặc bật mạng để dùng Relay."
+        )
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -454,13 +510,13 @@ private fun NetworkStatusCard() {
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = (if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error).copy(alpha = 0.15f),
+                color = display.tint.copy(alpha = 0.15f),
                 modifier = Modifier.size(42.dp)
             ) {
                 Icon(
-                    imageVector = if (isConnected) Icons.Default.Lan else Icons.Default.WifiOff,
-                    contentDescription = if (isConnected) "Kết nối Wi-Fi" else "Chưa kết nối Wi-Fi",
-                    tint = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    imageVector = display.icon,
+                    contentDescription = display.title,
+                    tint = display.tint,
                     modifier = Modifier
                         .padding(10.dp)
                         .size(22.dp)
@@ -469,16 +525,12 @@ private fun NetworkStatusCard() {
             Spacer(modifier = Modifier.width(14.dp))
             Column {
                 Text(
-                    text = if (isConnected) "Có kết nối mạng" else "Chưa tìm thấy mạng để gửi trực tiếp",
+                    text = display.title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (isConnected) {
-                        "Kết nối hai thiết bị với cùng Wi-Fi để gửi trực tiếp."
-                    } else {
-                        "Kết nối hai thiết bị với cùng Wi-Fi để gửi trực tiếp. Có thể gửi qua Internet nếu dịch vụ hỗ trợ kết nối."
-                    },
+                    text = display.subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

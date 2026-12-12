@@ -222,7 +222,10 @@ class ReceiverRegistry(
         if (generation != null && generation < slot.connectionGeneration) {
             return@synchronized
         }
-        if (slot.status != ReceiverSlotStatus.COMPLETED && slot.status != ReceiverSlotStatus.REVOKED) {
+        if (slot.status != ReceiverSlotStatus.COMPLETED &&
+            slot.status != ReceiverSlotStatus.REVOKED &&
+            slot.status != ReceiverSlotStatus.FAILED
+        ) {
             slot.status = ReceiverSlotStatus.DISCONNECTED
         }
         try {
@@ -284,6 +287,18 @@ class ReceiverRegistry(
 
     fun getActiveCount(): Int = synchronized(lock) {
         slots.values.count { it.status == ReceiverSlotStatus.ACTIVE }
+    }
+
+    /**
+     * Số thiết bị đang chiếm luồng xử lý hoặc chờ kết nối lại
+     * (PENDING, ACTIVE, DISCONNECTED) — không tính các slot đã kết thúc (COMPLETED, FAILED).
+     */
+    fun getInFlightCount(): Int = synchronized(lock) {
+        slots.values.count {
+            it.status == ReceiverSlotStatus.PENDING ||
+                it.status == ReceiverSlotStatus.ACTIVE ||
+                it.status == ReceiverSlotStatus.DISCONNECTED
+        }
     }
 
     /**

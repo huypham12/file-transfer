@@ -789,4 +789,113 @@ class LanTransferIntegrationTest {
             receiverResult.exceptionOrNull()?.message?.contains(com.filetransfer.app.domain.model.ErrorCode.ERR_CRYPTO_TAMPERED) == true
         )
     }
+
+    @Test
+    fun testConnectReceiverReportsOnErrorWhenServerClosesAfterTcpConnect() = runBlocking {
+        val targetDir = tempFolder.newFolder("received_eof")
+        val port = TlsSocketFactory.findAvailablePort()
+        val serverSocket = java.net.ServerSocket(port)
+        val serverJob = launch(Dispatchers.IO) {
+            runCatching {
+                serverSocket.accept().use { client ->
+                    // Đóng ngay sau khi TCP connect thành công (trước TLS ServerHello)
+                    client.close()
+                }
+            }
+        }
+
+        val senderKeyMgr = com.filetransfer.app.core.security.keystore.SoftwareKeyManager().apply {
+            generateDeviceKeyPair()
+        }
+        val expectedFp = senderKeyMgr.getDeviceCertificateSha256()!!
+        val reportedErrors = mutableListOf<Pair<String, String>>()
+
+        val receiverEngine = LanTransferEngine()
+        val result = receiverEngine.connectReceiver(
+            host = "127.0.0.1",
+            port = port,
+            sessionToken = "token-eof-test",
+            sessionId = "session-eof-test",
+            targetDirectory = targetDir,
+            expectedSenderCertSha256 = expectedFp,
+            callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                override fun onCompleted(transferId: String, finalSha256: String) {}
+                override fun onError(errorCode: String, message: String) {
+                    reportedErrors.add(errorCode to message)
+                }
+                override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {}
+            }
+        )
+
+        runCatching { serverSocket.close() }
+        serverJob.join()
+
+        assertTrue("Phải thất bại khi server đóng kết nối lúc TLS handshake", result.isFailure)
+        assertTrue("callback.onError phải được gọi thay vì nuốt lỗi trên UI", reportedErrors.isNotEmpty())
+        assertTrue("Thông báo lỗi gửi lên UI không được rỗng", reportedErrors.first().second.isNotBlank())
+    }
+
+    @Test
+    fun testConnectReceiverHandlesErrorAlertBeforeConnectAccepted() = runBlocking {
+        val targetDir = tempFolder.newFolder("received_alert")
+        val port = TlsSocketFactory.findAvailablePort()
+        val serverKeyMgr = com.filetransfer.app.core.security.keystore.SoftwareKeyManager().apply {
+            generateDeviceKeyPair()
+        }
+        val serverSslContext = com.filetransfer.app.core.network.tls.TlsContextFactory.createMtlsServerSslContext(
+            serverKeyMgr.getTlsKeyManager()
+        )
+        val expectedFp = serverKeyMgr.getDeviceCertificateSha256()!!
+
+        val serverSocket = java.net.ServerSocket(port)
+        val serverJob = launch(Dispatchers.IO) {
+            runCatching {
+                serverSocket.accept().use { socket ->
+                    val channel = com.filetransfer.app.core.network.tls.TlsSecureChannel.openAsServer(
+                        com.filetransfer.app.core.network.transport.TcpByteTransport(socket),
+                        serverSslContext
+                    )
+                    channel.receiveFrame() // đọc CONNECT_REQUEST
+                    val serializer = com.filetransfer.app.core.protocol.FrameSerializer()
+                    channel.sendFrame(
+                        serializer.buildErrorAlertFrame(
+                            1,
+                            com.filetransfer.app.core.protocol.ErrorAlertPayload(
+                                errorCode = com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_FULL,
+                                errorMessage = "Phiên chia sẻ đã đầy"
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        val reportedErrors = mutableListOf<Pair<String, String>>()
+        val receiverEngine = LanTransferEngine()
+        val result = receiverEngine.connectReceiver(
+            host = "127.0.0.1",
+            port = port,
+            sessionToken = "token-alert-test",
+            sessionId = "session-alert-test",
+            targetDirectory = targetDir,
+            expectedSenderCertSha256 = expectedFp,
+            callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                override fun onCompleted(transferId: String, finalSha256: String) {}
+                override fun onError(errorCode: String, message: String) {
+                    reportedErrors.add(errorCode to message)
+                }
+                override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {}
+            }
+        )
+
+        runCatching { serverSocket.close() }
+        serverJob.join()
+
+        assertTrue("Phải thất bại khi nhận TYPE_ERROR_ALERT", result.isFailure)
+        assertTrue(result.exceptionOrNull() is com.filetransfer.app.domain.model.DomainError.SessionFull)
+        assertEquals(1, reportedErrors.size)
+        assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_FULL, reportedErrors.first().first)
+    }
 }

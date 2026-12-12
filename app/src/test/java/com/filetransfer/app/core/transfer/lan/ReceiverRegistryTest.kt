@@ -236,4 +236,23 @@ class ReceiverRegistryTest {
         assertTrue("Revoked device must be rejected on reconnect", retryRes is AdmissionResult.Rejected)
         assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_DEVICE_REJECTED, (retryRes as AdmissionResult.Rejected).errorCode)
     }
+
+    @Test
+    fun `markDisconnected does not overwrite FAILED and getInFlightCount excludes COMPLETED and FAILED`() {
+        val pActive = createProfile(1)
+        val pCompleted = createProfile(2)
+        val pFailed = createProfile(3)
+
+        registry.requestAdmission(pActive)
+        registry.requestAdmission(pCompleted)
+        registry.requestAdmission(pFailed)
+
+        registry.markCompleted(pCompleted.fingerprint)
+        registry.markFailed(pFailed.fingerprint)
+        registry.markDisconnected(pFailed.fingerprint)
+
+        assertEquals(ReceiverSlotStatus.FAILED, registry.getSlot(pFailed.fingerprint)?.status)
+        assertEquals(3, registry.getOccupiedCount())
+        assertEquals(1, registry.getInFlightCount())
+    }
 }

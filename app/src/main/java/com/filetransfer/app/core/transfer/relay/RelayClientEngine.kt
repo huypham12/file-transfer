@@ -42,6 +42,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -155,11 +158,23 @@ class RelayClientEngine(
     fun pause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
+        val ch = activeChannel
+        runControlIo {
+            ch?.sendFrame(
+                serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_PAUSE))
+            )
+        }
     }
 
     fun resume() {
         isPaused.set(false)
         currentState = TransferEngineState.TRANSFERRING
+        val ch = activeChannel
+        runControlIo {
+            ch?.sendFrame(
+                serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_RESUME))
+            )
+        }
     }
 
     /**
@@ -243,12 +258,19 @@ class RelayClientEngine(
         candidates: List<String>,
         timeoutMs: Long = AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
     ): String? {
-        for (url in candidates) {
-            if (verifyRelayCapability(url, timeoutMs)) {
-                return url
-            }
+        val uniqueCandidates = candidates.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (uniqueCandidates.isEmpty()) return null
+        if (uniqueCandidates.size == 1) {
+            return uniqueCandidates.first().takeIf { verifyRelayCapability(it, timeoutMs) }
         }
-        return null
+        val results = coroutineScope {
+            uniqueCandidates.map { url ->
+                async(Dispatchers.IO) {
+                    if (verifyRelayCapability(url, timeoutMs)) url else null
+                }
+            }.awaitAll()
+        }
+        return results.firstOrNull { !it.isNullOrBlank() }
     }
 
     // =========================================================================
@@ -359,7 +381,7 @@ class RelayClientEngine(
 
             val attachResp = AttachStreamResponse.fromJson(connection.receiveText())
             if (attachResp.isBusy) {
-                val busyMsg = attachResp.message ?: "Kênh chuyển tiếp Relay đang bận phục vụ thiết bị khác (chế độ 1-1)."
+                val busyMsg = attachResp.message ?: "Kênh chuyển tiếp Relay đang bận phục vụ thiết bị khác. Vui lòng chờ lượt hoặc kết nối cùng Wi-Fi."
                 throw IOException("${ErrorCode.ERR_RELAY_CHANNEL_BUSY}: $busyMsg")
             }
             if (!attachResp.isSuccess) {
@@ -510,7 +532,14 @@ class RelayClientEngine(
             readerJob = launch(Dispatchers.IO) {
                 try {
                     while (isActive && !isCancelled.get()) {
-                        val frame = channel.receiveFrame()
+                        val frame = try {
+                            channel.receiveFrame()
+                        } catch (timeout: java.net.SocketTimeoutException) {
+                            if (isPaused.get()) {
+                                continue
+                            }
+                            throw timeout
+                        }
                         when (frame.msgType) {
                             ChunkFrame.TYPE_CHUNK_ACK -> {
                                 val ack = ChunkAckPayload.fromBytes(frame.payload)
@@ -758,7 +787,7 @@ class RelayClientEngine(
 
             val attachResp = AttachStreamResponse.fromJson(connection.receiveText())
             if (attachResp.isBusy) {
-                val busyMsg = attachResp.message ?: "Kênh chuyển tiếp Relay đang bận phục vụ thiết bị khác (chế độ 1-1)."
+                val busyMsg = attachResp.message ?: "Kênh chuyển tiếp Relay đang bận phục vụ thiết bị khác. Vui lòng chờ lượt hoặc kết nối cùng Wi-Fi."
                 throw IOException("${ErrorCode.ERR_RELAY_CHANNEL_BUSY}: $busyMsg")
             }
             if (!attachResp.isSuccess) {
@@ -820,6 +849,9 @@ class RelayClientEngine(
             if (!accepted.isApproved) {
                 val code = accepted.reasonCode ?: ErrorCode.ERR_DEVICE_REJECTED
                 throw DomainError.fromCode(code, accepted.rejectionReason ?: "Bên gửi đã từ chối kết nối")
+            }
+            if (accepted.manifest.isNotEmpty()) {
+                runCatching { sessionDao?.updateSessionManifest(session.sessionId, accepted.toManifestJson()) }
             }
 
             val primaryManifest = accepted.manifest.firstOrNull()

@@ -2,7 +2,7 @@ package com.filetransfer.app.core.transfer
 
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.INetworkMonitor
-import com.filetransfer.app.core.platform.network.NetworkAddressHelper
+import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.network.NetworkType
 import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
 import com.filetransfer.app.core.platform.service.ITransferServiceController
@@ -51,14 +51,12 @@ class TransferCoordinator(
      */
     fun selectTransferChannel(peerIp: String?, port: Int = 0): TransferChannel {
         val currentNetwork = networkMonitor.getCurrentNetworkType()
-        if (currentNetwork != NetworkType.WIFI_SAME_LAN || peerIp.isNullOrBlank()) {
+        val isLocalLanNetwork = currentNetwork == NetworkType.WIFI_SAME_LAN || currentNetwork == NetworkType.ETHERNET
+        if (!isLocalLanNetwork || peerIp.isNullOrBlank()) {
             return TransferChannel.RELAY_E2EE
         }
 
-        // Nếu thiết bị này là Android Emulator và peer là thiết bị LAN vật lý bên ngoài (NAT máy ảo không cho phép kết nối ngược vào 10.0.2.16)
-        if (NetworkAddressHelper.isEmulator() &&
-            !peerIp.startsWith("10.0.2.") && !peerIp.startsWith("127.0.0.1") && peerIp != "localhost"
-        ) {
+        if (!NetworkConfig.isUsableLanAdvertisedHost(peerIp) && port <= 0) {
             return TransferChannel.RELAY_E2EE
         }
 

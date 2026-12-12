@@ -164,7 +164,8 @@ class RequestConnectionUseCase(
                 rawError.contains("CONNECT_ERROR", ignoreCase = true)
             )
 
-        val hasRelayCandidate = payload.relayUrl.isNotBlank() || NetworkConfig.configuredRelayHost.isNotBlank()
+        val hasRelayCandidate = payload.relayUrl.isNotBlank() ||
+                NetworkConfig.configuredRelayHost.isNotBlank()
 
         // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (FAILOVER SANG RELAY SERVER)
         if (isNetworkUnreachable && effectiveRelay != null && hasRelayCandidate) {
@@ -200,8 +201,12 @@ class RequestConnectionUseCase(
 
         val friendlyDetails = when {
             isRejected -> "Yêu cầu kết nối đã bị người gửi từ chối."
-            isNetworkUnreachable && !hasRelayCandidate -> "Không thể kết nối với người gửi qua mạng Wi-Fi LAN và mã chia sẻ không có cấu hình máy chủ Relay dự phòng. Vui lòng kiểm tra hai máy có cùng kết nối vào một mạng Wi-Fi."
-            else -> "Không thể kết nối với thiết bị. Vui lòng kiểm tra lại mạng và thử lại."
+            isNetworkUnreachable && !hasRelayCandidate -> "Không thể kết nối trực tiếp tới thiết bị gửi qua Wi-Fi (${payload.senderIp}:${payload.senderPort}) và phiên này chưa bật máy chủ Relay dự phòng. Hãy kiểm tra hai thiết bị đang dùng chung một mạng Wi-Fi."
+            else -> "Không thể kết nối với thiết bị gửi. Vui lòng kiểm tra lại kết nối và thử lại."
+        }
+
+        if (isNetworkUnreachable) {
+            callback?.onError(ErrorCode.ERR_SYSTEM_EXCEPTION, friendlyDetails)
         }
 
         val eventType = when {
@@ -225,7 +230,7 @@ class RequestConnectionUseCase(
                 details = friendlyDetails
             )
         )
-        return Result.failure(IOException(friendlyDetails, exception))
+        return Result.failure(if (exception is DomainError) exception else IOException(friendlyDetails, exception))
     }
 
     /**
@@ -241,7 +246,17 @@ class RequestConnectionUseCase(
         tempDirectory: File? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
     ): Result<File> {
-        val targetRelayUrl = NetworkConfig.resolveRelayUrlForReceiver(payload.relayUrl)
+        val rawOrDiscoveredUrl = when {
+            payload.relayUrl.isNotBlank() -> payload.relayUrl
+            NetworkConfig.configuredRelayHost.isNotBlank() -> NetworkConfig.formatRelayUrl(NetworkConfig.configuredRelayHost)
+            else -> NetworkConfig.discoverLanRelayUrl().orEmpty()
+        }
+        val targetRelayUrl = NetworkConfig.resolveRelayUrlForReceiver(rawOrDiscoveredUrl)
+        if (targetRelayUrl.isBlank()) {
+            callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, DomainError.RelayUnavailable.technicalMessage)
+            transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.FAILED, errorCode = ErrorCode.ERR_RELAY_UNAVAILABLE)
+            return Result.failure(DomainError.RelayUnavailable)
+        }
 
         auditRepository?.logEvent(
             SecurityAuditLog(

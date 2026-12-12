@@ -561,4 +561,59 @@ class ReconnectFallbackAndRevokeE2ETest {
         assertTrue("completedDir phải hoàn toàn trống (chưa từng gửi REQUEST_STREAM)", completedDir.listFiles()?.isEmpty() == true)
         assertTrue("tempDir phải hoàn toàn trống", tempDir.listFiles()?.isEmpty() == true)
     }
+
+    @Test
+    fun testLanUnreachableWithoutRelay_failsWithoutServerBindError0x203() = runBlocking {
+        val completedDir = tempFolder.newFolder("no_relay_completed")
+        val tempDir = tempFolder.newFolder("no_relay_temp")
+        val senderKeyManager = SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val senderCertFp = senderKeyManager.getDeviceCertificateSha256()!!
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
+        val deadLanPort = TlsSocketFactory.findAvailablePort()
+
+        val qrPayload = SessionQrPayload(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            oobSecret = SessionSecretDeriver.encodeBase64Url(kOob),
+            senderCertFingerprint = SessionSecretDeriver.encodeBase64Url(senderCertFp),
+            senderIp = "127.0.0.1",
+            senderPort = deadLanPort,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = 1024L,
+            itemCount = 1,
+            senderDeviceModel = "Pixel 9",
+            relayUrl = "",
+            relayTicketReceiver = derived.relayTicketReceiver
+        )
+
+        val transferRepo = TransferRepositoryImpl(InMemoryTransferSessionDao())
+        val auditRepo = AuditRepositoryImpl(InMemoryAuditLogDao())
+        val useCase = RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = CheckReceiverStorageUseCase(createAuditor(), auditRepo),
+            auditRepository = auditRepo,
+            relayEngine = RelayClientEngine()
+        )
+
+        val reportedCodes = mutableListOf<String>()
+        val result = useCase.execute(
+            payload = qrPayload,
+            myProfile = DeviceProfile("Google", "Pixel", "fp"),
+            targetDirectory = completedDir,
+            lanEngine = LanTransferEngine(),
+            tempDirectory = tempDir,
+            callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                override fun onCompleted(transferId: String, finalSha256: String) {}
+                override fun onError(errorCode: String, message: String) { reportedCodes.add(errorCode) }
+                override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {}
+            }
+        )
+
+        assertTrue(result.isFailure)
+        assertFalse("Receiver TCP connect unreachable không được gán mã ERR_SERVER_BIND_ERROR (0x203)", reportedCodes.contains(ErrorCode.ERR_SERVER_BIND_ERROR))
+        assertTrue(result.exceptionOrNull()?.message?.contains("Wi-Fi", ignoreCase = true) == true)
+    }
 }

@@ -203,10 +203,47 @@ class AndroidKeystoreKeyManager(
     }
 
     override fun getDeviceCertificate(keyAlias: String): X509Certificate? {
-        if (!hasKey(keyAlias) && keyAlias == IKeyManager.DEVICE_IDENTITY_KEY_ALIAS) {
-            generateDeviceKeyPair()
+        if (keyAlias == IKeyManager.DEVICE_IDENTITY_KEY_ALIAS) {
+            if (!hasKey(keyAlias) || !isDeviceIdentityKeyCompatibleForMtls(keyAlias)) {
+                deleteKey(keyAlias)
+                generateDeviceKeyPair()
+            }
         }
         return keyStore.getCertificate(keyAlias) as? X509Certificate
+    }
+
+    /**
+     * Xác minh khóa định danh hiện có trong AndroidKeyStore đạt chuẩn TLS 1.3/1.2 mTLS
+     * (chứng chỉ EC còn hạn, hỗ trợ SIGN và ít nhất SHA-256 + SHA-384).
+     * Tránh kẹt với khóa cũ sinh trước khi nâng cấp mTLS (commit 1f8288c).
+     */
+    private fun isDeviceIdentityKeyCompatibleForMtls(keyAlias: String): Boolean {
+        return try {
+            val cert = keyStore.getCertificate(keyAlias) as? X509Certificate ?: return false
+            if (cert.publicKey !is java.security.interfaces.ECPublicKey) return false
+            try {
+                cert.checkValidity()
+            } catch (_: Exception) {
+                return false
+            }
+
+            val privateKey = keyStore.getKey(keyAlias, null) as? PrivateKey ?: return false
+            val keyInfo = try {
+                val factory = KeyFactory.getInstance(privateKey.algorithm, ANDROID_KEYSTORE_PROVIDER)
+                factory.getKeySpec(privateKey, KeyInfo::class.java)
+            } catch (_: Throwable) {
+                // Nếu OEM không hỗ trợ trích xuất KeyInfo, giữ khóa để tránh xoay khóa ngoài ý muốn
+                return true
+            }
+
+            if ((keyInfo.purposes and KeyProperties.PURPOSE_SIGN) == 0) return false
+            val digests = keyInfo.digests.toSet()
+            digests.contains(KeyProperties.DIGEST_NONE) &&
+                digests.contains(KeyProperties.DIGEST_SHA256) &&
+                digests.contains(KeyProperties.DIGEST_SHA384)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun getTlsKeyManager(keyAlias: String): X509ExtendedKeyManager {
@@ -260,6 +297,7 @@ class AndroidKeystoreKeyManager(
             ).apply {
                 setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
                 setDigests(
+                    KeyProperties.DIGEST_NONE,
                     KeyProperties.DIGEST_SHA256,
                     KeyProperties.DIGEST_SHA384,
                     KeyProperties.DIGEST_SHA512
@@ -283,6 +321,7 @@ class AndroidKeystoreKeyManager(
                 ).apply {
                     setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
                     setDigests(
+                        KeyProperties.DIGEST_NONE,
                         KeyProperties.DIGEST_SHA256,
                         KeyProperties.DIGEST_SHA384,
                         KeyProperties.DIGEST_SHA512

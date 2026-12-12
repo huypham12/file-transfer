@@ -130,11 +130,25 @@ class LanTransferEngine(
     fun pause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
+        val recvChannel = activeReceiverChannel
+        val channelsSnapshot = activeChannels.values.toList()
+        runControlIo {
+            val frame = serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_PAUSE))
+            runCatching { recvChannel?.sendFrame(frame) }
+            channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+        }
     }
 
     fun resume() {
         isPaused.set(false)
         currentState = TransferEngineState.TRANSFERRING
+        val recvChannel = activeReceiverChannel
+        val channelsSnapshot = activeChannels.values.toList()
+        runControlIo {
+            val frame = serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_RESUME))
+            runCatching { recvChannel?.sendFrame(frame) }
+            channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+        }
     }
 
     fun cancel() {
@@ -615,7 +629,14 @@ class LanTransferEngine(
                 val receiverJob = launch(Dispatchers.IO) {
                     try {
                         while (isActive && !isCancelled.get()) {
-                            val ackOrVerifyFrame = channel.receiveFrame()
+                            val ackOrVerifyFrame = try {
+                                channel.receiveFrame()
+                            } catch (timeout: java.net.SocketTimeoutException) {
+                                if (isPaused.get() || clientPaused.get()) {
+                                    continue
+                                }
+                                throw timeout
+                            }
                             when (ackOrVerifyFrame.msgType) {
                                 ChunkFrame.TYPE_CHUNK_ACK -> {
                                     val ack = ChunkAckPayload.fromBytes(ackOrVerifyFrame.payload)
@@ -747,7 +768,17 @@ class LanTransferEngine(
                 executeTransfer()
             }
         } catch (e: Exception) {
-            peerProfile?.let { prof -> onClientFailed?.invoke(prof, e) }
+            if (e !is CancellationException) {
+                SafeLogger.e("LanTransferEngine", "Lỗi xử lý máy nhận ${peerProfile?.model ?: "chưa định danh"}: ${e.message}")
+            }
+            peerProfile?.let { prof ->
+                if (e is DomainError || e is SecurityException) {
+                    getReceiverRegistry().markFailed(prof.fingerprint)
+                } else {
+                    getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
+                }
+                onClientFailed?.invoke(prof, e)
+            }
             currentState = if (isCancelled.get() || clientCancelled.get()) TransferEngineState.CANCELLED else TransferEngineState.FAILED
             callback?.onStateChanged(currentState)
             Result.failure(e)
@@ -796,7 +827,8 @@ class LanTransferEngine(
             targetDirectory.mkdirs()
         }
 
-        // Bước 1: Thiết lập TCP connect thuần — mọi lỗi tại đây ném LanConnectUnreachableException để Relay fallback hoạt động chính xác
+        // Bước 1: Thiết lập TCP connect thuần — mọi lỗi tại đây ném LanConnectUnreachableException
+        // để RequestConnectionUseCase quyết định chuyển sang Relay dự phòng hoặc báo lỗi kết nối phù hợp.
         val socket = try {
             socketFactory.createSocket(
                 host = host,
@@ -812,12 +844,18 @@ class LanTransferEngine(
             currentState = TransferEngineState.FAILED
             callback?.onStateChanged(currentState)
             val unreachable = LanConnectUnreachableException("Không thể kết nối TCP tới máy gửi $host:$port - ${e.message}", e)
-            callback?.onError(ErrorCode.ERR_SERVER_BIND_ERROR, unreachable.message ?: "LAN unreachable")
             return@withContext Result.failure(unreachable)
         }
 
         var tempFile: File? = null
         var tlsChannel: TlsSecureChannel? = null
+        var errorReported = false
+        fun reportErrorOnce(errorCode: String, message: String) {
+            if (!errorReported) {
+                errorReported = true
+                callback?.onError(errorCode, message)
+            }
+        }
 
         try {
             if (!keyManager.hasKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)) {
@@ -857,10 +895,16 @@ class LanTransferEngine(
                 socket.soTimeout = AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS
             }
 
+            if (initialFrame.msgType == ChunkFrame.TYPE_ERROR_ALERT) {
+                val errPayload = ErrorAlertPayload.fromBytes(initialFrame.payload)
+                reportErrorOnce(errPayload.errorCode, errPayload.errorMessage)
+                throw DomainError.fromCode(errPayload.errorCode, errPayload.errorMessage)
+            }
+
             if (initialFrame.msgType == ChunkFrame.TYPE_CONTROL_SIGNAL) {
                 val sig = ControlSignalPayload.fromBytes(initialFrame.payload)
                 if (sig.command == ControlSignalPayload.CMD_REVOKE) {
-                    callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
+                    reportErrorOnce(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
                     throw DomainError.SessionRevoked
                 }
             }
@@ -873,8 +917,11 @@ class LanTransferEngine(
             if (!acceptedPayload.isApproved) {
                 val errorCode = acceptedPayload.reasonCode ?: ErrorCode.ERR_DEVICE_REJECTED
                 val reason = acceptedPayload.rejectionReason ?: "$errorCode: ${DomainError.DeviceRejected.technicalMessage}"
-                callback?.onError(errorCode, reason)
+                reportErrorOnce(errorCode, reason)
                 throw SecurityException(reason)
+            }
+            if (acceptedPayload.manifest.isNotEmpty()) {
+                runCatching { sessionDao?.updateSessionManifest(sessionId, acceptedPayload.toManifestJson()) }
             }
 
             val manifestItem = acceptedPayload.manifest.firstOrNull()
@@ -891,7 +938,7 @@ class LanTransferEngine(
                         )
                     )
                 }
-                callback?.onError(ErrorCode.ERR_MANIFEST_MISMATCH, DomainError.ManifestMismatch.technicalMessage)
+                reportErrorOnce(ErrorCode.ERR_MANIFEST_MISMATCH, DomainError.ManifestMismatch.technicalMessage)
                 throw DomainError.ManifestMismatch
             }
 
@@ -906,7 +953,7 @@ class LanTransferEngine(
                     )
                 }
                 val err = "${ErrorCode.ERR_INSUFFICIENT_STORAGE}: Thiết bị không đủ bộ nhớ trống (cần ${manifestItem.fileSize} bytes kèm 50MB an toàn)"
-                callback?.onError(ErrorCode.ERR_INSUFFICIENT_STORAGE, err)
+                reportErrorOnce(ErrorCode.ERR_INSUFFICIENT_STORAGE, err)
                 throw IOException(err)
             }
 
@@ -985,7 +1032,14 @@ class LanTransferEngine(
                     }
                     if (isCancelled.get()) break
 
-                    val frame = channel.receiveFrame()
+                    val frame = try {
+                        channel.receiveFrame()
+                    } catch (timeout: java.net.SocketTimeoutException) {
+                        if (isPaused.get()) {
+                            continue
+                        }
+                        throw timeout
+                    }
                     when (frame.msgType) {
                         ChunkFrame.TYPE_DATA_CHUNK -> {
                             val chunk = DataChunkPayload.fromBytes(frame.payload)
@@ -995,7 +1049,7 @@ class LanTransferEngine(
                                 SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
                                 currentState = TransferEngineState.FAILED
                                 callback?.onStateChanged(currentState)
-                                callback?.onError(ErrorCode.ERR_CRYPTO_TAMPERED, "Phát hiện chèn hoặc hoán đổi gói tin trên đường truyền LAN")
+                                reportErrorOnce(ErrorCode.ERR_CRYPTO_TAMPERED, "Phát hiện chèn hoặc hoán đổi gói tin trên đường truyền LAN")
                                 throw SecurityException("${ErrorCode.ERR_CRYPTO_TAMPERED}: Chunk sequence mismatch")
                             }
                             expectedChunkSeq++
@@ -1030,7 +1084,7 @@ class LanTransferEngine(
                                 ControlSignalPayload.CMD_REVOKE -> {
                                     isCancelled.set(true)
                                     SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
-                                    callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
+                                    reportErrorOnce(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
                                     throw DomainError.SessionRevoked
                                 }
                                 ControlSignalPayload.CMD_CANCEL -> {
@@ -1042,7 +1096,7 @@ class LanTransferEngine(
 
                         ChunkFrame.TYPE_ERROR_ALERT -> {
                             val err = ErrorAlertPayload.fromBytes(frame.payload)
-                            callback?.onError(err.errorCode, err.errorMessage)
+                            reportErrorOnce(err.errorCode, err.errorMessage)
                             throw SecurityException("${err.errorCode}: ${err.errorMessage}")
                         }
                     }
@@ -1114,7 +1168,7 @@ class LanTransferEngine(
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     val err = "Sai lệch mã băm SHA-256: kỳ vọng ${manifestItem.sha256}, thực tế $calculatedSha256"
-                    callback?.onError(ErrorCode.ERR_CHECKSUM_MISMATCH, err)
+                    reportErrorOnce(ErrorCode.ERR_CHECKSUM_MISMATCH, err)
                     Result.failure(SecurityException(err))
                 }
             } finally {
@@ -1124,6 +1178,10 @@ class LanTransferEngine(
         } catch (e: Exception) {
             currentState = if (isCancelled.get()) TransferEngineState.CANCELLED else TransferEngineState.FAILED
             callback?.onStateChanged(currentState)
+            if (!isCancelled.get()) {
+                val (code, friendlyMsg) = classifyLanReceiverError(e)
+                reportErrorOnce(code, friendlyMsg)
+            }
             if (tempFile != null && tempFile!!.exists() && isCancelled.get()) {
                 SafeFileDeleter.wipeAndSanitizeFile(tempFile!!)
             }
@@ -1133,6 +1191,20 @@ class LanTransferEngine(
             runCatching { tlsChannel?.close() }
             runCatching { socket.close() }
             activeSocket = null
+        }
+    }
+
+    private fun classifyLanReceiverError(e: Exception): Pair<String, String> {
+        return when {
+            e is DomainError -> e.code to e.technicalMessage
+            e is java.net.SocketTimeoutException ->
+                ErrorCode.ERR_SERVER_TIMEOUT to (e.message?.takeIf { it.isNotBlank() } ?: "Hết thời gian chờ phản hồi từ thiết bị gửi")
+            e.cause is DomainError.InvalidCredential || e.message?.contains(ErrorCode.ERR_INVALID_CREDENTIAL) == true ->
+                ErrorCode.ERR_INVALID_CREDENTIAL to (e.message?.takeIf { it.isNotBlank() } ?: DomainError.InvalidCredential.technicalMessage)
+            e.cause is DomainError.CryptoTampered || e.message?.contains(ErrorCode.ERR_CRYPTO_TAMPERED) == true ->
+                ErrorCode.ERR_CRYPTO_TAMPERED to (e.message?.takeIf { it.isNotBlank() } ?: DomainError.CryptoTampered.technicalMessage)
+            else ->
+                ErrorCode.ERR_SYSTEM_EXCEPTION to "Kết nối Wi-Fi nội bộ bị ngắt trước khi hoàn tất phiên."
         }
     }
 }

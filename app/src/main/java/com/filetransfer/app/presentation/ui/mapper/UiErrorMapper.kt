@@ -42,7 +42,7 @@ object UiErrorMapper {
     fun getLocalizedMessage(context: Context, error: DomainError): String {
         val resId = mapToStringRes(error)
         return if (error is DomainError.GeneralException) {
-            context.getString(resId, error.details)
+            error.details.takeIf { it.isNotBlank() } ?: context.getString(resId)
         } else {
             context.getString(resId)
         }
