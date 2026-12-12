@@ -37,6 +37,9 @@ interface TransferSessionDao {
     @Query("UPDATE transfer_sessions SET temp_file_path = :filePath WHERE session_id = :sessionId")
     suspend fun updateSessionFile(sessionId: String, filePath: String): Int
 
+    @Query("UPDATE transfer_sessions SET manifest_json = :manifestJson WHERE session_id = :sessionId")
+    suspend fun updateSessionManifest(sessionId: String, manifestJson: String): Int
+
     @Query("UPDATE transfer_sessions SET channel = :channel WHERE session_id = :sessionId")
     suspend fun updateSessionChannel(sessionId: String, channel: String): Int
 

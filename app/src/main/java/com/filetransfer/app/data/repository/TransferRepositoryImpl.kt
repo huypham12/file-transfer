@@ -71,6 +71,13 @@ class TransferRepositoryImpl(
         sessionDao.updateSessionFile(sessionId, filePath)
     }
 
+    override suspend fun updateSessionManifest(
+        sessionId: String,
+        manifestJson: String
+    ): Unit = withContext(Dispatchers.IO) {
+        sessionDao.updateSessionManifest(sessionId, manifestJson)
+    }
+
     override suspend fun updateSessionChannel(
         sessionId: String,
         channel: TransferChannel

@@ -21,6 +21,7 @@ interface ITransferRepository {
     suspend fun updateApprovalMode(sessionId: String, mode: ApprovalMode)
     suspend fun updatePeerInfo(sessionId: String, peerModel: String, peerFingerprint: String)
     suspend fun updateSessionFile(sessionId: String, filePath: String)
+    suspend fun updateSessionManifest(sessionId: String, manifestJson: String) {}
     suspend fun updateSessionChannel(sessionId: String, channel: TransferChannel)
     suspend fun updateSessionStatus(sessionId: String, status: SessionStatus, errorCode: String? = null)
     suspend fun closeSessionWithOutcome(sessionId: String, status: SessionStatus, closeReason: String? = null, errorCode: String? = null)

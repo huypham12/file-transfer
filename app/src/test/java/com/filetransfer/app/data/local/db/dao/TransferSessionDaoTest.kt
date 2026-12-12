@@ -257,6 +257,13 @@ class InMemoryTransferSessionDao : TransferSessionDao {
         return 1
     }
 
+    override suspend fun updateSessionManifest(sessionId: String, manifestJson: String): Int {
+        val current = sessions[sessionId] ?: return 0
+        sessions[sessionId] = current.copy(manifestJson = manifestJson)
+        notifyChanged()
+        return 1
+    }
+
     override suspend fun updateSessionChannel(sessionId: String, channel: String): Int {
         val current = sessions[sessionId] ?: return 0
         sessions[sessionId] = current.copy(channel = channel)
