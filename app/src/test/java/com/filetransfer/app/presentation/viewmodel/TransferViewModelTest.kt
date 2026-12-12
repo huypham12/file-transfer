@@ -149,17 +149,39 @@ class TransferViewModelTest {
     }
 
     @Test
-    fun testPauseResumeCancelSession_updatesStateCorrectly() = runBlocking {
+    fun testPauseResumeCancelSession_updatesStateAndInvokesCoordinatorAndRepo() = runBlocking {
+        transferRepository.createSession(
+            com.filetransfer.app.domain.model.TransferSession(
+                sessionId = "sess_cmd",
+                direction = com.filetransfer.app.domain.model.TransferDirection.RECEIVER,
+                totalBytes = 1024L,
+                status = com.filetransfer.app.domain.model.SessionStatus.TRANSFERRING
+            )
+        )
         viewModel.attachSession("sess_cmd")
 
-        viewModel.pauseSession("sess_cmd")
+        viewModel.pauseSession("sess_cmd").join()
         assertEquals(TransferEngineState.PAUSED, viewModel.uiState.value.state)
+        assertEquals(com.filetransfer.app.domain.model.SessionStatus.PAUSED, transferRepository.getSessionById("sess_cmd")?.status)
 
-        viewModel.resumeSession("sess_cmd")
+        viewModel.resumeSession("sess_cmd").join()
         assertEquals(TransferEngineState.TRANSFERRING, viewModel.uiState.value.state)
+        assertEquals(com.filetransfer.app.domain.model.SessionStatus.TRANSFERRING, transferRepository.getSessionById("sess_cmd")?.status)
 
-        viewModel.cancelSession("sess_cmd")
+        viewModel.cancelSession("sess_cmd").join()
         assertEquals(TransferEngineState.CANCELLED, viewModel.uiState.value.state)
+        assertEquals(com.filetransfer.app.domain.model.SessionStatus.CANCELLED, transferRepository.getSessionById("sess_cmd")?.status)
+    }
+
+    @Test
+    fun testCreateTransferCallback_onError_preservesRejectedAndRelayBusySemantics() {
+        val cb = viewModel.createTransferCallback(sessionId = "sess_err", fileName = "a.bin")
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_DEVICE_REJECTED, "rejected")
+        assertTrue(viewModel.uiState.value.errorMessage!!.contains("từ chối", ignoreCase = true))
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_CHANNEL_BUSY, "Relay busy")
+        assertTrue(viewModel.uiState.value.errorMessage!!.contains("thiết bị khác", ignoreCase = true))
     }
 
     @Test
@@ -179,6 +201,39 @@ class TransferViewModelTest {
         assertEquals(2, state.receivedFileList.size)
         assertEquals("doc.pdf", state.receivedFileList[0].name)
         assertEquals("img1.png", state.receivedFileList[1].name)
+
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun testSyncVaultAndDiskState_marksVaultedBatchChildrenWhenMovedToVault() {
+        val tempDir = java.io.File.createTempFile("test_vault_sync", "").apply {
+            delete()
+            mkdirs()
+        }
+        val docFile = java.io.File(tempDir, "doc.pdf").apply { writeText("secret") }
+        val imgFile = java.io.File(tempDir, "img.png").apply { writeText("keep") }
+
+        viewModel.onTransferFinished(tempDir)
+        docFile.delete()
+
+        val vaultSummary = com.filetransfer.app.domain.model.VaultFileSummary(
+            id = "v_doc",
+            sessionId = "sess_batch",
+            relativePath = "${tempDir.name}/doc.pdf",
+            sourcePath = docFile.absolutePath,
+            size = 6L,
+            state = com.filetransfer.app.domain.model.VaultFileState.READY,
+            isExternal = false
+        )
+        viewModel.syncVaultAndDiskState(
+            context = android.content.ContextWrapper(null),
+            vaultSessionFiles = listOf(vaultSummary)
+        )
+
+        val updated = viewModel.uiState.value.receivedFileList
+        assertEquals(FileStorageState.VAULTED, updated.first { it.name == "doc.pdf" }.storageState)
+        assertEquals(FileStorageState.SANDBOX_ONLY, updated.first { it.name == "img.png" }.storageState)
 
         tempDir.deleteRecursively()
     }

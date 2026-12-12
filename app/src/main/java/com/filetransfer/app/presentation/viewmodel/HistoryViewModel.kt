@@ -10,9 +10,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.domain.model.TransferSession
+import com.filetransfer.app.domain.model.VaultFileState
+import com.filetransfer.app.domain.model.VaultFileSummary
 import com.filetransfer.app.domain.repository.ITransferRepository
 import com.filetransfer.app.domain.usecase.platform.OpenFileSecurelyUseCase
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +31,21 @@ enum class HistoryTab {
     SENT
 }
 
+enum class HistoryLocationState {
+    IN_APP,
+    IN_VAULT,
+    MIXED_BATCH,
+    IN_DOWNLOADS,
+    MISSING
+}
+
+data class HistoryFileChildItem(
+    val name: String,
+    val sizeBytes: Long,
+    val localFile: File? = null,
+    val vaultFile: VaultFileSummary? = null
+)
+
 data class HistoryUiState(
     val receivedSessions: List<TransferSession> = emptyList(),
     val sentSessions: List<TransferSession> = emptyList(),
@@ -35,7 +53,9 @@ data class HistoryUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val actionFeedbackMessage: String? = null,
-    val vaultCounts: Map<String, Int> = emptyMap()
+    val vaultCounts: Map<String, Int> = emptyMap(),
+    val vaultFilesBySession: Map<String, List<VaultFileSummary>> = emptyMap(),
+    val downloadsSessionIds: Set<String> = emptySet()
 )
 
 /**
@@ -68,7 +88,23 @@ class HistoryViewModel(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 transferRepository.getAllSessions().collect { sessions ->
-                    val vaultCounts = vaultRepository?.sessionCounts() ?: emptyMap()
+                    val vaultCounts = try {
+                        vaultRepository?.sessionCounts() ?: emptyMap()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                    val vaultFilesBySession = try {
+                        vaultRepository?.fileSummaries()
+                            ?.filter { !it.isExternal }
+                            ?.groupBy { it.sessionId }
+                            ?: emptyMap()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
                     val received = sessions.filter { it.direction.isReceiver }
                     val sent = sessions.filter { it.direction.isSender }
                     _uiState.update { current ->
@@ -76,12 +112,16 @@ class HistoryViewModel(
                             receivedSessions = received,
                             sentSessions = sent,
                             vaultCounts = vaultCounts,
-                            isLoading = false
+                            vaultFilesBySession = vaultFilesBySession,
+                            isLoading = false,
+                            errorMessage = null
                         )
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = e.message) }
+                _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Chưa tải được lịch sử.") }
             }
         }
     }
@@ -124,6 +164,116 @@ class HistoryViewModel(
         }
 
         return null
+    }
+
+    fun resolveSessionLocationState(
+        context: Context?,
+        session: TransferSession
+    ): HistoryLocationState {
+        val localFiles = collectLocalFiles(context, session)
+        val vaultFiles = _uiState.value.vaultFilesBySession[session.sessionId].orEmpty()
+        val readyVaultCount = vaultFiles.count { it.state == VaultFileState.READY }
+        val totalVaultCount = vaultFiles.size.coerceAtLeast(_uiState.value.vaultCounts[session.sessionId] ?: 0)
+        return when {
+            totalVaultCount > 0 && localFiles.isEmpty() -> HistoryLocationState.IN_VAULT
+            totalVaultCount > 0 && localFiles.isNotEmpty() -> {
+                if (readyVaultCount > 0 || localFiles.size > totalVaultCount) HistoryLocationState.MIXED_BATCH
+                else HistoryLocationState.IN_APP
+            }
+            localFiles.isNotEmpty() -> HistoryLocationState.IN_APP
+            session.sessionId in _uiState.value.downloadsSessionIds -> HistoryLocationState.IN_DOWNLOADS
+            else -> HistoryLocationState.MISSING
+        }
+    }
+
+    fun collectLocalFiles(context: Context?, session: TransferSession): List<File> {
+        val resolved = resolveSessionFile(context, session) ?: return emptyList()
+        if (!resolved.exists()) return emptyList()
+        if (!resolved.isDirectory) return listOf(resolved)
+        val result = mutableListOf<File>()
+        fun walk(dir: File) {
+            dir.listFiles()?.filterNot { it.name.startsWith(".") }?.forEach { child ->
+                if (child.isDirectory) walk(child) else result.add(child)
+            }
+        }
+        walk(resolved)
+        return result.sortedBy { it.name }
+    }
+
+    fun buildBatchChildItems(context: Context?, session: TransferSession): List<HistoryFileChildItem> {
+        val localFiles = collectLocalFiles(context, session)
+        val vaultFiles = _uiState.value.vaultFilesBySession[session.sessionId].orEmpty()
+        val vaultBySourcePath = vaultFiles.associateBy { it.sourcePath }
+        val items = mutableListOf<HistoryFileChildItem>()
+        val matchedVaultIds = mutableSetOf<String>()
+
+        for (file in localFiles) {
+            val matchedVault = vaultBySourcePath[file.absolutePath]
+            if (matchedVault != null) matchedVaultIds.add(matchedVault.id)
+            items.add(
+                HistoryFileChildItem(
+                    name = file.name,
+                    sizeBytes = file.length(),
+                    localFile = file,
+                    vaultFile = matchedVault
+                )
+            )
+        }
+        for (vf in vaultFiles) {
+            if (vf.id !in matchedVaultIds) {
+                items.add(
+                    HistoryFileChildItem(
+                        name = File(vf.relativePath).name.ifBlank { vf.relativePath },
+                        sizeBytes = vf.size,
+                        localFile = null,
+                        vaultFile = vf
+                    )
+                )
+            }
+        }
+        return items.sortedBy { it.name.lowercase() }
+    }
+
+    fun refreshDownloadsStatus(context: Context) {
+        val received = _uiState.value.receivedSessions
+        if (received.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val exporter = com.filetransfer.app.core.storage.saf.PublicStorageExporter(context)
+            val foundIds = mutableSetOf<String>()
+            for (session in received) {
+                val names = extractSessionDownloadNames(session)
+                if (names.any { exporter.checkFileExistsInDownloads(it) }) {
+                    foundIds.add(session.sessionId)
+                }
+            }
+            _uiState.update { it.copy(downloadsSessionIds = foundIds) }
+        }
+    }
+
+    private fun extractSessionDownloadNames(session: TransferSession): List<String> {
+        val names = mutableListOf<String>()
+        if (session.tempFilePath.isNotBlank()) {
+            val base = File(session.tempFilePath).name
+            if (base.isNotBlank()) names.add(base)
+        }
+        runCatching {
+            val array = org.json.JSONArray(session.manifestJson)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val rel = obj.optString("relativePath")
+                val raw = if (rel.isNotBlank()) File(rel).name else obj.optString("fileName")
+                if (raw.isNotBlank()) names.add(raw)
+            }
+        }
+        return names.distinct()
+    }
+
+    fun openDownloadsFolder(context: Context): Boolean {
+        val gateway = fileProviderGateway ?: com.filetransfer.app.core.storage.saf.FileProviderGateway(context)
+        return runCatching {
+            context.startActivity(gateway.createOpenDirectoryIntent(File(Environment.DIRECTORY_DOWNLOADS)))
+            true
+        }.getOrElse { false }
     }
 
     /**
@@ -318,6 +468,43 @@ class HistoryViewModel(
     override fun onCleared() {
         super.onCleared()
         loadJob?.cancel()
+    }
+
+    companion object {
+        private val PLACEHOLDER_PREFIXES = listOf(
+            AppConstants.StorageDirectory.PART_FILE_PREFIX,
+            AppConstants.StorageDirectory.FILE_PREFIX,
+            AppConstants.StorageDirectory.BATCH_DIR_PREFIX,
+            AppConstants.StorageDirectory.SESSION_DIR_PREFIX,
+            AppConstants.StorageDirectory.FOLDER_PREFIX
+        )
+
+        /** Trích xuất tên tệp hiển thị từ manifestJson, fallback về basename của tempFilePath thật. */
+        fun resolveDisplayFileName(session: TransferSession): String? {
+            val fromManifest = runCatching {
+                val trimmed = session.manifestJson.trim()
+                when {
+                    trimmed.startsWith("[") -> {
+                        val array = org.json.JSONArray(trimmed)
+                        if (array.length() > 0) {
+                            val obj = array.getJSONObject(0)
+                            val rel = obj.optString("relativePath")
+                            if (rel.isNotBlank()) rel else obj.optString("fileName")
+                        } else null
+                    }
+                    trimmed.isNotBlank() && trimmed != "[]" -> trimmed
+                    else -> null
+                }
+            }.getOrNull()
+            if (!fromManifest.isNullOrBlank()) return fromManifest
+
+            val rawPath = session.tempFilePath.trim()
+            if (rawPath.isBlank()) return null
+            val baseName = File(rawPath).name.trim()
+            if (baseName.isBlank()) return null
+            val isPlaceholder = PLACEHOLDER_PREFIXES.any { baseName.startsWith(it, ignoreCase = true) }
+            return baseName.takeUnless { isPlaceholder }
+        }
     }
 }
 

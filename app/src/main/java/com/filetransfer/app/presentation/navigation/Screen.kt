@@ -24,7 +24,16 @@ sealed class Screen(val route: String) {
     }
 
     object TransferHistory : Screen("transfer_history")
-    object Vault : Screen("vault")
+    object Vault : Screen("vault?sessionId={sessionId}&autoImport={autoImport}") {
+        const val ARG_SESSION_ID = "sessionId"
+        const val ARG_AUTO_IMPORT = "autoImport"
+        fun createRoute(sessionId: String? = null, autoImport: Boolean = false): String =
+            if (sessionId.isNullOrBlank()) {
+                "vault?autoImport=$autoImport"
+            } else {
+                "vault?sessionId=$sessionId&autoImport=$autoImport"
+            }
+    }
 
     object AuditLog : Screen("audit_log")
 }

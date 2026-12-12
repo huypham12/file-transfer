@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -54,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +87,8 @@ import com.filetransfer.app.presentation.ui.components.getFileIcon
 import com.filetransfer.app.presentation.ui.theme.LanBadgeColor
 import com.filetransfer.app.presentation.ui.theme.RelayBadgeColor
 import com.filetransfer.app.presentation.ui.theme.SecurityWarningColor
+import com.filetransfer.app.presentation.viewmodel.HistoryFileChildItem
+import com.filetransfer.app.presentation.viewmodel.HistoryLocationState
 import com.filetransfer.app.presentation.viewmodel.HistoryTab
 import com.filetransfer.app.presentation.viewmodel.HistoryViewModel
 import java.io.File
@@ -100,6 +104,13 @@ private sealed class DuplicateSaveTarget {
     data class ChildFileTarget(val file: File) : DuplicateSaveTarget()
 }
 
+private data class LocationBadgeSpec(
+    val bg: Color,
+    val fg: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val text: String
+)
+
 /**
  * Màn hình Quản lý lịch sử truyền nhận tệp (FR-HIS-01).
  * Cho phép xem chi tiết tệp đã gửi/đã nhận, mở tệp và lưu vào Downloads.
@@ -110,17 +121,22 @@ fun TransferHistoryScreen(
     viewModel: HistoryViewModel,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenVault: (() -> Unit)? = null
+    onOpenVault: (() -> Unit)? = null,
+    onOpenVaultForSession: ((String?, Boolean) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val activity = context as? FragmentActivity
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
-    var folderDialogSession by remember { mutableStateOf<Pair<TransferSession, List<File>>?>(null) }
+    var folderDialogSession by remember { mutableStateOf<Pair<TransferSession, List<HistoryFileChildItem>>?>(null) }
     var duplicateConfirmTarget by remember { mutableStateOf<DuplicateSaveTarget?>(null) }
     var selectedDetailSession by remember { mutableStateOf<TransferSession?>(null) }
     var pendingHistoryRisk by remember { mutableStateOf<Pair<File, FileRiskAssessment>?>(null) }
+
+    LaunchedEffect(uiState.receivedSessions) {
+        viewModel.refreshDownloadsStatus(context)
+    }
 
     pendingHistoryRisk?.let { (riskFile, assessment) ->
         FileRiskWarningDialog(
@@ -155,7 +171,14 @@ fun TransferHistoryScreen(
                     }
                 },
                 actions = {
-                    if (onOpenVault != null) TextButton(onClick = onOpenVault) { Text(stringResource(R.string.vault_title)) }
+                    if (onOpenVaultForSession != null || onOpenVault != null) {
+                        IconButton(onClick = { onOpenVaultForSession?.invoke(null, false) ?: onOpenVault?.invoke() }) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = stringResource(R.string.vault_title)
+                            )
+                        }
+                    }
                     IconButton(onClick = { viewModel.loadHistory() }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -289,20 +312,53 @@ fun TransferHistoryScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(currentList, key = { it.sessionId }) { session ->
-                        val vaultCount = uiState.vaultCounts[session.sessionId] ?: 0
-                        if (vaultCount > 0 && onOpenVault != null) {
-                            TextButton(onClick = onOpenVault) { Text(stringResource(R.string.vault_history_count, vaultCount)) }
+                        val vaultCount = uiState.vaultFilesBySession[session.sessionId]?.size
+                            ?: uiState.vaultCounts[session.sessionId]
+                            ?: 0
+                        val localFiles = remember(session.sessionId, session.tempFilePath, vaultCount, uiState.vaultFilesBySession) {
+                            viewModel.collectLocalFiles(context, session)
+                        }
+                        val locationState = remember(
+                            session.sessionId,
+                            session.tempFilePath,
+                            vaultCount,
+                            uiState.vaultFilesBySession,
+                            uiState.downloadsSessionIds
+                        ) {
+                            viewModel.resolveSessionLocationState(context, session)
+                        }
+                        val openVaultTarget: ((Boolean) -> Unit)? = when {
+                            onOpenVaultForSession != null -> ({ autoImport -> onOpenVaultForSession(session.sessionId, autoImport) })
+                            onOpenVault != null -> ({ _ -> onOpenVault() })
+                            else -> null
                         }
                         HistorySessionCard(
                             session = session,
+                            locationState = locationState,
+                            vaultCount = vaultCount,
+                            localFilesCount = localFiles.size,
+                            inDownloads = session.sessionId in uiState.downloadsSessionIds,
+                            onVaultAction = openVaultTarget,
+                            onOpenDownloads = {
+                                if (!viewModel.openDownloadsFolder(context)) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Hãy mở trình quản lý tệp ở mục Tải xuống/filetransfer.")
+                                    }
+                                }
+                            },
                             onClick = { selectedDetailSession = session },
                             onOpenFile = {
+                                val childItems = viewModel.buildBatchChildItems(context, session)
                                 val resolvedFile = viewModel.resolveSessionFile(activity, session)
-                                if (resolvedFile == null && vaultCount > 0 && onOpenVault != null) {
-                                    onOpenVault()
-                                } else if (resolvedFile != null && resolvedFile.isDirectory) {
-                                    val childFiles = resolvedFile.listFiles()?.filterNot { it.name.startsWith(".") }?.sortedBy { it.name } ?: emptyList()
-                                    folderDialogSession = Pair(session, childFiles)
+                                val isBatchOrFolder = session.transferType == TransferType.BATCH_FILES ||
+                                    (resolvedFile != null && resolvedFile.isDirectory) ||
+                                    childItems.size > 1
+                                if (locationState == HistoryLocationState.IN_VAULT && openVaultTarget != null) {
+                                    openVaultTarget(false)
+                                } else if (isBatchOrFolder && childItems.isNotEmpty()) {
+                                    folderDialogSession = Pair(session, childItems)
+                                } else if (resolvedFile == null && vaultCount > 0 && openVaultTarget != null) {
+                                    openVaultTarget(false)
                                 } else {
                                     if (activity != null) {
                                         val risk = resolvedFile?.let { FileRiskInspector.inspectFile(it) }
@@ -323,9 +379,12 @@ fun TransferHistoryScreen(
                             onSaveToDownloads = {
                                 val resolvedFile = viewModel.resolveSessionFile(context, session)
                                 if (resolvedFile == null || !resolvedFile.exists()) {
-                                    if (vaultCount > 0 && onOpenVault != null) onOpenVault() else
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
+                                    if (vaultCount > 0 && openVaultTarget != null) {
+                                        openVaultTarget(false)
+                                    } else {
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
+                                        }
                                     }
                                 } else {
                                     coroutineScope.launch {
@@ -333,16 +392,15 @@ fun TransferHistoryScreen(
                                             viewModel.checkFileExistsInDownloads(context, resolvedFile)
                                         }
                                         if (alreadyExisted) {
-                                            // Đã tồn tại -> Mở hộp thoại hỏi người dùng có muốn lưu lần nữa không!
                                             duplicateConfirmTarget = DuplicateSaveTarget.SessionTarget(session, resolvedFile)
                                         } else {
-                                            // Chưa tồn tại -> Lưu ngay
-                                            viewModel.exportFileToDownloads(context, session) { success, msg ->
+                                            viewModel.exportFileToDownloads(context, session) { _, msg ->
                                                 if (msg != null) {
                                                     coroutineScope.launch {
                                                         snackbarHostState.showSnackbar(msg)
                                                     }
                                                 }
+                                                viewModel.refreshDownloadsStatus(context)
                                             }
                                         }
                                     }
@@ -355,13 +413,9 @@ fun TransferHistoryScreen(
         }
 
         if (folderDialogSession != null) {
-            val (session, files) = folderDialogSession!!
-            val isFolder = false
-            val titleText = if (isFolder) {
-                stringResource(R.string.dialog_folder_files_title, "Folder")
-            } else {
-                stringResource(R.string.dialog_batch_files_title, files.size)
-            }
+            val (session, childItems) = folderDialogSession!!
+            val titleText = stringResource(R.string.dialog_batch_files_title, childItems.size)
+            val remainingLocalCount = childItems.count { it.localFile != null }
 
             AlertDialog(
                 onDismissRequest = { folderDialogSession = null },
@@ -380,17 +434,18 @@ fun TransferHistoryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Tổng cộng: ${files.size} tệp tin. Bấm để mở hoặc lưu từng tệp:",
+                            text = "Tổng cộng: ${childItems.size} tệp tin. Trạng thái và thao tác từng tệp:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp),
+                                .height(240.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(files, key = { it.absolutePath }) { subFile ->
+                            items(childItems, key = { it.localFile?.absolutePath ?: "vault:${it.vaultFile?.id ?: it.name}" }) { item ->
+                                val inVault = item.vaultFile != null && item.localFile == null
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(8.dp),
@@ -405,7 +460,7 @@ fun TransferHistoryScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            imageVector = getFileIcon(subFile.name),
+                                            imageVector = getFileIcon(item.name),
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp)
@@ -413,111 +468,152 @@ fun TransferHistoryScreen(
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = subFile.name,
+                                                text = item.name,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = formatFileSize(subFile.length()),
+                                                text = if (inVault) {
+                                                    "${formatFileSize(item.sizeBytes)} • Trong Kho bảo mật"
+                                                } else {
+                                                    "${formatFileSize(item.sizeBytes)} • Trong ứng dụng"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (inVault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(
-                                            onClick = {
-                                                coroutineScope.launch {
-                                                    val alreadyExisted = withContext(Dispatchers.IO) {
-                                                        viewModel.checkFileExistsInDownloads(context, subFile)
+                                        if (inVault) {
+                                            if (onOpenVaultForSession != null || onOpenVault != null) {
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        folderDialogSession = null
+                                                        onOpenVaultForSession?.invoke(session.sessionId, false) ?: onOpenVault?.invoke()
+                                                    },
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Mở Kho", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        } else if (item.localFile != null) {
+                                            val subFile = item.localFile
+                                            IconButton(
+                                                onClick = {
+                                                    coroutineScope.launch {
+                                                        val alreadyExisted = withContext(Dispatchers.IO) {
+                                                            viewModel.checkFileExistsInDownloads(context, subFile)
+                                                        }
+                                                        if (alreadyExisted) {
+                                                            duplicateConfirmTarget = DuplicateSaveTarget.ChildFileTarget(subFile)
+                                                        } else {
+                                                            viewModel.exportSingleChildFile(context, subFile) { _, msg ->
+                                                                if (msg != null) {
+                                                                    coroutineScope.launch {
+                                                                        snackbarHostState.showSnackbar(msg)
+                                                                    }
+                                                                }
+                                                                viewModel.refreshDownloadsStatus(context)
+                                                            }
+                                                        }
                                                     }
-                                                    if (alreadyExisted) {
-                                                        duplicateConfirmTarget = DuplicateSaveTarget.ChildFileTarget(subFile)
-                                                    } else {
-                                                        viewModel.exportSingleChildFile(context, subFile) { success, msg ->
-                                                            if (msg != null) {
-                                                                coroutineScope.launch {
-                                                                    snackbarHostState.showSnackbar(msg)
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Download,
+                                                    contentDescription = "Lưu tệp",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    folderDialogSession = null
+                                                    if (activity != null) {
+                                                        val risk = FileRiskInspector.inspectFile(subFile)
+                                                        if (risk.isRisky) {
+                                                            pendingHistoryRisk = Pair(subFile, risk)
+                                                        } else {
+                                                            viewModel.openFileSecurely(activity, subFile) { _, msg ->
+                                                                if (msg != null) {
+                                                                    coroutineScope.launch {
+                                                                        snackbarHostState.showSnackbar(msg)
+                                                                    }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                }
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Download,
-                                                contentDescription = "Lưu tệp",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        FilledTonalButton(
-                                            onClick = {
-                                                folderDialogSession = null
-                                                if (activity != null) {
-                                                    val risk = FileRiskInspector.inspectFile(subFile)
-                                                    if (risk.isRisky) {
-                                                        pendingHistoryRisk = Pair(subFile, risk)
-                                                    } else {
-                                                        viewModel.openFileSecurely(activity, subFile) { _, msg ->
-                                                            if (msg != null) {
-                                                                coroutineScope.launch {
-                                                                    snackbarHostState.showSnackbar(msg)
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(6.dp),
-                                            modifier = Modifier.padding(start = 4.dp)
-                                        ) {
-                                            Text("Mở", style = MaterialTheme.typography.labelSmall)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier.padding(start = 4.dp)
+                                            ) {
+                                                Text("Mở", style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Nút lưu / giải nén toàn bộ
-                        OutlinedButton(
-                            onClick = {
-                                folderDialogSession = null
-                                val resolvedFile = viewModel.resolveSessionFile(context, session)
-                                if (resolvedFile != null && resolvedFile.exists()) {
-                                    coroutineScope.launch {
-                                        val alreadyExisted = withContext(Dispatchers.IO) {
-                                            viewModel.checkFileExistsInDownloads(context, resolvedFile)
-                                        }
-                                        if (alreadyExisted) {
-                                            duplicateConfirmTarget = DuplicateSaveTarget.SessionTarget(session, resolvedFile)
-                                        } else {
-                                            viewModel.exportFileToDownloads(context, session) { success, msg ->
-                                                if (msg != null) {
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(msg)
+                        if (remainingLocalCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    folderDialogSession = null
+                                    val resolvedFile = viewModel.resolveSessionFile(context, session)
+                                    if (resolvedFile != null && resolvedFile.exists()) {
+                                        coroutineScope.launch {
+                                            val alreadyExisted = withContext(Dispatchers.IO) {
+                                                viewModel.checkFileExistsInDownloads(context, resolvedFile)
+                                            }
+                                            if (alreadyExisted) {
+                                                duplicateConfirmTarget = DuplicateSaveTarget.SessionTarget(session, resolvedFile)
+                                            } else {
+                                                viewModel.exportFileToDownloads(context, session) { _, msg ->
+                                                    if (msg != null) {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(msg)
+                                                        }
                                                     }
+                                                    viewModel.refreshDownloadsStatus(context)
                                                 }
                                             }
                                         }
                                     }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_save_all_to_downloads),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (onOpenVaultForSession != null || onOpenVault != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        folderDialogSession = null
+                                        onOpenVaultForSession?.invoke(session.sessionId, true) ?: onOpenVault?.invoke()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Cất $remainingLocalCount tệp còn lại vào Kho",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isFolder) stringResource(R.string.btn_extract_folder) else stringResource(R.string.btn_save_all_to_downloads),
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            }
                         }
                     }
                 },
@@ -607,6 +703,12 @@ fun TransferHistoryScreen(
 @Composable
 private fun HistorySessionCard(
     session: TransferSession,
+    locationState: HistoryLocationState,
+    vaultCount: Int = 0,
+    localFilesCount: Int = 0,
+    inDownloads: Boolean = false,
+    onVaultAction: ((Boolean) -> Unit)? = null,
+    onOpenDownloads: () -> Unit = {},
     onClick: () -> Unit,
     onOpenFile: () -> Unit,
     onSaveToDownloads: () -> Unit
@@ -635,20 +737,13 @@ private fun HistorySessionCard(
         stringResource(R.string.history_channel_relay)
     }
 
-    val manifestFileName = remember(session.manifestJson) {
-        runCatching {
-            val array = org.json.JSONArray(session.manifestJson)
-            if (array.length() > 0) {
-                val obj = array.getJSONObject(0)
-                val rel = obj.optString("relativePath")
-                if (rel.isNotBlank()) rel else obj.optString("fileName")
-            } else null
-        }.getOrNull()
+    val resolvedFileName = remember(session.manifestJson, session.tempFilePath) {
+        HistoryViewModel.resolveDisplayFileName(session)
     }
-    val fileName = manifestFileName?.takeIf { it.isNotBlank() } ?: when {
+    val fileName = resolvedFileName ?: when {
         isFolder -> stringResource(R.string.history_type_folder)
-        isBatch -> "Gói nhiều tệp"
-        else -> "Tệp chia sẻ"
+        isBatch -> stringResource(R.string.history_default_batch_name)
+        else -> stringResource(R.string.history_default_file_name)
     }
 
     Card(
@@ -754,58 +849,162 @@ private fun HistorySessionCard(
                 }
             }
 
-            // Hàng 3: Các nút hành động (hiện khi hoàn tất hoặc hoàn tất một phần)
-            if (session.status == SessionStatus.COMPLETED || session.status == SessionStatus.PARTIALLY_COMPLETED) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (session.direction.isReceiver && (session.status == SessionStatus.COMPLETED || session.status == SessionStatus.PARTIALLY_COMPLETED)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val spec = when (locationState) {
+                    HistoryLocationState.IN_VAULT -> LocationBadgeSpec(
+                        bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        fg = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Default.Lock,
+                        text = if (vaultCount > 1) "$vaultCount tệp trong Kho bảo mật" else "Trong Kho bảo mật"
+                    )
+                    HistoryLocationState.MIXED_BATCH -> LocationBadgeSpec(
+                        bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        fg = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Default.Lock,
+                        text = "$vaultCount tệp trong Kho • $localFilesCount trong ứng dụng"
+                    )
+                    HistoryLocationState.IN_DOWNLOADS -> LocationBadgeSpec(
+                        bg = LanBadgeColor.copy(alpha = 0.14f),
+                        fg = LanBadgeColor,
+                        icon = Icons.Default.Folder,
+                        text = "Đã chuyển ra Tải xuống"
+                    )
+                    HistoryLocationState.IN_APP -> LocationBadgeSpec(
+                        bg = MaterialTheme.colorScheme.surfaceVariant,
+                        fg = MaterialTheme.colorScheme.onSurfaceVariant,
+                        icon = Icons.Default.InsertDriveFile,
+                        text = if (inDownloads) "Trong ứng dụng • Đã lưu bản sao ở Tải xuống" else "Trong ứng dụng"
+                    )
+                    HistoryLocationState.MISSING -> LocationBadgeSpec(
+                        bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        fg = MaterialTheme.colorScheme.onSurfaceVariant,
+                        icon = Icons.Default.Info,
+                        text = "Không còn tệp trên máy"
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = spec.bg
                 ) {
-                    val openBtnText = when {
-                        isFolder || isBatch -> "Xem danh sách"
-                        else -> stringResource(R.string.history_btn_open)
-                    }
-                    val saveBtnText = when {
-                        isFolder -> "Giải nén tệp"
-                        isBatch -> "Lưu tất cả vào Tải xuống"
-                        else -> stringResource(R.string.history_btn_save_download)
-                    }
-
-                    FilledTonalButton(
-                        onClick = onOpenFile,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = spec.icon,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            tint = spec.fg,
+                            modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = openBtnText,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1
+                            text = spec.text,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = spec.fg
                         )
                     }
+                }
+            }
 
-                    OutlinedButton(
-                        onClick = onSaveToDownloads,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = saveBtnText,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1
-                        )
+            // Hàng 3: Các nút hành động khớp 100% với vị trí thực tế (chỉ cho phiên nhận đã hoàn tất)
+            if (session.direction.isReceiver && (session.status == SessionStatus.COMPLETED || session.status == SessionStatus.PARTIALLY_COMPLETED)) {
+                Spacer(modifier = Modifier.height(12.dp))
+                when (locationState) {
+                    HistoryLocationState.IN_VAULT -> {
+                        if (onVaultAction != null) {
+                            FilledTonalButton(
+                                onClick = { onVaultAction(false) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.vault_open_in_vault), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
                     }
+                    HistoryLocationState.IN_DOWNLOADS -> {
+                        OutlinedButton(
+                            onClick = onOpenDownloads,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.vault_open_downloads), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        }
+                    }
+                    HistoryLocationState.MIXED_BATCH -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onOpenFile,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Xem danh sách", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                            if (onVaultAction != null) {
+                                OutlinedButton(
+                                    onClick = { onVaultAction(true) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Cất $localFilesCount còn lại", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                    HistoryLocationState.IN_APP -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val openBtnText = if (isBatch || localFilesCount > 1) "Xem danh sách" else stringResource(R.string.history_btn_open)
+                            val saveBtnText = if (isBatch || localFilesCount > 1) "Lưu tất cả" else stringResource(R.string.history_btn_save_download)
+
+                            FilledTonalButton(
+                                onClick = onOpenFile,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(openBtnText, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+
+                            OutlinedButton(
+                                onClick = onSaveToDownloads,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(saveBtnText, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                        if (onVaultAction != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { onVaultAction(true) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.vault_move), style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                        }
+                    }
+                    HistoryLocationState.MISSING -> Unit
                 }
             }
         }

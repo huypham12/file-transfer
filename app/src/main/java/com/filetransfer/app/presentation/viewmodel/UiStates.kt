@@ -101,7 +101,8 @@ enum class FileStorageState {
     SANDBOX_ONLY,       // Tệp mới nhận, chỉ có trong Sandbox riêng
     EXPORTING,          // Đang ghi vào MediaStore Downloads
     SAVED_TO_PUBLIC,    // Đã lưu an toàn ra Downloads (Đang tồn tại cả 2 bản)
-    SANDBOX_CLEANED     // Đã dọn dẹp bản tạm Sandbox, chỉ còn ở Downloads
+    SANDBOX_CLEANED,    // Đã dọn dẹp bản tạm Sandbox, chỉ còn ở Downloads
+    VAULTED             // Đã mã hóa vào Kho bảo mật và dọn bản tạm Sandbox
 }
 
 /**

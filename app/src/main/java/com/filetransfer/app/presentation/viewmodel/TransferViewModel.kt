@@ -3,7 +3,6 @@ package com.filetransfer.app.presentation.viewmodel
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.filetransfer.app.core.platform.network.NetworkAddressHelper
 import com.filetransfer.app.core.transfer.TransferCoordinator
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.domain.model.SessionCmd
@@ -100,6 +99,50 @@ class TransferViewModel(
 
     fun setCompletedFilePath(path: String) {
         _uiState.update { it.copy(completedFilePath = path) }
+    }
+
+    fun syncVaultAndDiskState(
+        context: android.content.Context,
+        vaultSessionFiles: List<com.filetransfer.app.domain.model.VaultFileSummary>
+    ) {
+        val state = _uiState.value
+        if (state.state != TransferEngineState.COMPLETED) return
+        val vaultReadyCount = vaultSessionFiles.count { it.state == com.filetransfer.app.domain.model.VaultFileState.READY }
+        val vaultBySource = vaultSessionFiles.associateBy { it.sourcePath }
+
+        if (state.isDirectoryOrBatch) {
+            val updatedList = state.receivedFileList.map { item ->
+                val f = File(item.absolutePath)
+                val inVault = vaultBySource[item.absolutePath]?.state == com.filetransfer.app.domain.model.VaultFileState.READY ||
+                    vaultSessionFiles.any {
+                        it.state == com.filetransfer.app.domain.model.VaultFileState.READY &&
+                            File(it.relativePath).name == item.name &&
+                            !f.exists()
+                    }
+                when {
+                    inVault -> item.copy(storageState = FileStorageState.VAULTED)
+                    !f.exists() && item.storageState == FileStorageState.SAVED_TO_PUBLIC ->
+                        item.copy(storageState = FileStorageState.SANDBOX_CLEANED)
+                    else -> item
+                }
+            }
+            if (updatedList != state.receivedFileList) {
+                _uiState.update { it.copy(receivedFileList = updatedList) }
+            }
+        } else {
+            val filePath = state.completedFilePath
+            val targetFile = if (!filePath.isNullOrBlank()) {
+                File(filePath)
+            } else {
+                File(
+                    context.filesDir,
+                    "${com.filetransfer.app.core.constant.AppConstants.StorageDirectory.TRANSFERS}/${com.filetransfer.app.core.constant.AppConstants.StorageDirectory.COMPLETED}/${state.fileName}"
+                )
+            }
+            if (!targetFile.exists() && vaultReadyCount > 0 && state.singleFileStorageState != FileStorageState.VAULTED) {
+                _uiState.update { it.copy(singleFileStorageState = FileStorageState.VAULTED) }
+            }
+        }
     }
 
     /**
@@ -271,12 +314,26 @@ class TransferViewModel(
             }
 
             override fun onError(errorCode: String, message: String) {
-                val friendlyMessage = when {
-                    message.contains("CANCELED", ignoreCase = true) || errorCode == "0x102" || message.contains("CANCEL", ignoreCase = true) ->
-                        "Người gửi đã chủ động dừng phiên truyền này."
-                    errorCode == ErrorCode.ERR_RELAY_UNAVAILABLE || message.contains("Relay", ignoreCase = true) ->
+                val friendlyMessage = when (errorCode) {
+                    ErrorCode.ERR_DEVICE_REJECTED ->
+                        "Người gửi đã từ chối yêu cầu nhận tệp."
+                    ErrorCode.ERR_SESSION_REVOKED ->
+                        "Người gửi đã thu hồi quyền truy cập phiên chia sẻ này."
+                    ErrorCode.ERR_SESSION_EXPIRED ->
+                        "Mã nhận tệp đã hết hạn. Nhờ người gửi tạo mã mới."
+                    ErrorCode.ERR_SESSION_FULL ->
+                        "Đã đạt giới hạn thiết bị nhận của phiên chia sẻ."
+                    ErrorCode.ERR_RELAY_UNAVAILABLE ->
                         "Mất kết nối với máy chủ chuyển tiếp Relay."
-                    else -> message
+                    ErrorCode.ERR_RELAY_CHANNEL_BUSY ->
+                        "Đang có thiết bị khác nhận qua Relay. Chờ thiết bị đó hoàn tất hoặc kết nối cùng Wi-Fi."
+                    else -> when {
+                        message.contains("CMD_CANCEL", ignoreCase = true) ||
+                            message.contains("yêu cầu CANCEL", ignoreCase = true) ||
+                            message.contains("CANCELED", ignoreCase = true) ->
+                            "Người gửi đã chủ động dừng phiên truyền này."
+                        else -> message
+                    }
                 }
                 _uiState.update { current ->
                     val retrying = current.state == TransferEngineState.RECONNECTING &&
@@ -802,39 +859,39 @@ class TransferViewModel(
         }
     }
 
-    fun pauseTransfer(sessionId: String) {
-        scope.launch {
-            controlSessionUseCase(sessionId, SessionCmd.PAUSE)
-            _uiState.update { it.copy(state = TransferEngineState.PAUSED) }
+    fun pauseTransfer(sessionId: String): Job {
+        _uiState.update { it.copy(state = TransferEngineState.PAUSED) }
+        return scope.launch {
+            controlSessionUseCase(sessionId, SessionCmd.PAUSE).collect {}
         }
     }
 
-    fun resumeTransfer(sessionId: String) {
-        scope.launch {
-            controlSessionUseCase(sessionId, SessionCmd.RESUME)
-            _uiState.update { it.copy(state = TransferEngineState.TRANSFERRING) }
+    fun resumeTransfer(sessionId: String): Job {
+        _uiState.update { it.copy(state = TransferEngineState.TRANSFERRING) }
+        return scope.launch {
+            controlSessionUseCase(sessionId, SessionCmd.RESUME).collect {}
         }
     }
 
-    fun cancelTransfer(sessionId: String) {
+    fun cancelTransfer(sessionId: String): Job {
         pendingManifestRiskDeferred?.complete(false)
         pendingManifestRiskDeferred = null
-        scope.launch {
-            controlSessionUseCase(sessionId, SessionCmd.CANCEL)
-            _uiState.update {
-                it.copy(
-                    state = TransferEngineState.CANCELLED,
-                    pendingRiskyManifestFiles = emptyList(),
-                    isWaitingManifestRiskConfirm = false
-                )
-            }
-            progressJob?.cancel()
+        _uiState.update {
+            it.copy(
+                state = TransferEngineState.CANCELLED,
+                pendingRiskyManifestFiles = emptyList(),
+                isWaitingManifestRiskConfirm = false
+            )
+        }
+        progressJob?.cancel()
+        return scope.launch {
+            controlSessionUseCase(sessionId, SessionCmd.CANCEL).collect {}
         }
     }
 
-    fun pauseSession(sessionId: String) = pauseTransfer(sessionId)
-    fun resumeSession(sessionId: String) = resumeTransfer(sessionId)
-    fun cancelSession(sessionId: String) = cancelTransfer(sessionId)
+    fun pauseSession(sessionId: String): Job = pauseTransfer(sessionId)
+    fun resumeSession(sessionId: String): Job = resumeTransfer(sessionId)
+    fun cancelSession(sessionId: String): Job = cancelTransfer(sessionId)
 
     override fun onCleared() {
         super.onCleared()

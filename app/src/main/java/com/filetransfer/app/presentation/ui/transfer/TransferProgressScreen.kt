@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
@@ -52,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +77,10 @@ import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.security.sanitizer.FileRiskAssessment
 import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.core.transfer.TransferEngineState
+import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.TransferChannel
+import com.filetransfer.app.domain.model.VaultFileState
+import com.filetransfer.app.domain.model.VaultFileSummary
 import com.filetransfer.app.presentation.ui.components.FileRiskWarningDialog
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.ui.components.getFileIcon
@@ -99,13 +104,19 @@ fun TransferProgressScreen(
     viewModel: TransferViewModel,
     onBackClick: () -> Unit,
     onReturnHome: () -> Unit = onBackClick,
-    onOpenVault: (() -> Unit)? = null
+    onOpenVault: ((Boolean) -> Unit)? = null,
+    vaultCount: Int = 0,
+    vaultSessionFiles: List<VaultFileSummary> = emptyList()
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     var showCancelDialog by remember { mutableStateOf(false) }
     var biometricFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var exportFeedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(vaultSessionFiles, uiState.state) {
+        viewModel.syncVaultAndDiskState(context, vaultSessionFiles)
+    }
 
     val channelColor = if (uiState.channel == TransferChannel.DIRECT_LAN) LanBadgeColor else RelayBadgeColor
 
@@ -245,7 +256,7 @@ fun TransferProgressScreen(
             // Phần 1: Tên tệp & Đối tác phần cứng
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = uiState.fileName.ifBlank { "Tệp chia sẻ" },
+                    text = uiState.fileName.ifBlank { stringResource(com.filetransfer.app.R.string.history_default_file_name) },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
@@ -516,11 +527,15 @@ fun TransferProgressScreen(
                         )
                     }
 
-                    if (!uiState.errorMessage.isNullOrBlank()) {
+                    if (!uiState.errorMessage.isNullOrBlank() || !uiState.errorCode.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        val localizedError = uiState.errorCode?.let {
-                            UiErrorMapper.getLocalizedMessageFromCode(context, it, uiState.errorMessage ?: "")
-                        } ?: uiState.errorMessage ?: ""
+                        val localizedError = when {
+                            uiState.errorCode == null || uiState.errorCode == ErrorCode.ERR_SYSTEM_EXCEPTION ->
+                                uiState.errorMessage?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.err_unknown)
+                            else ->
+                                UiErrorMapper.getLocalizedMessageFromCode(context, uiState.errorCode!!, uiState.errorMessage ?: "")
+                        }
                         Text(
                             text = localizedError,
                             style = MaterialTheme.typography.bodySmall,
@@ -541,20 +556,19 @@ fun TransferProgressScreen(
 
             // Phần 4: Nút Mở tệp an toàn hoặc Duyệt danh sách tệp (Khi đã Hoàn tất)
             if (uiState.state == TransferEngineState.COMPLETED) {
-                if (onOpenVault != null && (uiState.completedFilePath != null || uiState.receivedFileList.isNotEmpty())) {
-                    OutlinedButton(onClick = onOpenVault, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.vault_move))
-                    }
-                }
                 val activity = context as? FragmentActivity
                 val targetFilePath = uiState.completedFilePath
                 val targetFile = if (!targetFilePath.isNullOrBlank()) File(targetFilePath) else File(context.filesDir, "${AppConstants.StorageDirectory.TRANSFERS}/${AppConstants.StorageDirectory.COMPLETED}/${uiState.fileName}")
+                val targetFileExists = remember(targetFilePath, uiState.singleFileStorageState, vaultCount) { targetFile.exists() }
 
                 if (uiState.isDirectoryOrBatch || targetFile.isDirectory) {
                     // TRƯỜNG HỢP NHIỀU TỆP (BATCH)
                     val savedCount = uiState.receivedFileList.count {
                         it.storageState == FileStorageState.SAVED_TO_PUBLIC || it.storageState == FileStorageState.SANDBOX_CLEANED
                     }
+                    val vaultedBatchCount = uiState.receivedFileList.count {
+                        it.storageState == FileStorageState.VAULTED
+                    }.coerceAtLeast(vaultSessionFiles.count { it.state == VaultFileState.READY })
                     val totalBatchCount = uiState.receivedFileList.size
 
                     Card(
@@ -632,6 +646,26 @@ fun TransferProgressScreen(
                                         progress = { if (totalBatchCount > 0) savedCount.toFloat() / totalBatchCount.toFloat() else 0f },
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                    if (vaultedBatchCount > 0) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Đã cất trong Kho bảo mật:",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "$vaultedBatchCount / $totalBatchCount tệp",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -647,6 +681,9 @@ fun TransferProgressScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 uiState.receivedFileList.forEach { item ->
+                                    val childExists = File(item.absolutePath).exists()
+                                    val isChildInVault = item.storageState == FileStorageState.VAULTED ||
+                                        (!childExists && vaultSessionFiles.any { File(it.relativePath).name == item.name })
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(10.dp),
@@ -685,17 +722,36 @@ fun TransferProgressScreen(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                     Text(
-                                                        text = when (item.storageState) {
-                                                            FileStorageState.SAVED_TO_PUBLIC -> "• Đã lưu vào Tải xuống"
-                                                            FileStorageState.SANDBOX_CLEANED -> "• Đã xóa bản trong ứng dụng"
+                                                        text = when {
+                                                            isChildInVault -> "• Trong Kho bảo mật"
+                                                            item.storageState == FileStorageState.SAVED_TO_PUBLIC -> "• Đã lưu vào Tải xuống"
+                                                            item.storageState == FileStorageState.SANDBOX_CLEANED -> "• Đã xóa bản trong ứng dụng"
                                                             else -> "• Trong ứng dụng"
                                                         },
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = if (item.storageState == FileStorageState.SAVED_TO_PUBLIC) LanBadgeColor else MaterialTheme.colorScheme.secondary
+                                                        color = when {
+                                                            isChildInVault -> MaterialTheme.colorScheme.primary
+                                                            item.storageState == FileStorageState.SAVED_TO_PUBLIC -> LanBadgeColor
+                                                            else -> MaterialTheme.colorScheme.secondary
+                                                        }
                                                     )
                                                 }
                                             }
 
+                                            if (isChildInVault && onOpenVault != null) {
+                                                FilledTonalButton(
+                                                    onClick = { onOpenVault(false) },
+                                                    shape = RoundedCornerShape(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Lock,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Mở", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            } else {
                                             // Nút mở bảo mật qua vân tay
                                             var pendingChildRisk by remember { mutableStateOf<Pair<File, FileRiskAssessment>?>(null) }
                                             pendingChildRisk?.let { (riskFile, assessment) ->
@@ -757,6 +813,7 @@ fun TransferProgressScreen(
                                                     tint = if (item.storageState == FileStorageState.SAVED_TO_PUBLIC) LanBadgeColor else MaterialTheme.colorScheme.primary
                                                 )
                                             }
+                                            }
                                         }
                                     }
                                 }
@@ -805,6 +862,30 @@ fun TransferProgressScreen(
                                 }
                             }
 
+                            val remainingSandboxFiles = uiState.receivedFileList.count { File(it.absolutePath).exists() }
+                            val hasBatchSandboxFiles = remainingSandboxFiles > 0
+                            if (onOpenVault != null && (vaultCount > 0 || vaultedBatchCount > 0 || hasBatchSandboxFiles)) {
+                                OutlinedButton(
+                                    onClick = { onOpenVault(hasBatchSandboxFiles) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = when {
+                                            !hasBatchSandboxFiles -> stringResource(R.string.vault_open_in_vault)
+                                            vaultedBatchCount > 0 -> "Cất $remainingSandboxFiles tệp còn lại vào Kho"
+                                            else -> stringResource(R.string.vault_move)
+                                        }
+                                    )
+                                }
+                            }
+
                             if (biometricFeedbackMessage != null) {
                                 Text(
                                     text = biometricFeedbackMessage ?: "",
@@ -842,19 +923,55 @@ fun TransferProgressScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val isMovedToVault = (vaultCount > 0 || vaultSessionFiles.isNotEmpty()) && !targetFileExists
+                            if (isMovedToVault) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                             Text(
-                                text = when (uiState.singleFileStorageState) {
-                                    FileStorageState.SAVED_TO_PUBLIC -> "Đã lưu vào Tải xuống/filetransfer"
-                                    FileStorageState.SANDBOX_CLEANED -> "Đã xóa bản trong ứng dụng. Bản trong Tải xuống vẫn còn."
-                                    else -> "Tệp được lưu trong ứng dụng"
+                                text = when {
+                                    isMovedToVault -> "Đã bảo vệ an toàn trong Kho bảo mật"
+                                    uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC -> "Đã lưu vào Tải xuống/filetransfer"
+                                    uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED -> "Đã xóa bản trong ứng dụng. Bản trong Tải xuống vẫn còn."
+                                    else -> "Tệp đang lưu tạm trong ứng dụng"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 textAlign = TextAlign.Center
                             )
+                            if (isMovedToVault) {
+                                Text(
+                                    text = "Bản thường đã xóa khỏi bộ nhớ tạm. Nhập mã PIN 6 số để mở hoặc lưu ra máy.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                             Spacer(modifier = Modifier.height(4.dp))
 
+                            if (isMovedToVault) {
+                                if (onOpenVault != null) {
+                                    Button(
+                                        onClick = { onOpenVault(false) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(stringResource(R.string.vault_open_in_vault))
+                                    }
+                                }
+                            } else {
                             // Nút 1: Xác thực vân tay mở tệp (Bảo mật cao)
                             var pendingSingleRisk by remember { mutableStateOf<FileRiskAssessment?>(null) }
                             pendingSingleRisk?.let { assessment ->
@@ -910,27 +1027,62 @@ fun TransferProgressScreen(
                                 Text(if (isBioRequired) "Mở tệp (Cần xác nhận khóa máy)" else "Mở tệp")
                             }
 
-                            // Nút 2: Lưu vào thư mục Downloads của máy (Luôn cho phép bấm, hỏi xác nhận nếu trùng)
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.exportSingleFileSmart(context, targetFile, forceOverwrite = false)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = if (uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC || uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED) Icons.Default.Done else Icons.Default.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            // Tầng 2: Chọn nơi cất giữ tệp (Tải xuống vs Kho bảo mật)
+                            if (targetFileExists || onOpenVault != null) {
                                 Text(
-                                    text = if (uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC || uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED) {
-                                        "Lưu lại vào Tải xuống"
-                                    } else {
-                                        "Lưu vào thư mục Tải xuống"
-                                    }
+                                    text = "Chọn nơi giữ tệp",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            viewModel.exportSingleFileSmart(context, targetFile, forceOverwrite = false)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC || uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED) Icons.Default.Done else Icons.Default.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (uiState.singleFileStorageState == FileStorageState.SAVED_TO_PUBLIC || uiState.singleFileStorageState == FileStorageState.SANDBOX_CLEANED) {
+                                                "Lưu lại"
+                                            } else {
+                                                "Tải xuống"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    if (targetFileExists && onOpenVault != null) {
+                                        OutlinedButton(
+                                            onClick = { onOpenVault(true) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Kho bảo mật",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             }
 
                             // Banner Gợi ý Dọn dẹp Sandbox khi tệp đã lưu ra Downloads

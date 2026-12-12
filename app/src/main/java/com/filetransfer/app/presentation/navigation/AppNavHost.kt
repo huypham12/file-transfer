@@ -2,6 +2,7 @@ package com.filetransfer.app.presentation.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -43,10 +44,32 @@ fun AppNavHost(
         startDestination = startDestination,
         modifier = modifier
     ) {
-        composable(Screen.Vault.route) {
-            if (vaultViewModel != null) com.filetransfer.app.presentation.ui.vault.VaultScreen(vaultViewModel) {
-                navController.popBackStack()
-                historyViewModel?.loadHistory()
+        composable(
+            route = Screen.Vault.route,
+            arguments = listOf(
+                navArgument(Screen.Vault.ARG_SESSION_ID) {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument(Screen.Vault.ARG_AUTO_IMPORT) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val focusSessionId = backStackEntry.arguments?.getString(Screen.Vault.ARG_SESSION_ID)
+            val autoImport = backStackEntry.arguments?.getBoolean(Screen.Vault.ARG_AUTO_IMPORT) ?: false
+            if (vaultViewModel != null) {
+                com.filetransfer.app.presentation.ui.vault.VaultScreen(
+                    viewModel = vaultViewModel,
+                    focusSessionId = focusSessionId,
+                    autoImport = autoImport,
+                    onBack = {
+                        navController.popBackStack()
+                        historyViewModel?.loadHistory()
+                    }
+                )
             }
         }
         // 1. Màn hình Chính (Home Screen)
@@ -64,7 +87,7 @@ fun AppNavHost(
                 onNavigateToReceiverHome = {
                     navController.navigate(Screen.ReceiverHome.route)
                 },
-                onNavigateToVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
+                onNavigateToVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.createRoute()) }) else null
             )
         }
 
@@ -133,6 +156,8 @@ fun AppNavHost(
             LaunchedEffect(sessionId) {
                 transferViewModel.attachSession(sessionId)
             }
+            val vaultUiState = vaultViewModel?.ui?.collectAsState()?.value
+            val vaultSessionFiles = vaultUiState?.sessionFiles?.get(sessionId).orEmpty()
             TransferProgressScreen(
                 sessionId = sessionId,
                 viewModel = transferViewModel,
@@ -143,7 +168,11 @@ fun AppNavHost(
                         launchSingleTop = true
                     }
                 },
-                onOpenVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
+                onOpenVault = if (vaultViewModel != null) ({ autoImport ->
+                    navController.navigate(Screen.Vault.createRoute(sessionId, autoImport = autoImport))
+                }) else null,
+                vaultCount = vaultUiState?.sessionCounts?.get(sessionId) ?: 0,
+                vaultSessionFiles = vaultSessionFiles
             )
         }
 
@@ -161,7 +190,10 @@ fun AppNavHost(
                 TransferHistoryScreen(
                     viewModel = historyViewModel,
                     onBackClick = { navController.popBackStack() },
-                    onOpenVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.route) }) else null
+                    onOpenVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.createRoute()) }) else null,
+                    onOpenVaultForSession = if (vaultViewModel != null) ({ targetSessionId, autoImport ->
+                        navController.navigate(Screen.Vault.createRoute(targetSessionId, autoImport = autoImport))
+                    }) else null
                 )
             }
         }

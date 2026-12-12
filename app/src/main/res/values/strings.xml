@@ -25,7 +25,7 @@
     <string name="err_0x105_session_full">Đã đạt giới hạn thiết bị nhận. Nhờ người gửi kiểm tra danh sách thiết bị hoặc tạo mã mới.</string>
     <string name="err_0x201_relay_unavailable">Chưa thể nhận tệp qua Internet. Kiểm tra kết nối mạng rồi thử lại, hoặc kết nối hai thiết bị với cùng mạng Wi-Fi.</string>
     <string name="err_0x202_server_timeout">Thiết bị gửi chưa phản hồi. Kiểm tra thiết bị gửi còn đang chia sẻ rồi thử lại.</string>
-    <string name="err_0x203_bind_error">Chưa kết nối được qua mạng này. Kiểm tra lại kết nối trên hai thiết bị rồi thử lại.</string>
+    <string name="err_0x203_bind_error">Không thể mở cổng kết nối trên thiết bị này. Đóng phiên đang chạy rồi thử lại.</string>
     <string name="err_0x301_checksum_mismatch">Tệp nhận được không khớp. Hãy nhận lại tệp.</string>
     <string name="err_0x302_insufficient_storage">Không đủ dung lượng để nhận tệp. Giải phóng thêm bộ nhớ rồi thử lại.</string>
     <string name="err_0x303_relay_busy">Đang có thiết bị khác nhận qua Internet. Chờ thiết bị đó nhận xong rồi thử lại, hoặc kết nối hai máy với cùng Wi-Fi để nhận trực tiếp.</string>
@@ -81,7 +81,7 @@
     <string name="sender_approval_manual_title">Duyệt từng thiết bị</string>
     <string name="sender_approval_manual_desc">Xem tên thiết bị trước khi cho phép nhận tệp</string>
     <string name="sender_approval_auto_title">Cho phép tự động</string>
-    <string name="sender_approval_auto_desc">Không cần duyệt từng thiết bị. Vẫn áp dụng thời hạn mã và giới hạn thiết bị nhận. Khi nhận qua Internet, hai bên cần đối chiếu mã bảo mật.</string>
+    <string name="sender_approval_auto_desc">Không cần duyệt từng thiết bị. Vẫn áp dụng thời hạn mã và giới hạn thiết bị nhận.</string>
     <string name="sender_file_list_title">Tệp đã chọn (%1$d)</string>
     <string name="sender_empty_files_title">Chưa có tệp nào được chọn</string>
     <string name="sender_empty_files_subtitle">Nhấn Chọn tệp để bắt đầu. Bạn có thể chọn nhiều tệp.</string>
@@ -203,6 +203,8 @@
     <string name="msg_batch_saved_success">Đã lưu %1$d tệp vào Tải xuống/filetransfer</string>
     <string name="history_type_folder">Thư mục</string>
     <string name="history_type_batch">%1$d tệp tin</string>
+    <string name="history_default_file_name">Tệp chia sẻ</string>
+    <string name="history_default_batch_name">Gói nhiều tệp</string>
     <string name="dialog_batch_files_title">Danh sách tệp tin (%1$d tệp)</string>
     <string name="dialog_folder_files_title">Nội dung thư mục: %1$s</string>
     <string name="risk_file_preview_title">Cảnh báo tệp có rủi ro cao</string>

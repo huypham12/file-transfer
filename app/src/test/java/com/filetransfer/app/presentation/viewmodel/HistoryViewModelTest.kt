@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -248,6 +249,178 @@ class HistoryViewModelTest {
         assertEquals(SessionStatus.PARTIALLY_COMPLETED, partial?.status)
         assertEquals("Stopped by user", partial?.closeReason)
         assertEquals(5, partial?.maxReceivers)
+    }
+
+    @Test
+    fun testLoadHistory_calledRepeatedlyOnActiveFlow_doesNotExposeCancellationError() = runBlocking {
+        insertSampleSessions()
+
+        viewModel.loadHistory()
+        viewModel.loadHistory()
+        viewModel.loadHistory()
+
+        val state = viewModel.uiState.value
+        assertNull("Hủy Job cũ khi tải lại không được gán lỗi CancellationException vào errorMessage", state.errorMessage)
+        assertEquals(1, state.receivedSessions.size)
+        assertEquals(2, state.sentSessions.size)
+    }
+
+    @Test
+    fun testLoadHistory_whenVaultSessionCountsThrows_stillDisplaysHistory() = runBlocking {
+        insertSampleSessions()
+        val failingVaultRepo = object : com.filetransfer.app.domain.repository.IVaultRepository {
+            override val status = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.domain.model.VaultStatus())
+            override suspend fun initialize() {}
+            override suspend fun setup(password: CharArray) {}
+            override suspend fun unlock(password: CharArray) {}
+            override fun lock() {}
+            override suspend fun changePassword(current: CharArray, replacement: CharArray) {}
+            override suspend fun sources(): List<com.filetransfer.app.domain.model.VaultSource> = emptyList()
+            override suspend fun files(): List<com.filetransfer.app.domain.model.VaultFile> = emptyList()
+            override suspend fun fileSummaries(): List<com.filetransfer.app.domain.model.VaultFileSummary> = emptyList()
+            override suspend fun sessionCounts(): Map<String, Int> = throw IllegalStateException("Vault DB unavailable")
+            override suspend fun importFile(source: com.filetransfer.app.domain.model.VaultSource): com.filetransfer.app.domain.model.VaultImportResult {
+                error("unused")
+            }
+            override suspend fun importExternalFile(input: com.filetransfer.app.domain.model.ExternalVaultInput): com.filetransfer.app.domain.model.VaultExternalImportResult {
+                error("unused")
+            }
+            override suspend fun retryCleanup(id: String) {}
+            override suspend fun preparePreview(id: String): String = ""
+            override suspend fun export(id: String, output: java.io.OutputStream) {}
+            override suspend fun delete(id: String) {}
+            override suspend fun reset() {}
+        }
+        val vmWithFailingVault = HistoryViewModel(
+            transferRepository = transferRepository,
+            openFileSecurelyUseCase = null,
+            customScope = CoroutineScope(Dispatchers.Unconfined),
+            vaultRepository = failingVaultRepo
+        )
+
+        val state = vmWithFailingVault.uiState.value
+        assertNull("Lỗi đọc Vault count không được chặn hiển thị lịch sử", state.errorMessage)
+        assertEquals(1, state.receivedSessions.size)
+        assertEquals(2, state.sentSessions.size)
+        assertTrue(state.vaultCounts.isEmpty())
+    }
+
+    @Test
+    fun testBatchChildItemsAndLocationState_mixedLocalAndVaultFiles() {
+        runBlocking {
+        val batchDir = java.io.File.createTempFile("history_batch", "").apply {
+            delete()
+            mkdirs()
+        }
+        val remainingLocal = java.io.File(batchDir, "kept.txt").apply { writeText("keep") }
+        val movedVaultPath = java.io.File(batchDir, "secret.pdf").absolutePath
+
+        val session = com.filetransfer.app.domain.model.TransferSession(
+            sessionId = "sess_mixed",
+            sessionToken = "tok_mixed",
+            direction = com.filetransfer.app.domain.model.TransferDirection.RECEIVER,
+            channel = com.filetransfer.app.domain.model.TransferChannel.DIRECT_LAN,
+            peerDeviceModel = "Pixel",
+            peerFingerprint = "fp_pixel",
+            approvalMode = com.filetransfer.app.domain.model.ApprovalMode.AUTO_ACCEPT,
+            transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
+            totalBytes = 1024L,
+            manifestJson = "[]",
+            status = com.filetransfer.app.domain.model.SessionStatus.COMPLETED,
+            startedAt = System.currentTimeMillis(),
+            tempFilePath = batchDir.absolutePath
+        )
+        transferRepository.createSession(session)
+
+        val fakeVault = object : com.filetransfer.app.domain.repository.IVaultRepository {
+            override val status = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.domain.model.VaultStatus())
+            override suspend fun initialize() {}
+            override suspend fun setup(password: CharArray) {}
+            override suspend fun unlock(password: CharArray) {}
+            override fun lock() {}
+            override suspend fun changePassword(current: CharArray, replacement: CharArray) {}
+            override suspend fun sources() = emptyList<com.filetransfer.app.domain.model.VaultSource>()
+            override suspend fun files() = emptyList<com.filetransfer.app.domain.model.VaultFile>()
+            override suspend fun fileSummaries() = listOf(
+                com.filetransfer.app.domain.model.VaultFileSummary(
+                    id = "v1",
+                    sessionId = "sess_mixed",
+                    relativePath = "${batchDir.name}/secret.pdf",
+                    sourcePath = movedVaultPath,
+                    size = 512L,
+                    state = com.filetransfer.app.domain.model.VaultFileState.READY,
+                    isExternal = false
+                )
+            )
+            override suspend fun sessionCounts() = mapOf("sess_mixed" to 1)
+            override suspend fun importFile(source: com.filetransfer.app.domain.model.VaultSource) = error("unused")
+            override suspend fun importExternalFile(input: com.filetransfer.app.domain.model.ExternalVaultInput) = error("unused")
+            override suspend fun retryCleanup(id: String) {}
+            override suspend fun preparePreview(id: String) = ""
+            override suspend fun export(id: String, output: java.io.OutputStream) {}
+            override suspend fun delete(id: String) {}
+            override suspend fun reset() {}
+        }
+
+        val vm = HistoryViewModel(
+            transferRepository = transferRepository,
+            openFileSecurelyUseCase = null,
+            customScope = CoroutineScope(Dispatchers.Unconfined),
+            vaultRepository = fakeVault
+        )
+
+        assertEquals(HistoryLocationState.MIXED_BATCH, vm.resolveSessionLocationState(null, session))
+        val children = vm.buildBatchChildItems(null, session)
+        assertEquals(2, children.size)
+        val localChild = children.first { it.name == remainingLocal.name }
+        val vaultChild = children.first { it.name == "secret.pdf" }
+        assertNotNull(localChild.localFile)
+        assertNull(localChild.vaultFile)
+        assertNull(vaultChild.localFile)
+        assertNotNull(vaultChild.vaultFile)
+
+        batchDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolveDisplayFileName_usesTempFileNameWhenManifestEmptyAndSkipsPlaceholders() {
+        val withRealTemp = TransferSession(
+            sessionId = "s_real",
+            sessionToken = "t_real",
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            peerDeviceModel = "Emulator",
+            peerFingerprint = "fp",
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = 182897L,
+            manifestJson = "[]",
+            tempFilePath = "/data/user/0/com.filetransfer.app.debug/files/transfers/completed/anh-phong-canh-66-1.jpg",
+            status = SessionStatus.COMPLETED
+        )
+        assertEquals("anh-phong-canh-66-1.jpg", HistoryViewModel.resolveDisplayFileName(withRealTemp))
+
+        val withPlaceholderTemp = withRealTemp.copy(
+            manifestJson = "[]",
+            tempFilePath = "/data/user/0/com.filetransfer.app.debug/files/transfers/completed/file_12345678"
+        )
+        assertNull(HistoryViewModel.resolveDisplayFileName(withPlaceholderTemp))
+
+        val withManifest = withPlaceholderTemp.copy(
+            manifestJson = """[{"relativePath":"tai_lieu.pdf","fileSize":1024}]"""
+        )
+        assertEquals("tai_lieu.pdf", HistoryViewModel.resolveDisplayFileName(withManifest))
+    }
+
+    @Test
+    fun updateSessionManifest_updatesStoredManifestJson() = runBlocking {
+        insertSampleSessions()
+        val updatedManifest = """[{"relativePath":"anh-moi.jpg","fileSize":1234,"mimeType":"image/jpeg"}]"""
+        transferRepository.updateSessionManifest("recv_001", updatedManifest)
+
+        val updated = transferRepository.getSessionById("recv_001")
+        assertNotNull(updated)
+        assertEquals(updatedManifest, updated?.manifestJson)
     }
 }
 
