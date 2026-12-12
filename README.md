@@ -70,10 +70,10 @@ Hiện nay, việc chia sẻ tệp tin giữa các thiết bị di động thư�
 ### 1.2 Giải pháp của `filetransfer`
 `filetransfer` là giải pháp chia sẻ tệp tin di động **Local-First**, ưu tiên truyền trực tiếp qua mạng nội bộ mà không cần Internet, đồng thời sẵn sàng chuyển tiếp an toàn khi ở ngoài Internet:
 * **Hỗ trợ chia sẻ linh hoạt:** Gửi 1 tệp lẻ (`SINGLE_FILE`) hoặc một gói nhiều tệp tin (`BATCH_FILES`) được nén/bung luồng an toàn.
-* **Tốc độ cực cao:** Đạt **25 – 45 MB/s** trong mạng Wi-Fi cục bộ.
-* **Mô hình 1-N Local Drop:** Một thiết bị phát có thể phục vụ tối đa **5 thiết bị nhận** cùng lúc.
-* **Truyền liên mạng qua Cloudflare Tunnel:** Hai máy ở hai nơi khác nhau (khác hoàn toàn mạng Wi-Fi hoặc dùng 4G/5G) vẫn truyền tệp an toàn thông qua Cloudflare Quick Tunnel mà **không cần mở cổng mạng (Port Forwarding), không cần IP tĩnh**.
-* **Tuyệt đối an toàn:** Không một bên thứ ba nào (kể cả Cloudflare hay máy chủ trung chuyển Relay) có thể đọc hoặc lưu giữ dữ liệu của người dùng nhờ mã hóa đầu cuối E2EE (AES-256-GCM + SAS).
+* **Tốc độ cao trên LAN:** Truyền trực tiếp qua TCP TLS mTLS (Port `8889`, chunk `256 KB`) trong mạng Wi-Fi / Hotspot cục bộ mà **không cần Internet hay Relay Server**.
+* **Mô hình 1-1 và 1-N:** Một thiết bị phát phục vụ mặc định tối đa **5 thiết bị nhận** (tùy chọn trong Cài đặt `1, 2, 3, 5, 8` theo ngưỡng cấp phát của `BufferPoolManager`).
+* **Chuyển tiếp liên mạng khi cần:** Khi hai máy khác mạng Wi-Fi / dùng 4G hoặc không kết nối trực tiếp được, ứng dụng sử dụng **Go Zero-Knowledge Relay (`:8080`)** kết hợp **Cloudflare Tunnel (`wss://*.trycloudflare.com`)** hoặc tự dò Relay trong LAN qua **UDP Discovery (`:8081`)**.
+* **Kho bảo mật (Secure Vault) & Lịch sử 4 trạng thái:** Sau khi nhận tệp, người dùng có thể xem trực tiếp, lưu bản sao / chuyển ra `Downloads/filetransfer`, hoặc bấm **Cất vào Kho bảo mật** 1 chạm để mã hóa cục bộ bằng **Tink Streaming AEAD** kết hợp **mã PIN 6 số** (PBKDF2 150.000 vòng + AndroidKeyStore) và thêm trực tiếp tệp từ bộ nhớ thiết bị (`+ Thêm tệp từ thiết bị`).
 
 ---
 
@@ -98,11 +98,11 @@ flowchart TD
 
     subgraph Core ["Tầng Động cơ Cốt lõi (Core Engine)"]
         Coord["TransferCoordinator (Nhạc trưởng định tuyến)"]
-        LanEng["LanTransferEngine (Port 8889 / 1-N Socket)"]
-        RelayEng["RelayClientEngine (WebSocket E2EE)"]
-        BufMgr["BufferPoolManager (Chunk 64KB, RAM <= 120MB)"]
+        LanEng["LanTransferEngine (Port 8889 / 1-N TLS mTLS)"]
+        RelayEng["RelayClientEngine (WebSocket TLS mTLS)"]
+        BufMgr["BufferPoolManager (Pool 32 x 256KB, tối đa 8 máy nhận)"]
         SafeExt["SafeStreamExtractor (Chống Zip Slip)"]
-        Crypto["CryptoEngine (HKDF, AES-256-GCM, ECDH)"]
+        Crypto["Crypto & VaultCrypto (HKDF, TLS mTLS, Tink AEAD)"]
     end
 
     subgraph Data ["Tầng Dữ liệu & Bền vững (Data Layer)"]
@@ -154,9 +154,9 @@ flowchart LR
 | **Môi trường** | Chung mạng Wi-Fi nội bộ / Hotspot di động | **Khác hoàn toàn mạng Wi-Fi, dùng 4G/5G**, hoặc Wi-Fi bật **AP Isolation** |
 | **Cơ chế** | Kết nối trực tiếp qua TCP Socket (Port 8889) | WebSocket nhị phân (`/v1/stream`) qua **Cloudflare Tunnel (`wss://*.trycloudflare.com`)** |
 | **Mở mạng Internet** | Không cần | **Tự động 100% qua `cloudflared.exe`** (Không cần mở cổng Modem, không cần IP tĩnh) |
-| **Quy mô phiên** | **1 Người gửi $\rightarrow$ Tối đa 5 Người nhận** đồng thời | **1 Người gửi $\rightarrow$ 1 Người nhận** (Point-to-Point) |
-| **Tốc độ** | Rất cao: **25 – 45 MB/s** | Phụ thuộc tốc độ Internet / 4G của hai thiết bị |
-| **Bảo mật** | OOB QR Verification, SHA-256 stream check | **Mã hóa đầu cuối E2EE** (Ephemeral ECDH + AES-256-GCM + SAS Code) |
+| **Quy mô phiên** | **1 Người gửi $\rightarrow$ Tối đa 5–8 Người nhận** đồng thời (cấu hình trong Cài đặt) | **1-1 hoặc tuần tự 1-N theo phiên** qua Go Relay Bridge (`ChannelBridge`) |
+| **Tốc độ** | Rất cao (trực tiếp Wi-Fi / Hotspot LAN) | Phụ thuộc tốc độ Internet / 4G và tunnel |
+| **Bảo mật** | TLS 1.3/1.2 mTLS + ghim chứng chỉ `fp` trong QR v2, SHA-256 stream check | **TLS mTLS đầu cuối bên trong WebSocket** + ghim chứng chỉ `fp` (Zero-Knowledge với Relay/Cloudflare) |
 | **Lưu trữ Server** | **Không có server** (Hoàn toàn Serverless) | **In-memory RAM pipe, KHÔNG lưu đĩa** (Zero-Knowledge) |
 
 ---
@@ -183,10 +183,9 @@ Dự án hiện thực hóa trọn vẹn tiêu chuẩn an ninh di động **OWAS
 └───────────────────────────────────┴─────────────────────────────────────────┘
 ```
 
-1. **Ghép đôi ngoài băng (Out-of-Band Pairing via QR):**
-   * Người phát sinh mã QR chứa token ngẫu nhiên, thời hạn hiệu lực (TTL 60s) và chữ ký số ECDSA (P-256) được ký từ phần cứng Android Keystore.
-   * Người nhận quét mã bằng Camera, loại bỏ 100% nguy cơ tấn công Xen giữa (Man-in-the-Middle).
-   * **Cơ chế dự phòng thông minh:** Hỗ trợ tính năng **Nhập mã chia sẻ thủ công** hoặc **Tự động nhận diện mã từ Clipboard (Smart Clipboard)** dành cho máy ảo không có Camera.
+1. **Ghép đôi ngoài băng (Out-of-Band Pairing via QR v2):**
+   * Người phát sinh mã QR v2 chứa bí mật OOB 32-byte (`k`), thời hạn hiệu lực mặc định **5 phút (300s)** và dấu vân tay SHA-256 chứng chỉ TLS (`fp`) từ Android Keystore để ghim chứng chỉ chống MitM.
+   * Người nhận quét mã bằng CameraX/ML Kit, hoặc dùng **Nhập mã chia sẻ thủ công / Smart Clipboard** trên máy ảo không có camera.
 2. **Minh bạch danh tính phần cứng & Phê duyệt thiết bị:**
    * Hiển thị rõ ràng tên hãng và model phần cứng máy nhận (ví dụ: `Xiaomi Redmi Turbo 4 Pro`, `Samsung Galaxy S23`).
    * Hỗ trợ 2 chế độ chia sẻ: **Tự động (Auto-Accept)** hoặc **Phê duyệt thủ công (Manual Approval)**.
@@ -201,14 +200,14 @@ Dự án hiện thực hóa trọn vẹn tiêu chuẩn an ninh di động **OWAS
 6. **Khử độc tên tệp & Triệt tiêu lỗ hổng Zip Slip:**
    * `FilenameSanitizer` loại bỏ các ký tự nguy hiểm (`../`, `\`, ký tự điều khiển).
    * `SafeStreamExtractor` kiểm tra `canonicalPath` ngăn chặn ghi đè tệp hệ thống khi bung nén gói nhiều tệp tin (`BATCH_FILES`).
-7. **Bộ đệm tuần hoàn & Dọn dẹp an toàn chống khôi phục (Anti-Forensics):**
-   * `BufferPoolManager` cấp phát và tái sử dụng bộ đệm 64KB, kiểm soát đỉnh RAM luôn $\le 120\text{ MB}$.
-   * Nếu phiên truyền bị hủy hoặc sai mã băm SHA-256, `SafeFileDeleter` tiến hành **ghi đè byte `0x00`** lên tệp tạm trên đĩa trước khi xóa để ngăn khôi phục dữ liệu thô.
+7. **Bộ đệm tuần hoàn, Dọn dẹp an toàn & Kho bảo mật (Secure Vault):**
+   * `BufferPoolManager` tái sử dụng khối đệm `256 KB` (`IO_BUFFER_BYTES = 64 KB`), kiểm soát trượt dữ liệu `4 MB` để tránh tràn RAM.
+   * Nếu phiên truyền bị hủy hoặc sai mã băm SHA-256, `SafeFileDeleter` thực hiện **ghi đè byte `0x00`** (best effort) trước khi xóa tệp tạm trên đĩa.
+   * **Kho bảo mật (`VaultRepositoryImpl` + `VaultCrypto`):** Bảo vệ tệp đã nhận hoặc tệp thêm trực tiếp từ bộ nhớ máy bằng **Tink Streaming AEAD (`AES256_GCM_HKDF_1MB`)** và **1 mã PIN 6 số duy nhất** cho cả kho (**PBKDF2 150.000 vòng** + **AndroidKeyStore AES-GCM key-wrapping**, khóa theo thời gian tăng dần khi nhập sai, tự động khóa khi rời màn Kho/tắt màn hình và miễn khóa 1 lần khi dùng system SAF picker).
 8. **Bảo mật cấp Hệ điều hành Android:**
-   * Tuân thủ **Scoped Storage (SAF)**, mở tệp an toàn qua **FileProvider** với URI tạm thời.
-   * Kích hoạt `FLAG_SECURE` trên các màn hình nhạy cảm để chống chụp màn hình hoặc ghi hình trộm.
-   * Duy trì truyền ngầm qua `Foreground Service (dataSync)` kèm `WakeLock` & `WifiLock`, chống bị Android 14+ Doze Mode tiêu diệt tiến trình.
-   * Cơ sở dữ liệu Room lưu lịch sử và nhật ký kiểm toán được mã hóa toàn diện bằng thư viện **SQLCipher**.
+   * Tệp nhận mới được lưu gọn trong vùng riêng tư ứng dụng (`files/transfers/completed/`), chỉ xuất ra thư mục công cộng `Downloads/filetransfer` hoặc mở qua `FileProvider` + `BiometricPrompt` khi người dùng chủ động thao tác; Lịch sử theo dõi rõ 4 trạng thái vị trí (`Trong ứng dụng`, `Trong Kho bảo mật`, `Trong Kho + còn bản tạm`, `Đã chuyển ra Tải xuống`).
+   * Kích hoạt `FLAG_SECURE` trên màn hình Kho bảo mật và các màn nhạy cảm (ở Debug build có tùy chọn nhà phát triển cho phép chụp màn hình).
+   * Duy trì truyền ngầm qua `Foreground Service (dataSync)` kèm `WakeLock` & `WifiLock`, và mã hóa toàn bộ Room Database (`transfer_sessions`, `audit_logs`, `vault_*`) bằng **SQLCipher**.
 
 ---
 
@@ -221,17 +220,18 @@ file-transfer/
 │       ├── main/
 │       │   ├── java/com/filetransfer/app/
 │       │   │   ├── core/                # Động cơ cốt lõi (Core Engine)
-│       │   │   │   ├── network/         # NetworkConfig (Format URL Cloudflare wss://, Relay Client)
-│       │   │   │   ├── platform/        # Android OS: Service, Device, Network Monitor, Storage
-│       │   │   │   ├── protocol/        # Giao thức nhị phân Custom Binary Frame (11 bytes)
-│       │   │   │   ├── security/        # Android Keystore, Crypto (AES-GCM, HKDF, SAS), Sanitizer
-│       │   │   │   ├── storage/         # Quản lý SAF, Scoped Storage, SafeFileDeleter
-│       │   │   │   └── transfer/        # Nhạc trưởng TransferCoordinator, LAN Engine, BufferPool
-│       │   │   ├── data/                # Tầng dữ liệu: Room Database mã hóa SQLCipher, DAO, Repository
-│       │   │   ├── domain/              # Tầng nghiệp vụ: 20 UseCases chuẩn hóa, Models, Errors
-│       │   │   └── presentation/        # Tầng giao diện: Jetpack Compose screens, ViewModels, Themes
-│       │   └── res/                     # Tài nguyên Android: icons, layouts, xml config, strings
-│       └── test/                        # 52 bộ kiểm thử Unit Test, Integration Test và E2E
+│       │   │   │   ├── constant/        # AppConstants (Single Source of Truth cho port, buffer, timeout, storage)
+│       │   │   │   ├── network/         # TLS mTLS Pinning, WebSocket & TCP ByteTransport
+│       │   │   │   ├── platform/        # NetworkConfig (Zero-Config LAN Discovery :8081), AppPreferences, SAF
+│       │   │   │   ├── protocol/        # Giao thức nhị phân Binary Frame & ConnectAcceptedPayload
+│       │   │   │   ├── security/        # Android Keystore, VaultCrypto (Tink AEAD + PBKDF2 6-PIN), Sanitizer
+│       │   │   │   ├── storage/         # SAF Export, FileProviderGateway, SafeFileDeleter, VaultFileAccess
+│       │   │   │   └── transfer/        # TransferCoordinator, LanTransferEngine, RelayClientEngine, BufferPool
+│       │   │   ├── data/                # Room Database mã hóa SQLCipher (v7), DAO, Transfer/Vault/Audit Repositories
+│       │   │   ├── domain/              # Bounded Context Models, Repository Contracts, UseCases (Transfer & Vault)
+│       │   │   └── presentation/        # Jetpack Compose Screens (Home, Send, QR, Scan, Progress, History, Vault, Audit)
+│       │   └── res/                     # strings.xml, strings_vault.xml, XML backup/extraction & FileProvider paths
+│       └── test/                        # 61 bộ kiểm thử Unit Test, Integration Test và E2E (JVM)
 ├── server/                              # Zero-Knowledge Relay Server (Go 1.22) & Cloudflare Tunnel
 │   ├── cmd/relay/main.go                # Điểm khởi chạy máy chủ Relay
 │   ├── internal/relay/                  # Hub điều phối, WebSocket stream bridge, Zero-Knowledge test
@@ -291,20 +291,21 @@ cd file-transfer
 
 ---
 
-### Bước 2: Cấu hình môi trường mạng (`local.properties`)
-Mở tệp `local.properties` tại thư mục gốc của dự án (nếu chưa có, hãy tạo mới) và cấu hình các thông số phù hợp:
+### Bước 2: Cấu hình môi trường (`local.properties`)
+Mở tệp `local.properties` tại thư mục gốc của dự án (nếu chưa có, hãy tạo mới). Bắt buộc khai báo đường dẫn SDK; các biến Relay chỉ cần thêm khi bạn muốn đóng gói sẵn địa chỉ server cố định:
 
 ```properties
 sdk.dir=D\:\\android-sdk
 
-# Cấu hình địa chỉ Relay Server mặc định:
-# - Dùng 10.0.2.2 nếu chạy máy ảo Android Studio (trỏ về localhost máy tính)
-# - Dùng IP LAN máy tính (ví dụ: 192.168.1.15) nếu cùng mạng Wi-Fi
-# - Hoặc điền tên miền Cloudflare (ví dụ: your-subdomain.trycloudflare.com)
-RELAY_HOST=10.0.2.2
-BACKUP_RELAY_HOST=192.168.2.10
-RELAY_PORT=8080
-LAN_PORT=8889
+# Không cần hardcode IP phát triển:
+# - Cùng Wi-Fi: App ưu tiên truyền trực tiếp P2P (8889) và tự dò Go Relay qua UDP (:8081)
+# - Máy ảo AVD: Tự động dùng 10.0.2.2:8080 khi chạy trên Emulator
+# - Internet (Cloudflare Tunnel): Dán URL vào phần Cài đặt trong app (không cần build lại)
+#
+# Chỉ khai báo khi muốn cố định lúc build (Gradle hỗ trợ đọc qua -P, ENV hoặc local.properties):
+# RELAY_HOST=your-relay-domain.example.com
+# RELAY_PORT=443
+# LAN_PORT=8889
 ```
 
 ---
@@ -326,7 +327,7 @@ start_relay.bat
 # Hoặc dùng lệnh Go:
 go run cmd/relay/main.go -addr :8080
 ```
-*Kiểm tra sức khỏe Relay:* Mở trình duyệt vào `http://localhost:8080/health` $\rightarrow$ Thấy `{"status":"OK"}`.
+*Kiểm tra sức khỏe Relay:* Mở trình duyệt vào `http://localhost:8080/health` $\rightarrow$ Trả về JSON dạng `{"status":"UP","service":"filetransfer-zero-knowledge-relay",...}`. Đồng thời Relay tự mở **UDP Discovery (:8081)** để các máy cùng Wi-Fi tự tìm thấy nhau mà không cần nhập IP thủ công.
 
 #### 3.2 Khởi động Cloudflare Tunnel (Mở đường hầm Internet ra toàn cầu)
 Mở thêm **một cửa sổ dòng lệnh thứ hai** tại thư mục `server/` và chạy:
@@ -389,47 +390,45 @@ Mở thư mục `file-transfer` bằng **Android Studio**, chờ Gradle đồng 
 ```text
 [Thiết bị Gửi (Sender)]                                       [Thiết bị Nhận (Receiver)]
           │                                                               │
-          ├──────── 1. Chọn tệp & Nhấn "Phát chia sẻ"                     │
-          │         (Tạo phiên, sinh mã QR chứa token ký số)              │
+          ├──────── 1. Chọn tệp & Nhấn "Tạo mã nhận tệp"                   │
+          │         (Tạo phiên, sinh QR v2 mang OOB secret & cert fp)     │
           │                                                               │
-          │                               2. Mở "Quét nhận" ──────────────┤
+          │                               2. Mở "Nhận tệp" ───────────────┤
           │                                  (Quét mã QR hoặc Nhập mã)    │
           │                                                               │
-          │◄─────── 3. Gửi yêu cầu kết nối kèm DeviceProfile ─────────────┤
-          │            (Hiển thị tên model: "Xiaomi Redmi...")            │
+          │◄─────── 3. Gửi yêu cầu kết nối qua TLS mTLS ──────────────────┤
+          │            (Hiển thị model máy: "Xiaomi / Samsung...")        │
           │                                                               │
-          ├──────── 4. Nhấn "Chấp nhận" (Manual Approval)                 │
+          ├──────── 4. Nhấn "Chấp nhận" (hoặc Cho phép tự động)           │
           │                                                               │
-          ├════════ 5. Truyền luồng tệp tin P2P / Relay (64KB chunks) ═══►│
-          │            (Buffer tuần hoàn, RAM <= 120MB)                   │
+          ├════════ 5. Truyền luồng TLS qua LAN / Relay (256KB chunks) ══►│
+          │            (BufferPoolManager + Sliding Window 4MB)           │
           │                                                               │
-          │                               6. Đối soát mã băm SHA-256 ─────┤
-          │                                  (Lưu vào thư mục Downloads)  │
+          │                               6. Kiểm tra SHA-256 & Lựa chọn ─┤
+          │                                  (Mở tệp / Lưu Tải xuống /    │
+          │                                   Cất vào Kho bảo mật PIN 6 số)│
           │                                                               │
-          ├──────── 7. Ghi nhận Security Audit Log (Mã hóa SQLCipher) ────┤
+          ├──────── 7. Lưu Lịch sử & Audit Log (Room + SQLCipher) ────────┤
 ```
 
-### Kịch bản 1: Chia sẻ tệp qua mạng nội bộ Wi-Fi (Direct P2P LAN)
-1. **Thiết bị A (Sender):** Vào "Gửi tệp" $\rightarrow$ Chọn tệp/ảnh $\rightarrow$ Chọn "Phê duyệt thủ công" $\rightarrow$ Bấm "Bắt đầu phát chia sẻ" (Mã QR hiện ra).
-2. **Thiết bị B (Receiver):** Vào "Quét nhận" $\rightarrow$ Quét mã QR trên màn hình Thiết bị A.
-3. **Phê duyệt:** Thiết bị A nhận thông báo kèm tên model phần cứng Thiết bị B $\rightarrow$ Nhấn "Chấp nhận".
-4. **Truyền tải:** Hai máy stream trực tiếp qua Socket cổng 8889 với tốc độ 25–45 MB/s. Nhận xong tự động kiểm tra SHA-256 và lưu vào Downloads.
+### Kịch bản 1: Chia sẻ tệp qua mạng nội bộ Wi-Fi (Direct P2P LAN 1-N)
+1. **Thiết bị A (Sender):** Vào **"Gửi tệp"** $\rightarrow$ Chọn tệp/nhiều tệp $\rightarrow$ Chọn chế độ duyệt (*Duyệt từng thiết bị* hoặc *Cho phép tự động*) $\rightarrow$ Bấm **"Tạo mã nhận tệp"**.
+2. **Thiết bị B (Receiver):** Vào **"Nhận tệp"** $\rightarrow$ Quét mã QR trên màn hình Thiết bị A.
+3. **Phê duyệt & Truyền tải:** Thiết bị A nhận yêu cầu kèm model Thiết bị B $\rightarrow$ Nhấn **"Chấp nhận"**. Hai máy truyền trực tiếp qua TLS Socket cổng `8889` không cần Relay.
+4. **Hậu xử lý:** Nhận xong tự kiểm tra SHA-256 và lưu trong vùng ứng dụng; trên màn hình **Hoàn tất** hoặc **Lịch sử chia sẻ**, người dùng chọn **Mở tệp**, **Lưu vào thư mục Tải xuống**, hoặc bấm **Cất vào Kho bảo mật** (mã hóa với mã PIN 6 chữ số).
 
 ---
 
 ### Kịch bản 2: Chia sẻ khi không có Camera hoặc trên Máy ảo (Manual Code & Clipboard)
 1. Trên màn hình mã QR của Thiết bị A: Nhấn nút **"Sao chép mã chia sẻ"**.
-2. Trên Thiết bị B: Nhấn **"Nhập mã nhận tệp"** (hoặc chỉ cần mở màn hình chính, tính năng **Smart Clipboard** sẽ tự động phát hiện mã chia sẻ trong bộ nhớ tạm).
-3. Nhấn **"Dán từ bộ nhớ tạm"** và chọn **"Kết nối"** $\rightarrow$ Kết nối và truyền tải diễn ra tương tự như quét mã QR.
+2. Trên Thiết bị B: Mở **"Nhận tệp"** $\rightarrow$ Nhấn **"Nhập mã thủ công"** (hoặc dùng **Smart Clipboard** nếu hệ thống gợi ý từ bộ nhớ tạm) $\rightarrow$ Dán mã và bấm **"Kết nối"**.
 
 ---
 
 ### Kịch bản 3: Chia sẻ qua Internet khi hai máy khác mạng Wi-Fi / 4G (qua Cloudflare Tunnel)
 1. **Khởi động Relay & Tunnel trên máy tính:** Chạy `server/start_relay.bat` và `server/start_tunnel.bat` để lấy link `https://*.trycloudflare.com`.
-2. **Cấu hình trên 2 điện thoại:** Cả Thiết bị A (ví dụ: dùng 4G Viettel) và Thiết bị B (dùng Wi-Fi gia đình) vào mục **Cài đặt ⚙️** trên app $\rightarrow$ Dán link Cloudflare vào mục **Custom Relay Host**.
-3. **Thao tác gửi nhận:**
-   * Thiết bị A phát mã chia sẻ. Thiết bị A và B tự động kết nối thông qua Cloudflare WebSocket Relay.
-   * Dữ liệu được mã hóa đầu cuối E2EE (AES-256-GCM). Trên màn hình cả hai máy sẽ xuất hiện **mã đối chiếu SAS (Short Authentication String) gồm 6 chữ số**. Hai người dùng kiểm tra nếu 6 chữ số trùng nhau thì hoàn toàn yên tâm không bị nghe lén bởi bên thứ ba hay Cloudflare.
+2. **Cấu hình trên 2 điện thoại:** Cả Thiết bị A (ví dụ: dùng 4G) và Thiết bị B (dùng Wi-Fi) mở **Cài đặt ⚙️** $\rightarrow$ Dán link Cloudflare vào mục **"Custom Relay Host / URL"**.
+3. **Thao tác gửi nhận:** Thiết bị A bấm **"Tạo mã nhận tệp"**; khi Thiết bị B không thể kết nối trực tiếp LAN, hai máy tự chuyển tiếp đầu cuối qua WebSocket TLS mTLS trên Relay/Cloudflare (có thể đối chiếu mã bảo mật trên màn hình khi dùng chế độ tự động qua Internet).
 
 ---
 
@@ -437,17 +436,17 @@ Mở thư mục `file-transfer` bằng **Android Studio**, chờ Gradle đồng 
 
 Dự án sở hữu bộ kiểm thử tự động toàn diện bao quát từ tầng mật mã học, giao thức mạng, tầng dữ liệu đến các bài kiểm thử E2E tích hợp:
 
-### 8.1 Chạy 52 bộ kiểm thử Android Client
+### 8.1 Chạy 61 bộ kiểm thử Android Client
 Chạy lệnh kiểm thử đơn vị và tích hợp từ thư mục gốc:
 ```powershell
 ./gradlew testDebugUnitTest
 ```
-*Các bộ test tiêu biểu:*
-* `BinaryFrameProtocolTest`: Kiểm tra đóng/mở gói khung tin nhị phân 11 bytes.
-* `CryptoEngineTest` & `SasVerificationHelperTest`: Kiểm thử mã hóa AES-256-GCM, HKDF và sinh mã SAS.
+*Các nhóm test tiêu biểu:*
+* `BinaryFrameProtocolTest`: Kiểm tra đóng/mở gói khung tin nhị phân của giao thức.
+* `SessionSecretDeriverTest` & `VaultCryptoTest`: Kiểm thử dẫn xuất bí mật HKDF và PBKDF2/Tink của Kho bảo mật.
 * `ZipSlipVulnerabilityTest` & `FilenameSanitizerTest`: Kiểm chứng triệt tiêu lỗ hổng Zip Slip và Path Traversal.
-* `StatFsAuditorTest`: Kiểm chứng cơ chế phòng thủ cạn kiệt bộ nhớ Storage DoS.
-* `BufferPoolMemoryBenchmarkTest`: Kiểm chứng giới hạn RAM $\le 120\text{ MB}$.
+* `StatFsAuditorTest` & `BufferPoolMemoryBenchmarkTest`: Kiểm chứng phòng thủ Storage DoS và ngân sách bộ đệm RAM.
+* `VaultViewModelTest`, `HistoryViewModelTest`, `SenderViewModelTest`, `ReceiverViewModelTest`, `NetworkConfigDiscoveryTest`: Kiểm thử trạng thái Kho bảo mật, Lịch sử 4 trạng thái và UDP Relay Discovery.
 * `LanTransferE2ETest` & `RelayTransferE2ETest`: Kịch bản truyền nhận hoàn chỉnh.
 
 ### 8.2 Chạy kiểm thử Máy chủ Chuyển tiếp Go Relay
@@ -520,6 +519,9 @@ Dự án áp dụng chặt chẽ chuẩn **Conventional Commits** và tự độ
 </p>
 
 
-## Secure Vault — mở rộng lưu trữ sau khi nhận (09/12/2026)
+## 11. Kho bảo mật (Secure Vault — cập nhật 12/2026)
 
-Kho bảo mật tùy chọn cho file đơn, nhiều file và thư mục: nhận hoàn tất rồi chọn file để mã hóa và dọn bản thường. Mật khẩu riêng kết hợp Android Keystore, không khôi phục hoặc chuyển máy. Không thay đổi giao thức TLS/checkpoint. Xem [thiết kế và giới hạn Secure Vault](docs/implementation/secure-vault.md). Ghi đè/xóa plaintext chỉ là best effort, không bảo đảm xóa vật lý trên flash.
+Kho bảo mật bảo vệ cả **tệp đã nhận qua app** (cất 1 chạm từ màn hoàn tất/Lịch sử và tự dọn bản tạm) lẫn **tệp thêm trực tiếp từ thiết bị** (`+ Thêm tệp từ thiết bị`):
+- Dùng chung **1 mã PIN 6 chữ số** cho toàn kho (PBKDF2 150.000 vòng + bọc khóa phần cứng `AndroidKeyStore`; tự nâng cấp ngầm cấu hình cũ).
+- Tự động khóa khi tắt màn hình hoặc rời khỏi màn Kho (miễn khóa 1 lần cho system SAF picker để tránh văng khi chọn/xuất tệp), bảo vệ `FLAG_SECURE`.
+- Nếu quên mã PIN hoặc gỡ ứng dụng, dữ liệu trong Kho không thể khôi phục; thao tác xóa plaintext là best effort trên flash. Xem chi tiết thiết kế tại [secure-vault.md](docs/implementation/secure-vault.md).
