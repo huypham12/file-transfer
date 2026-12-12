@@ -1,5 +1,6 @@
 package com.filetransfer.app.core.security.crypto
 
+import com.filetransfer.app.core.constant.AppConstants
 import com.google.crypto.tink.CleartextKeysetHandle
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.BinaryKeysetReader
@@ -17,35 +18,48 @@ import javax.crypto.spec.SecretKeySpec
 
 /** Version 1: Tink streaming AES-GCM-HKDF; do not implement record nonces ourselves. */
 object VaultCrypto {
-    const val KDF_ITERATIONS = 1_300_000
-    const val MIN_PASSWORD_LENGTH = 12
+    const val KDF_ITERATIONS = 150_000
+    const val MIN_KDF_ITERATIONS = 100_000
+    const val MAX_KDF_ITERATIONS = 2_000_000
+    const val PIN_LENGTH = 6
+    const val MIN_PASSWORD_LENGTH = PIN_LENGTH
     const val FORMAT_VERSION = 1
-    const val BUFFER_BYTES = 64 * 1024
+
+    fun isValidPin(password: CharArray): Boolean =
+        password.size == PIN_LENGTH && password.all { it in '0'..'9' }
+    const val BUFFER_BYTES = AppConstants.Buffer.IO_BUFFER_BYTES
     const val PREVIEW_TTL_MS = 5 * 60 * 1000L
+    private const val SALT_LENGTH_BYTES = 16
     init { StreamingAeadConfig.register() }
 
     fun random(size: Int): ByteArray = ByteArray(size).also { SecureRandom().nextBytes(it) }
 
     fun derive(password: CharArray, salt: ByteArray, iterations: Int): ByteArray {
-        require(iterations == KDF_ITERATIONS && salt.size == 16) { "Unsupported vault KDF" }
-        val spec = PBEKeySpec(password, salt, iterations, 256)
+        require(iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS && salt.size == SALT_LENGTH_BYTES) { "Unsupported vault KDF" }
+        val spec = PBEKeySpec(password, salt, iterations, AppConstants.Crypto.KEY_SIZE_BITS)
         return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded }
         finally { spec.clearPassword() }
     }
 
     fun seal(key: ByteArray, data: ByteArray, aad: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+        val cipher = Cipher.getInstance(AppConstants.Crypto.CIPHER_AES_GCM)
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, AppConstants.Crypto.ALGORITHM_AES))
         cipher.updateAAD(aad)
         return cipher.iv + cipher.doFinal(data)
     }
 
     fun open(key: ByteArray, data: ByteArray, aad: ByteArray): ByteArray {
-        require(data.size >= 28)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, data.copyOfRange(0, 12)))
+        val ivLen = AppConstants.Crypto.GCM_IV_LENGTH_BYTES
+        val tagLenBytes = AppConstants.Crypto.GCM_TAG_LENGTH_BYTES
+        require(data.size >= ivLen + tagLenBytes)
+        val cipher = Cipher.getInstance(AppConstants.Crypto.CIPHER_AES_GCM)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(key, AppConstants.Crypto.ALGORITHM_AES),
+            GCMParameterSpec(AppConstants.Crypto.GCM_TAG_LENGTH_BITS, data.copyOfRange(0, ivLen))
+        )
         cipher.updateAAD(aad)
-        return cipher.doFinal(data, 12, data.size - 12)
+        return cipher.doFinal(data, ivLen, data.size - ivLen)
     }
 
     fun newKeyset(): ByteArray {

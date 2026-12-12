@@ -58,4 +58,26 @@ class VaultCryptoTest {
         assertFalse(key.contentEquals(VaultCrypto.derive(password, VaultCrypto.random(16), VaultCrypto.KDF_ITERATIONS)))
         key.fill(0); password.fill('\u0000')
     }
+
+    @Test fun `vault pin requires exact 6 digits`() {
+        assertEquals(6, VaultCrypto.PIN_LENGTH)
+        assertTrue(VaultCrypto.isValidPin("123456".toCharArray()))
+        assertTrue(VaultCrypto.isValidPin("000999".toCharArray()))
+        assertFalse(VaultCrypto.isValidPin("12345".toCharArray()))
+        assertFalse(VaultCrypto.isValidPin("1234567".toCharArray()))
+        assertFalse(VaultCrypto.isValidPin("12345a".toCharArray()))
+        assertFalse(VaultCrypto.isValidPin("".toCharArray()))
+    }
+
+    @Test fun `derive accepts optimized and legacy iteration counts within safe bounds`() {
+        val salt = VaultCrypto.random(16)
+        val pin = "123456".toCharArray()
+        assertEquals(150_000, VaultCrypto.KDF_ITERATIONS)
+        val fastKey = VaultCrypto.derive(pin, salt, VaultCrypto.KDF_ITERATIONS)
+        val legacyKey = VaultCrypto.derive(pin, salt, 1_300_000)
+        assertEquals(32, fastKey.size)
+        assertEquals(32, legacyKey.size)
+        assertTrue(runCatching { VaultCrypto.derive(pin, salt, 10_000) }.isFailure)
+        fastKey.fill(0); legacyKey.fill(0); pin.fill('\u0000')
+    }
 }

@@ -11,11 +11,14 @@ interface IVaultRepository {
     suspend fun setup(password: CharArray)
     suspend fun unlock(password: CharArray)
     fun lock()
+    fun setSystemPickerInProgress(active: Boolean) {}
     suspend fun changePassword(current: CharArray, replacement: CharArray)
     suspend fun sources(): List<VaultSource>
     suspend fun files(): List<VaultFile>
+    suspend fun fileSummaries(): List<VaultFileSummary>
     suspend fun sessionCounts(): Map<String, Int>
     suspend fun importFile(source: VaultSource): VaultImportResult
+    suspend fun importExternalFile(input: ExternalVaultInput): VaultExternalImportResult
     suspend fun retryCleanup(id: String)
     suspend fun preparePreview(id: String): String
     suspend fun export(id: String, output: OutputStream)
