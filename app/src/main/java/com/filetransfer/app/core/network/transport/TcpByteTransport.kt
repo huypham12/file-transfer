@@ -16,7 +16,7 @@ class TcpByteTransport(
 ) : IByteFrameTransport {
 
     companion object {
-        private const val MAX_TLS_PACKET_BYTES = 4 * 1024 * 1024 // 4 MB an toàn cho burst TLS records
+        private const val MAX_TLS_PACKET_BYTES = AppConstants.FlowControl.MAX_INFLIGHT_BYTES.toInt() // 4 MB an toàn cho burst TLS records
     }
 
     private val output = DataOutputStream(

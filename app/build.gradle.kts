@@ -13,6 +13,26 @@ val localProperties = Properties().apply {
     }
 }
 
+fun readConfigProperty(key: String, defaultValue: String = ""): String {
+    val fromGradle = (project.findProperty(key) as? String)?.trim()?.ifBlank { null }
+    val fromEnv = System.getenv(key)?.trim()?.ifBlank { null }
+    val fromLocal = localProperties.getProperty(key)?.trim()?.ifBlank { null }
+    return fromGradle ?: fromEnv ?: fromLocal ?: defaultValue
+}
+
+fun buildRelayStreamUrl(host: String, port: Int, secureByDefault: Boolean): String {
+    val cleanHost = host.trim().trimEnd('/')
+    if (cleanHost.isBlank()) return ""
+    val hasScheme = cleanHost.startsWith("ws://", ignoreCase = true) ||
+        cleanHost.startsWith("wss://", ignoreCase = true)
+    if (hasScheme) {
+        return if (cleanHost.endsWith("/v1/stream")) cleanHost else "$cleanHost/v1/stream"
+    }
+    val scheme = if (secureByDefault) "wss" else "ws"
+    val hostWithPort = if (cleanHost.contains(":") || (secureByDefault && port == 443)) cleanHost else "$cleanHost:$port"
+    return "$scheme://$hostWithPort/v1/stream"
+}
+
 android {
     namespace = "com.filetransfer.app"
     compileSdk = 37
@@ -65,18 +85,19 @@ android {
             isDebuggable = true
             manifestPlaceholders["usesCleartextTraffic"] = "true"
 
-            val host = localProperties.getProperty("RELAY_HOST")?.trim()?.ifBlank { null } ?: "10.0.2.2"
-            val backupHost = localProperties.getProperty("BACKUP_RELAY_HOST")?.trim()?.ifBlank { null } ?: ""
-            val relayPort = localProperties.getProperty("RELAY_PORT")?.trim()?.toIntOrNull() ?: 8080
-            val lanPort = localProperties.getProperty("LAN_PORT")?.trim()?.toIntOrNull() ?: 8889
-            val lanHost = localProperties.getProperty("LAN_HOST")?.trim() ?: ""
+            val host = readConfigProperty("RELAY_HOST")
+            val backupHost = readConfigProperty("BACKUP_RELAY_HOST")
+            val relayPort = readConfigProperty("RELAY_PORT").toIntOrNull() ?: 8080
+            val lanPort = readConfigProperty("LAN_PORT").toIntOrNull() ?: 8889
+            val lanHost = readConfigProperty("LAN_HOST")
+            val relayUrl = buildRelayStreamUrl(host, relayPort, secureByDefault = false)
 
             buildConfigField("String", "DEFAULT_RELAY_HOST", "\"$host\"")
             buildConfigField("String", "BACKUP_RELAY_HOST", "\"$backupHost\"")
             buildConfigField("int", "DEFAULT_RELAY_PORT", "$relayPort")
             buildConfigField("int", "DEFAULT_LAN_PORT", "$lanPort")
             buildConfigField("String", "DEFAULT_LAN_HOST", "\"$lanHost\"")
-            buildConfigField("String", "RELAY_URL", "\"ws://$host:$relayPort/v1/stream\"")
+            buildConfigField("String", "RELAY_URL", "\"$relayUrl\"")
         }
         release {
             isMinifyEnabled = true
@@ -84,12 +105,19 @@ android {
             signingConfig = signingConfigs.getByName("release")
             manifestPlaceholders["usesCleartextTraffic"] = "false"
 
-            buildConfigField("String", "DEFAULT_RELAY_HOST", "\"relay.filetransfer.app\"")
-            buildConfigField("String", "BACKUP_RELAY_HOST", "\"\"")
-            buildConfigField("int", "DEFAULT_RELAY_PORT", "443")
-            buildConfigField("int", "DEFAULT_LAN_PORT", "8889")
-            buildConfigField("String", "DEFAULT_LAN_HOST", "\"\"")
-            buildConfigField("String", "RELAY_URL", "\"wss://relay.filetransfer.app/v1/stream\"")
+            val host = readConfigProperty("RELAY_HOST")
+            val backupHost = readConfigProperty("BACKUP_RELAY_HOST")
+            val relayPort = readConfigProperty("RELAY_PORT").toIntOrNull() ?: 443
+            val lanPort = readConfigProperty("LAN_PORT").toIntOrNull() ?: 8889
+            val lanHost = readConfigProperty("LAN_HOST")
+            val relayUrl = buildRelayStreamUrl(host, relayPort, secureByDefault = true)
+
+            buildConfigField("String", "DEFAULT_RELAY_HOST", "\"$host\"")
+            buildConfigField("String", "BACKUP_RELAY_HOST", "\"$backupHost\"")
+            buildConfigField("int", "DEFAULT_RELAY_PORT", "$relayPort")
+            buildConfigField("int", "DEFAULT_LAN_PORT", "$lanPort")
+            buildConfigField("String", "DEFAULT_LAN_HOST", "\"$lanHost\"")
+            buildConfigField("String", "RELAY_URL", "\"$relayUrl\"")
 
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

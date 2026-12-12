@@ -9,8 +9,24 @@ object AppConstants {
     object Network {
         const val DEFAULT_LAN_PORT = 8889
         const val DEFAULT_RELAY_PORT = 8080
+        const val HTTPS_DEFAULT_PORT = 443
+        const val DEFAULT_RELAY_DISCOVERY_PORT = 8081
+        const val RELAY_STREAM_ENDPOINT = "v1/stream"
+        const val RELAY_HEALTH_ENDPOINT = "health"
+        const val RELAY_DISCOVERY_PROBE_PREFIX = "FILETRANSFER_RELAY_DISCOVER_V1:"
+        const val RELAY_DISCOVERY_SERVICE_NAME = "filetransfer-zero-knowledge-relay"
         const val DEFAULT_LOOPBACK_HOST = "10.0.2.2"
         const val DEFAULT_FALLBACK_IP = "127.0.0.1"
+        const val HOST_LOCALHOST = "localhost"
+        const val LOOPBACK_PREFIX = "127."
+        const val EMULATOR_SUBNET_PREFIX = "10.0.2."
+        const val LINK_LOCAL_PREFIX = "169.254."
+        const val HOTSPOT_SUBNET_PREFIX = "192.168.43."
+        const val BROADCAST_ALL_IP = "255.255.255.255"
+        const val SCHEME_WS = "ws"
+        const val SCHEME_WSS = "wss"
+        const val SCHEME_HTTP = "http"
+        const val SCHEME_HTTPS = "https"
 
         /** Dải cổng động (Ephemeral/Private Ports) theo chuẩn IANA (49152..65535) */
         const val DYNAMIC_PORT_START = 49152
@@ -56,10 +72,6 @@ object AppConstants {
 
         /** Dung lượng bộ nhớ trống an toàn tối thiểu trên đĩa cần kiểm tra trước khi nhận (+50 MB) */
         const val DISK_SAFETY_MARGIN_BYTES = 50 * 1024 * 1024L
-
-        /** Số lượng tối đa các phiên truyền tải tệp gửi ra đồng thời (tự động đồng bộ theo MAX_SESSION_RECEIVERS) */
-        val MAX_CONCURRENT_OUTGOING_TRANSFERS: Int
-            get() = MAX_SESSION_RECEIVERS
 
         /** Giới hạn số lượng thiết bị nhận tối đa mặc định trong một phiên chia sẻ (v2.2 Zero Queue) */
         const val MAX_SESSION_RECEIVERS = 5
@@ -122,6 +134,16 @@ object AppConstants {
 
         /** Thời gian chờ tối đa kiểm chứng khả năng tạo phiên WebSocket Relay (2.5 giây) */
         const val RELAY_PREFLIGHT_TIMEOUT_MS = 2500L
+
+        /** Thời gian chờ tối đa dò tìm Go Relay Server trong Wi-Fi LAN bằng UDP broadcast (800 ms) */
+        const val RELAY_DISCOVERY_TIMEOUT_MS = 800L
+
+        /** Thời gian giữ cache địa chỉ Relay LAN vừa tự động dò được (30 giây) */
+        const val RELAY_DISCOVERY_CACHE_TTL_MS = 30_000L
+
+        /** Backoff cơ sở và trần tối đa khi nhập sai mã PIN Kho bảo mật */
+        const val UNLOCK_BACKOFF_BASE_MS = 1000L
+        const val UNLOCK_BACKOFF_MAX_MS = 30_000L
     }
 
     object Retry {
@@ -136,6 +158,8 @@ object AppConstants {
         const val TRANSFERS = "transfers"
         const val TEMP = "temp"
         const val COMPLETED = "completed"
+        const val VAULT = "vault"
+        const val VAULT_PREVIEW = "vault_preview"
         const val LOGS = "logs"
         const val KEYSTORE_META = ".keystore_meta"
 

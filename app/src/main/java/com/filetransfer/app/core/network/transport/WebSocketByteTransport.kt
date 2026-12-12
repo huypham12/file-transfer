@@ -20,8 +20,8 @@ class WebSocketByteTransport(
 ) : IByteFrameTransport {
 
     companion object {
-        private const val MAX_WS_OUTBOUND_QUEUE_BYTES = 4L * 1024L * 1024L
-        private const val BACKPRESSURE_SLEEP_MS = 10L
+        private const val MAX_WS_OUTBOUND_QUEUE_BYTES = AppConstants.FlowControl.MAX_INFLIGHT_BYTES
+        private const val BACKPRESSURE_SLEEP_MS = AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS
         private val EOF_SENTINEL = ByteArray(0)
     }
 
