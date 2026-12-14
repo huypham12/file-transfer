@@ -100,6 +100,7 @@ type ChannelBridge struct {
 	expectedReceiverHash      []byte
 	pendingReceiverTicketHash []byte
 	ttlTimer                  *time.Timer
+	maxTTLTimer               *time.Timer
 	preSenderTimer            *time.Timer
 	timerGen                  uint64
 	forwardStarted            bool
@@ -198,22 +199,49 @@ func (b *ChannelBridge) clampTTL(ttlSeconds int) time.Duration {
 	return d
 }
 
-// resetTTLTimerLocked khởi động hoặc cập nhật động bộ đếm TTL (chỉ gọi khi đang giữ b.mu).
-func (b *ChannelBridge) resetTTLTimerLocked(ttl time.Duration) {
+func (b *ChannelBridge) stopTTLTimerLocked() {
 	if b.ttlTimer != nil {
 		b.ttlTimer.Stop()
+		b.ttlTimer = nil
 	}
-	b.TtlDuration = ttl
-	b.timerGen++
-	gen := b.timerGen
-	b.ttlTimer = time.AfterFunc(ttl, func() {
+}
+
+func (b *ChannelBridge) ensureMaxTTLTimerLocked() {
+	if b.maxTTLTimer != nil || b.maxBridgeTTL <= 0 {
+		return
+	}
+	maxTTL := b.maxBridgeTTL
+	b.maxTTLTimer = time.AfterFunc(maxTTL, func() {
 		b.mu.Lock()
-		if b.state == StateClosed || b.timerGen != gen {
+		if b.state == StateClosed {
 			b.mu.Unlock()
 			return
 		}
 		b.mu.Unlock()
-		log.Printf("[Bridge %s] Hết thời gian sống TTL (%v). Đóng cầu nối.", b.StreamId, ttl)
+		log.Printf("[Bridge %s] Đạt giới hạn thời gian tồn tại tối đa (%v). Đóng cầu nối.", b.StreamId, maxTTL)
+		b.Close()
+	})
+}
+
+// resetTTLTimerLocked khởi động hoặc cập nhật động bộ đếm TTL khi cầu nối chưa Active (chỉ gọi khi đang giữ b.mu).
+func (b *ChannelBridge) resetTTLTimerLocked(ttl time.Duration) {
+	b.TtlDuration = ttl
+	b.ensureMaxTTLTimerLocked()
+	if b.state == StateActive {
+		b.stopTTLTimerLocked()
+		return
+	}
+	b.stopTTLTimerLocked()
+	b.timerGen++
+	gen := b.timerGen
+	b.ttlTimer = time.AfterFunc(ttl, func() {
+		b.mu.Lock()
+		if b.state == StateClosed || b.state == StateActive || b.timerGen != gen {
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		log.Printf("[Bridge %s] Hết thời gian sống TTL (%v) trước khi ghép cặp. Đóng cầu nối.", b.StreamId, ttl)
 		b.Close()
 	})
 }
@@ -300,6 +328,7 @@ func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, pee
 		// Đối chiếu pendingReceiverTicketHash với expectedReceiverHash của Sender
 		if !b.requireAuthTicket || subtle.ConstantTimeCompare(b.pendingReceiverTicketHash, b.expectedReceiverHash) == 1 {
 			b.state = StateActive
+			b.stopTTLTimerLocked()
 			if !b.forwardStarted {
 				b.forwardStarted = true
 				shouldStartForward = true
@@ -362,6 +391,7 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 		b.pendingReceiverTicketHash = make([]byte, len(recvHash))
 		copy(b.pendingReceiverTicketHash, recvHash[:])
 		b.state = StateReceiverWaiting
+		b.ensureMaxTTLTimerLocked()
 		b.startPreSenderTimerLocked()
 		b.mu.Unlock()
 		_ = newRecv.WriteJSON(AttachResponse{
@@ -381,6 +411,8 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 		}
 		b.ReceiverConn = newRecv
 		b.state = StateActive
+		b.stopTTLTimerLocked()
+		b.ensureMaxTTLTimerLocked()
 		shouldStartForward := false
 		if !b.forwardStarted {
 			b.forwardStarted = true
@@ -529,6 +561,10 @@ func (b *ChannelBridge) Close() {
 		if b.ttlTimer != nil {
 			b.ttlTimer.Stop()
 			b.ttlTimer = nil
+		}
+		if b.maxTTLTimer != nil {
+			b.maxTTLTimer.Stop()
+			b.maxTTLTimer = nil
 		}
 		if b.preSenderTimer != nil {
 			b.preSenderTimer.Stop()

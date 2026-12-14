@@ -346,3 +346,107 @@ func TestStateMachine_ConcurrentAttachAndTTLReset_NoDataRace(t *testing.T) {
 
 	wg.Wait()
 }
+
+// Kịch bản 7: Cầu nối StateActive không bị ttlTimer (hết hạn QR) cắt ngang khi đang truyền dữ liệu.
+func TestStateMachine_ActiveBridgeSurvivesQrTTLExpiry(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxBridgeTTL = 60 * time.Second
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+	defer hub.CloseAll()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	sid := "sm_active_survives_ttl_001"
+	ticketS := "active_sender_ticket_012345"
+	ticketR := "active_receiver_ticket_654321"
+	peerHash := sha256Hex(ticketR)
+
+	sendConn, sendResp := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:         "ATTACH_STREAM",
+		StreamId:       sid,
+		Role:           "SENDER",
+		AuthTicket:     ticketS,
+		PeerTicketHash: peerHash,
+		TtlSeconds:     1,
+	})
+	defer sendConn.Close()
+	if sendResp.Status != "ATTACHED" {
+		t.Fatalf("Sender ATTACH thất bại: %+v", sendResp)
+	}
+
+	recvConn, recvResp := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+	})
+	defer recvConn.Close()
+	if recvResp.Status != "ATTACHED" {
+		t.Fatalf("Receiver ATTACH thất bại: %+v", recvResp)
+	}
+
+	// Chờ vượt qua mốc ttlSeconds = 1s
+	time.Sleep(1300 * time.Millisecond)
+
+	bridge, _ := hub.GetOrCreateBridge(sid)
+	if bridge.State() != StateActive {
+		t.Fatalf("Bridge StateActive phải sống qua mốc hết hạn TTL, trạng thái thực tế: %v", bridge.State())
+	}
+
+	// Kênh chuyển tiếp vẫn phải gửi nhận frame bình thường sau TTL
+	payload := []byte("chunk-after-qr-ttl-expired")
+	if err := sendConn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatalf("Sender ghi binary sau TTL thất bại: %v", err)
+	}
+	_ = recvConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, got, err := recvConn.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || string(got) != string(payload) {
+		t.Fatalf("Receiver đọc binary sau TTL thất bại: err=%v mt=%d got=%q", err, mt, string(got))
+	}
+}
+
+// Kịch bản 8: Cầu nối StateSenderOnly (chưa có Receiver) vẫn đóng đúng hạn khi hết TTL.
+func TestStateMachine_WaitingSenderOnlyClosesOnTTLExpiry(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxBridgeTTL = 60 * time.Second
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+	defer hub.CloseAll()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	sid := "sm_waiting_closes_ttl_001"
+	sendConn, sendResp := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "SENDER",
+		AuthTicket: "waiting_sender_ticket_012345",
+		TtlSeconds: 1,
+	})
+	defer sendConn.Close()
+	if sendResp.Status != "ATTACHED" {
+		t.Fatalf("Sender ATTACH thất bại: %+v", sendResp)
+	}
+
+	_ = sendConn.SetReadDeadline(time.Now().Add(2500 * time.Millisecond))
+	_, _, err := sendConn.ReadMessage()
+	if err == nil {
+		t.Fatalf("Bridge StateSenderOnly không có Receiver phải đóng sau TTL 1s")
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if hub.CountActiveBridges() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("Hub chưa dọn bridge StateSenderOnly sau TTL, còn: %d", hub.CountActiveBridges())
+}
