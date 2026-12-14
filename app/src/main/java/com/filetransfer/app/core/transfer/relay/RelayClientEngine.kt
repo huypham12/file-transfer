@@ -6,6 +6,7 @@ import com.filetransfer.app.core.network.relay.AttachStreamResponse
 import com.filetransfer.app.core.network.relay.RelayWebSocketConnection
 import com.filetransfer.app.core.network.tls.TlsContextFactory
 import com.filetransfer.app.core.network.tls.TlsSecureChannel
+import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.storage.IStorageAuditor
 import com.filetransfer.app.core.platform.storage.StatFsStorageAuditor
 import com.filetransfer.app.core.protocol.ChunkAckPayload
@@ -45,8 +46,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -232,18 +233,31 @@ class RelayClientEngine(
         }
     }
 
+    internal fun resolvePreflightTimeoutMs(
+        relayWsUrl: String,
+        requestedTimeoutMs: Long? = null
+    ): Long {
+        if (requestedTimeoutMs != null) return requestedTimeoutMs
+        return if (NetworkConfig.isRemoteSecureRelayUrl(relayWsUrl)) {
+            AppConstants.Timeout.RELAY_REMOTE_PREFLIGHT_TIMEOUT_MS
+        } else {
+            AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
+        }
+    }
+
     /**
      * Kiểm chứng khả năng hoạt động thực tế của một Relay Server (WebSocket ATTACH_STREAM probe).
      */
     suspend fun verifyRelayCapability(
         relayWsUrl: String,
-        timeoutMs: Long = AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
+        timeoutMs: Long? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (relayWsUrl.isBlank()) return@withContext false
+        val effectiveTimeoutMs = resolvePreflightTimeoutMs(relayWsUrl, timeoutMs)
         val probeConn = RelayWebSocketConnection(okHttpClient)
-        try {
-            withTimeout(timeoutMs) {
-                probeConn.connect(relayWsUrl, timeoutMs)
+        val ok = try {
+            withTimeout(effectiveTimeoutMs) {
+                probeConn.connect(relayWsUrl, effectiveTimeoutMs)
                 val probeStreamId = "probe-${UUID.randomUUID()}"
                 val probeReq = AttachStreamRequest(
                     streamId = probeStreamId,
@@ -252,34 +266,50 @@ class RelayClientEngine(
                     ttlSeconds = 10
                 )
                 probeConn.sendText(probeReq.toJson())
-                val respStr = probeConn.receiveText(timeoutMs)
+                val respStr = probeConn.receiveText(effectiveTimeoutMs)
                 val resp = AttachStreamResponse.fromJson(respStr)
                 resp.isSuccess
             }
+        } catch (_: TimeoutCancellationException) {
+            false
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         } finally {
             runCatching { probeConn.close(1000, "Probe complete") }
         }
+        if (ok) {
+            NetworkConfig.markRelayAwake(streamOrHealthUrl = relayWsUrl)
+        }
+        ok
     }
 
     suspend fun selectAvailableRelay(
         candidates: List<String>,
-        timeoutMs: Long = AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS
+        timeoutMs: Long? = null
     ): String? {
         val uniqueCandidates = candidates.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (uniqueCandidates.isEmpty()) return null
         if (uniqueCandidates.size == 1) {
-            return uniqueCandidates.first().takeIf { verifyRelayCapability(it, timeoutMs) }
+            val onlyUrl = uniqueCandidates.first()
+            return onlyUrl.takeIf { verifyRelayCapability(it, timeoutMs) }
         }
-        val results = coroutineScope {
-            uniqueCandidates.map { url ->
+        return coroutineScope {
+            val jobs = uniqueCandidates.map { url ->
                 async(Dispatchers.IO) {
                     if (verifyRelayCapability(url, timeoutMs)) url else null
                 }
-            }.awaitAll()
+            }
+            for (job in jobs) {
+                val winner = job.await()
+                if (!winner.isNullOrBlank()) {
+                    jobs.forEach { if (it !== job) it.cancel() }
+                    return@coroutineScope winner
+                }
+            }
+            null
         }
-        return results.firstOrNull { !it.isNullOrBlank() }
     }
 
     // =========================================================================

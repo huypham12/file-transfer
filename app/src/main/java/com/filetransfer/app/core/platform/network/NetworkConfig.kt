@@ -63,6 +63,8 @@ object NetworkConfig {
     // =========================================================================
     private const val PREFS_NAME = AppConstants.Preferences.NETWORK_CONFIG
     private const val KEY_RELAY_HOST = AppConstants.Preferences.KEY_RELAY_HOST
+    private const val KEY_RELAY_WAKE_URL = AppConstants.Preferences.KEY_RELAY_WAKE_URL
+    private const val KEY_RELAY_WAKE_AT_MS = AppConstants.Preferences.KEY_RELAY_WAKE_AT_MS
 
     /** Địa chỉ IP/Domain Relay Server do người dùng thiết lập hoặc đã lưu */
     @Volatile
@@ -143,10 +145,7 @@ object NetworkConfig {
     }
 
     private fun stripScheme(raw: String): String = raw
-        .removePrefix("${AppConstants.Network.SCHEME_WSS}://")
-        .removePrefix("${AppConstants.Network.SCHEME_WS}://")
-        .removePrefix("${AppConstants.Network.SCHEME_HTTPS}://")
-        .removePrefix("${AppConstants.Network.SCHEME_HTTP}://")
+        .replace(Regex("^(?i)(wss?|https?)://"), "")
         .trimEnd('/')
 
     /**
@@ -188,6 +187,142 @@ object NetworkConfig {
     private fun isIpAddressOrLocalhost(host: String): Boolean {
         return host.equals(AppConstants.Network.HOST_LOCALHOST, ignoreCase = true) ||
             host.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))
+    }
+
+    /**
+     * Kiểm tra chuỗi nhập vào cho Custom Relay trong Cài đặt có hợp lệ hay không.
+     * Trả về `null` nếu hợp lệ (bao gồm chuỗi rỗng để dùng mặc định), hoặc thông báo lỗi tiếng Việt.
+     */
+    fun validateCustomRelayInput(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.any { it.isWhitespace() }) {
+            return "Địa chỉ không được chứa khoảng trắng."
+        }
+        val withoutScheme = stripScheme(trimmed)
+        val hostPortPart = withoutScheme.substringBefore("/")
+        if (hostPortPart.isBlank()) {
+            return "Vui lòng nhập tên miền hoặc IP:Cổng hợp lệ."
+        }
+        val colonCount = hostPortPart.count { it == ':' }
+        if (colonCount > 1) {
+            return "Định dạng địa chỉ hoặc cổng không hợp lệ."
+        }
+        val hostOnly = hostPortPart.substringBefore(":")
+        if (hostOnly.isBlank() || !hostOnly.matches(Regex("^[A-Za-z0-9.-]+$"))) {
+            return "Tên miền hoặc địa chỉ IP không hợp lệ."
+        }
+        if (hostOnly.all { it.isDigit() || it == '.' }) {
+            val parts = hostOnly.split('.')
+            val validIpv4 = parts.size == 4 && parts.all { it.toIntOrNull()?.let { p -> p in 0..255 } == true }
+            if (!validIpv4) {
+                return "Địa chỉ IPv4 không hợp lệ (vd: 192.168.1.10)."
+            }
+        }
+        if (colonCount == 1) {
+            val portStr = hostPortPart.substringAfter(":")
+            val port = portStr.toIntOrNull()
+            if (port == null || port !in 1..65535) {
+                return "Cổng kết nối phải nằm trong khoảng 1–65535."
+            }
+        }
+        return null
+    }
+
+    /**
+     * Xác định URL WebSocket/HTTPS là Relay từ xa qua Internet (không phải LAN/local/emulator).
+     */
+    fun isRemoteSecureRelayUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        val isSecureScheme = trimmed.startsWith("${AppConstants.Network.SCHEME_WSS}://", ignoreCase = true) ||
+            trimmed.startsWith("${AppConstants.Network.SCHEME_HTTPS}://", ignoreCase = true)
+        if (!isSecureScheme) return false
+        val hostOnly = stripScheme(trimmed).substringBefore("/").substringBefore(":")
+        return hostOnly.isNotBlank() && !isIpAddressOrLocalhost(hostOnly)
+    }
+
+    /**
+     * Trả về URL HTTPS `/health` của Relay từ xa đang được cấu hình để đánh thức ngầm,
+     * hoặc `null` nếu đang ghi đè sang Relay cục bộ/LAN.
+     */
+    fun resolveRemoteRelayHealthUrl(): String? {
+        val candidate = configuredRelayHost.trim().ifBlank { DEFAULT_PRODUCTION_RELAY_HOST.trim() }
+        if (candidate.isBlank()) return null
+        val streamUrl = formatRelayUrl(candidate, RELAY_STREAM_ENDPOINT)
+        if (!isRemoteSecureRelayUrl(streamUrl)) return null
+        val hostPort = stripScheme(streamUrl).substringBefore("/")
+        return "${AppConstants.Network.SCHEME_HTTPS}://$hostPort/${RELAY_HEALTH_ENDPOINT.trimStart('/')}"
+    }
+
+    /**
+     * Ghi nhận máy chủ Relay từ xa đã thức (lưu bền vững qua lần tắt/mở lại app).
+     */
+    fun markRelayAwake(
+        context: Context? = appContextRef?.get(),
+        streamOrHealthUrl: String,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (!isRemoteSecureRelayUrl(streamOrHealthUrl)) return
+        val ctx = context ?: return
+        val normalizedHost = stripScheme(streamOrHealthUrl).substringBefore("/")
+        val healthUrl = "${AppConstants.Network.SCHEME_HTTPS}://$normalizedHost/${RELAY_HEALTH_ENDPOINT.trimStart('/')}"
+        try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_RELAY_WAKE_URL, healthUrl)
+                .putLong(KEY_RELAY_WAKE_AT_MS, nowMs)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Đánh thức ngầm máy chủ Relay từ xa (1 lần GET /health, không hiển thị UI) khi vào màn Gửi tệp.
+     * Bỏ qua hoàn toàn nếu máy chủ này đã được xác nhận thức trong vòng [AppConstants.Timeout.RELAY_WAKE_COOLDOWN_MS]
+     * (kể cả sau khi người dùng thoát app và mở lại).
+     */
+    suspend fun wakeUpRemoteRelayIfNeeded(
+        context: Context? = appContextRef?.get(),
+        nowMs: Long = System.currentTimeMillis(),
+        healthExecutor: ((String) -> Boolean)? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val healthUrl = resolveRemoteRelayHealthUrl() ?: return@withContext false
+        val ctx = context ?: appContextRef?.get()
+        if (ctx != null) {
+            try {
+                val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val lastUrl = prefs.getString(KEY_RELAY_WAKE_URL, "") ?: ""
+                val lastAt = prefs.getLong(KEY_RELAY_WAKE_AT_MS, 0L)
+                val ageMs = nowMs - lastAt
+                if (lastUrl == healthUrl && ageMs in 0L until AppConstants.Timeout.RELAY_WAKE_COOLDOWN_MS) {
+                    return@withContext false
+                }
+            } catch (_: Exception) {}
+        }
+
+        val ok = try {
+            if (healthExecutor != null) {
+                healthExecutor(healthUrl)
+            } else {
+                val conn = URL(healthUrl).openConnection() as HttpURLConnection
+                conn.requestMethod = "GET"
+                conn.connectTimeout = AppConstants.Timeout.RELAY_WAKE_HTTP_TIMEOUT_MS
+                conn.readTimeout = AppConstants.Timeout.RELAY_WAKE_HTTP_TIMEOUT_MS
+                conn.useCaches = false
+                try {
+                    conn.responseCode in 200..299
+                } finally {
+                    runCatching { conn.disconnect() }
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        if (ok && ctx != null) {
+            markRelayAwake(ctx, healthUrl, nowMs)
+        }
+        return@withContext ok
     }
 
     /**

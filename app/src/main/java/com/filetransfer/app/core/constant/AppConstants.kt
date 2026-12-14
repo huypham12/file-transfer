@@ -132,8 +132,17 @@ object AppConstants {
         /** Thời gian timeout thăm dò HTTP nội bộ máy ảo (1.5 giây) */
         const val HTTP_PROBE_TIMEOUT_MS = 1500
 
-        /** Thời gian chờ tối đa kiểm chứng khả năng tạo phiên WebSocket Relay (2.5 giây) */
+        /** Thời gian chờ tối đa kiểm chứng khả năng tạo phiên WebSocket Relay LAN/nội bộ (2.5 giây) */
         const val RELAY_PREFLIGHT_TIMEOUT_MS = 2500L
+
+        /** Thời gian chờ tối đa kiểm chứng khả năng tạo phiên WebSocket Relay từ xa qua Internet (15 giây) */
+        const val RELAY_REMOTE_PREFLIGHT_TIMEOUT_MS = 15_000L
+
+        /** Thời gian chờ tối đa cho cú ping đánh thức máy chủ Relay từ xa qua HTTPS /health (35 giây) */
+        const val RELAY_WAKE_HTTP_TIMEOUT_MS = 35_000
+
+        /** Thời gian nhớ máy chủ Relay từ xa đã thức (12 phút, khớp ngưỡng spin-down ~15 phút của Render) */
+        const val RELAY_WAKE_COOLDOWN_MS = 12 * 60 * 1000L
 
         /** Thời gian chờ tối đa dò tìm Go Relay Server trong Wi-Fi LAN bằng UDP broadcast (800 ms) */
         const val RELAY_DISCOVERY_TIMEOUT_MS = 800L
@@ -234,6 +243,8 @@ object AppConstants {
     object Preferences {
         const val NETWORK_CONFIG = "filetransfer_network_config"
         const val KEY_RELAY_HOST = "relay_host"
+        const val KEY_RELAY_WAKE_URL = "relay_wake_url"
+        const val KEY_RELAY_WAKE_AT_MS = "relay_wake_at_ms"
         const val PREFS_APP = "filetransfer_app_preferences"
         const val KEY_THEME_MODE = "key_theme_mode"
         const val KEY_REQUIRE_BIOMETRIC = "key_require_biometric"

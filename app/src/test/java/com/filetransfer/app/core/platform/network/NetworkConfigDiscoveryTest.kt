@@ -1,8 +1,11 @@
 package com.filetransfer.app.core.platform.network
 
 import com.filetransfer.app.core.constant.AppConstants
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,5 +77,46 @@ class NetworkConfigDiscoveryTest {
         val candidates = NetworkConfig.getRelayCandidateUrls()
         assertEquals(1, candidates.size)
         assertTrue(candidates.first().contains("relay.custom.example"))
+    }
+
+    @Test
+    fun `default production relay host points to render and formats to wss`() {
+        assertEquals("https://file-transfer-spe2.onrender.com/", NetworkConfig.DEFAULT_PRODUCTION_RELAY_HOST)
+        assertEquals(
+            "wss://file-transfer-spe2.onrender.com/v1/stream",
+            NetworkConfig.formatRelayUrl(NetworkConfig.DEFAULT_PRODUCTION_RELAY_HOST)
+        )
+        val candidates = NetworkConfig.getRelayCandidateUrls()
+        assertTrue(candidates.contains("wss://file-transfer-spe2.onrender.com/v1/stream"))
+    }
+
+    @Test
+    fun `validateCustomRelayInput accepts blank or valid host and rejects invalid inputs`() {
+        assertNull(NetworkConfig.validateCustomRelayInput(""))
+        assertNull(NetworkConfig.validateCustomRelayInput("https://abc.trycloudflare.com"))
+        assertNull(NetworkConfig.validateCustomRelayInput("192.168.1.10:8080"))
+
+        assertNotNull(NetworkConfig.validateCustomRelayInput("relay example.com"))
+        assertNotNull(NetworkConfig.validateCustomRelayInput("192.168.1.999"))
+        assertNotNull(NetworkConfig.validateCustomRelayInput("192.168.1.10:99999"))
+    }
+
+    @Test
+    fun `resolveRemoteRelayHealthUrl returns health url only for remote secure relays`() = runBlocking {
+        NetworkConfig.configuredRelayHost = ""
+        assertEquals("https://file-transfer-spe2.onrender.com/health", NetworkConfig.resolveRemoteRelayHealthUrl())
+        assertTrue(NetworkConfig.isRemoteSecureRelayUrl("wss://file-transfer-spe2.onrender.com/v1/stream"))
+
+        var invokedUrl: String? = null
+        val woke = NetworkConfig.wakeUpRemoteRelayIfNeeded(context = null) { url ->
+            invokedUrl = url
+            true
+        }
+        assertTrue(woke)
+        assertEquals("https://file-transfer-spe2.onrender.com/health", invokedUrl)
+
+        NetworkConfig.configuredRelayHost = "192.168.1.50"
+        assertNull(NetworkConfig.resolveRemoteRelayHealthUrl())
+        assertFalse(NetworkConfig.isRemoteSecureRelayUrl("ws://192.168.1.50:8080/v1/stream"))
     }
 }

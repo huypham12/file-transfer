@@ -1374,4 +1374,41 @@ class RelayClientEngineIntegrationTest {
         )
         assertFalse("Không được tạo file đích khi bị thu hồi", targetFile.exists())
     }
+
+    @Test
+    fun testSelectAvailableRelay_returnsFastPriorityWinnerWithoutWaitingForSlowCandidate() = runBlocking {
+        setupMockRelayServer()
+        val fastLocalUrl = mockWebServer.url("/v1/stream").toString()
+
+        val slowRemoteServer = MockWebServer()
+        slowRemoteServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                Thread.sleep(4_000L)
+                return MockResponse().setResponseCode(503)
+            }
+        }
+        slowRemoteServer.start()
+        try {
+            val slowUrl = slowRemoteServer.url("/v1/stream").toString()
+            val engine = RelayClientEngine()
+
+            assertEquals(
+                com.filetransfer.app.core.constant.AppConstants.Timeout.RELAY_PREFLIGHT_TIMEOUT_MS,
+                engine.resolvePreflightTimeoutMs("ws://192.168.1.5:8080/v1/stream")
+            )
+            assertEquals(
+                com.filetransfer.app.core.constant.AppConstants.Timeout.RELAY_REMOTE_PREFLIGHT_TIMEOUT_MS,
+                engine.resolvePreflightTimeoutMs("wss://file-transfer-spe2.onrender.com/v1/stream")
+            )
+
+            val startMs = System.currentTimeMillis()
+            val selected = engine.selectAvailableRelay(listOf(fastLocalUrl, slowUrl))
+            val elapsedMs = System.currentTimeMillis() - startMs
+
+            assertEquals(fastLocalUrl, selected)
+            assertTrue("Ưu tiên LAN/local phải trả về nhanh (< 1500ms), thực tế ${elapsedMs}ms", elapsedMs < 1500L)
+        } finally {
+            runCatching { slowRemoteServer.shutdown() }
+        }
+    }
 }

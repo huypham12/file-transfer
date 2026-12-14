@@ -1412,6 +1412,18 @@ class SenderViewModel(
         _uiState.update { it.copy(errorMessage = null, errorResId = null) }
     }
 
+    /**
+     * Đánh thức ngầm máy chủ Relay từ xa (1 lần GET /health không hiển thị UI) khi người dùng mở màn Gửi tệp.
+     * Tự động bỏ qua nếu server đã xác nhận thức trong cooldown (kể cả sau khi thoát app vào lại).
+     */
+    fun wakeUpRemoteRelayIfNeeded(context: android.content.Context) {
+        if (relayEngine == null) return
+        val appContext = context.applicationContext ?: context
+        scope.launch(Dispatchers.IO) {
+            NetworkConfig.wakeUpRemoteRelayIfNeeded(appContext)
+        }
+    }
+
     private fun calculateTotalBytes(file: File): Long {
         if (!file.exists()) return 0L
         if (file.isFile) return file.length()

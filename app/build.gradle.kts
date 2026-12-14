@@ -23,13 +23,22 @@ fun readConfigProperty(key: String, defaultValue: String = ""): String {
 fun buildRelayStreamUrl(host: String, port: Int, secureByDefault: Boolean): String {
     val cleanHost = host.trim().trimEnd('/')
     if (cleanHost.isBlank()) return ""
-    val hasScheme = cleanHost.startsWith("ws://", ignoreCase = true) ||
-        cleanHost.startsWith("wss://", ignoreCase = true)
-    if (hasScheme) {
-        return if (cleanHost.endsWith("/v1/stream")) cleanHost else "$cleanHost/v1/stream"
+    val hasExplicitSecureScheme = cleanHost.startsWith("wss://", ignoreCase = true) ||
+        cleanHost.startsWith("https://", ignoreCase = true)
+    val hasExplicitPlainScheme = cleanHost.startsWith("ws://", ignoreCase = true) ||
+        cleanHost.startsWith("http://", ignoreCase = true)
+    val withoutScheme = cleanHost
+        .replace(Regex("^(?i)(wss?|https?)://"), "")
+        .trimEnd('/')
+    val hostPortPart = withoutScheme.substringBefore("/")
+    if (hostPortPart.isBlank()) return ""
+    val scheme = when {
+        hasExplicitSecureScheme -> "wss"
+        hasExplicitPlainScheme -> "ws"
+        secureByDefault -> "wss"
+        else -> "ws"
     }
-    val scheme = if (secureByDefault) "wss" else "ws"
-    val hostWithPort = if (cleanHost.contains(":") || (secureByDefault && port == 443)) cleanHost else "$cleanHost:$port"
+    val hostWithPort = if (hostPortPart.contains(":") || scheme == "wss") hostPortPart else "$hostPortPart:$port"
     return "$scheme://$hostWithPort/v1/stream"
 }
 
@@ -85,7 +94,8 @@ android {
             isDebuggable = true
             manifestPlaceholders["usesCleartextTraffic"] = "true"
 
-            val host = readConfigProperty("RELAY_HOST")
+            val defaultProductionRelay = "https://file-transfer-spe2.onrender.com/"
+            val host = readConfigProperty("RELAY_HOST", defaultProductionRelay)
             val backupHost = readConfigProperty("BACKUP_RELAY_HOST")
             val relayPort = readConfigProperty("RELAY_PORT").toIntOrNull() ?: 8080
             val lanPort = readConfigProperty("LAN_PORT").toIntOrNull() ?: 8889
@@ -105,7 +115,8 @@ android {
             signingConfig = signingConfigs.getByName("release")
             manifestPlaceholders["usesCleartextTraffic"] = "false"
 
-            val host = readConfigProperty("RELAY_HOST")
+            val defaultProductionRelay = "https://file-transfer-spe2.onrender.com/"
+            val host = readConfigProperty("RELAY_HOST", defaultProductionRelay)
             val backupHost = readConfigProperty("BACKUP_RELAY_HOST")
             val relayPort = readConfigProperty("RELAY_PORT").toIntOrNull() ?: 443
             val lanPort = readConfigProperty("LAN_PORT").toIntOrNull() ?: 8889
