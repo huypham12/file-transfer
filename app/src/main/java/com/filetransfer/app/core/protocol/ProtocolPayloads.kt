@@ -101,24 +101,15 @@ data class ConnectAcceptedPayload(
     val status: String, // "APPROVED" | "REJECTED"
     val rejectionReason: String? = null,
     val reasonCode: String? = null, // e.g. "0x105" for ERR_SESSION_FULL
-    val transferType: String = "SINGLE_FILE", // "SINGLE_FILE" | "BATCH_FILES"
+    val transferType: String = TRANSFER_TYPE_SINGLE_FILE, // "SINGLE_FILE" | "BATCH_FILES"
     val manifest: List<ManifestItemPayload> = emptyList()
 ) {
     val isApproved: Boolean get() = status.equals("APPROVED", ignoreCase = true)
 
     /** Chuẩn hóa danh mục tệp đã giải mã thành JSON lưu DB lịch sử phiên nhận. */
     fun toManifestJson(): String {
-        val entries = if (
-            (transferType == "BATCH_FILES" || transferType == "FOLDER_ZIP") &&
-            manifest.size > 1 &&
-            manifest.first().relativePath.endsWith(".zip", ignoreCase = true)
-        ) {
-            manifest.drop(1)
-        } else {
-            manifest
-        }
         return JSONArray().apply {
-            entries.forEach { put(it.toJson()) }
+            manifest.forEach { put(it.toJson()) }
         }.toString()
     }
 
@@ -142,6 +133,8 @@ data class ConnectAcceptedPayload(
     companion object {
         const val STATUS_APPROVED = "APPROVED"
         const val STATUS_REJECTED = "REJECTED"
+        const val TRANSFER_TYPE_SINGLE_FILE = "SINGLE_FILE"
+        const val TRANSFER_TYPE_BATCH_FILES = "BATCH_FILES"
 
         fun fromBytes(bytes: ByteArray): ConnectAcceptedPayload {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
@@ -160,7 +153,7 @@ data class ConnectAcceptedPayload(
                 reasonCode = if (json.has("reasonCode") && !json.isNull("reasonCode")) {
                     json.getString("reasonCode")
                 } else null,
-                transferType = json.optString("transferType", "SINGLE_FILE"),
+                transferType = json.optString("transferType", TRANSFER_TYPE_SINGLE_FILE),
                 manifest = manifestList
             )
         }

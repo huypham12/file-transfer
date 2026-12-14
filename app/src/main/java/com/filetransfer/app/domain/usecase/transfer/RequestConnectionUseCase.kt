@@ -2,13 +2,10 @@ package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkConfig
-import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
-import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.lan.LanConnectUnreachableException
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
-import com.filetransfer.app.core.transfer.zip.SafeStreamExtractor
 import com.filetransfer.app.domain.model.AuditEventType
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.AuditSeverity
@@ -25,7 +22,6 @@ import com.filetransfer.app.domain.repository.IAuditRepository
 import com.filetransfer.app.domain.repository.ITransferRepository
 import java.io.File
 import java.io.IOException
-import java.util.zip.ZipInputStream
 
 /**
  * FR-RCV-03: Gửi yêu cầu kết nối kèm danh tính phần cứng thiết bị.
@@ -68,23 +64,35 @@ class RequestConnectionUseCase(
             return Result.failure(IOException(err))
         }
 
-        // 2. Khởi tạo phiên nhận cục bộ trong CSDL (ADR-10: không lưu sessionToken thô xuống DB)
-        val session = TransferSession(
-            sessionId = payload.sessionId,
-            sessionToken = payload.sessionToken,
-            direction = TransferDirection.RECEIVER,
-            channel = payload.channel,
-            peerDeviceModel = payload.senderDeviceModel,
-            peerFingerprint = payload.senderCertFingerprint,
-            transferType = payload.transferType,
-            totalBytes = payload.totalBytes,
-            confirmedOffset = 0L,
-            tempFilePath = "",
-            expectedSha256 = "",
-            status = SessionStatus.HANDSHAKING,
-            startedAt = System.currentTimeMillis()
-        )
-        transferRepository.createSession(session.copy(sessionToken = ""))
+        // 2. Khởi tạo hoặc khôi phục phiên nhận cục bộ trong CSDL (bảo toàn confirmedOffset khi reconnect)
+        val existingSession = transferRepository.getSessionById(payload.sessionId)
+        val session = if (existingSession != null) {
+            transferRepository.updateSessionChannel(payload.sessionId, payload.channel)
+            transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.HANDSHAKING)
+            existingSession.copy(
+                sessionToken = payload.sessionToken,
+                channel = payload.channel,
+                status = SessionStatus.HANDSHAKING
+            )
+        } else {
+            val newSession = TransferSession(
+                sessionId = payload.sessionId,
+                sessionToken = payload.sessionToken,
+                direction = TransferDirection.RECEIVER,
+                channel = payload.channel,
+                peerDeviceModel = payload.senderDeviceModel,
+                peerFingerprint = payload.senderCertFingerprint,
+                transferType = payload.transferType,
+                totalBytes = payload.totalBytes,
+                confirmedOffset = 0L,
+                tempFilePath = "",
+                expectedSha256 = "",
+                status = SessionStatus.HANDSHAKING,
+                startedAt = System.currentTimeMillis()
+            )
+            transferRepository.createSession(newSession.copy(sessionToken = ""))
+            newSession
+        }
 
         val targetName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
         auditRepository?.logEvent(
@@ -268,18 +276,14 @@ class RequestConnectionUseCase(
             )
         )
 
-        val isArchive = payload.transferType == TransferType.BATCH_FILES
+        val isBatch = payload.transferType == TransferType.BATCH_FILES
         // ADR-11 [11A]: Không đọc tên tệp từ QR; RelayClientEngine sẽ tự đổi tên từ SESSION_MANIFEST đã giải mã
         val targetFileName = when (payload.transferType) {
-            TransferType.BATCH_FILES -> "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${payload.sessionId.take(8)}${AppConstants.StorageDirectory.ZIP_EXTENSION}"
+            TransferType.BATCH_FILES -> "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${payload.sessionId.take(8)}"
             else -> "${AppConstants.StorageDirectory.FILE_PREFIX}${payload.sessionId.take(8)}"
         }
         val effectiveTempDir = tempDirectory?.apply { mkdirs() }
-        val targetFile = if (isArchive && effectiveTempDir != null) {
-            File(effectiveTempDir, targetFileName)
-        } else {
-            File(targetDirectory, targetFileName)
-        }
+        val targetFile = File(targetDirectory, targetFileName)
 
         val relaySession = session.copy(
             channel = TransferChannel.RELAY_E2EE
@@ -302,37 +306,7 @@ class RequestConnectionUseCase(
             )
 
             if (downloadedFile != null && downloadedFile.exists()) {
-                // Nếu là gói nhiều tệp (batch), tự động giải nén an toàn vào completed/ và xóa sạch tệp nén tạm
-                val finalFile = if (isArchive) {
-                    val folderPrefix = AppConstants.StorageDirectory.BATCH_DIR_PREFIX
-                    val targetFolderName = "$folderPrefix${payload.sessionId.take(8)}"
-                    val extractDir = File(targetDirectory, targetFolderName)
-                    try {
-                        SafeStreamExtractor.extractZipFile(
-                            zipFile = downloadedFile,
-                            destinationDir = extractDir
-                        )
-                        SafeFileDeleter.wipeAndSanitizeFile(downloadedFile)
-                        extractDir
-                    } catch (e: Exception) {
-                        SafeFileDeleter.wipeAndSanitizeFile(downloadedFile)
-                        SafeFileDeleter.wipeDirectory(extractDir)
-                        if (e is SecurityException) {
-                            auditRepository?.logEvent(
-                                SecurityAuditLog(
-                                    sessionId = payload.sessionId,
-                                    actorDevice = myProfile.model,
-                                    eventType = AuditEventType.SECURITY_ALERT,
-                                    severity = AuditSeverity.SECURITY_ALERT,
-                                    details = "Chặn giải nén gói tệp nguy hiểm qua Relay: ${e.message}"
-                                )
-                            )
-                        }
-                        throw e
-                    }
-                } else {
-                    downloadedFile
-                }
+                val finalFile = downloadedFile
 
                 transferRepository.updateSessionFile(payload.sessionId, finalFile.absolutePath)
                 transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.COMPLETED)
@@ -357,6 +331,23 @@ class RequestConnectionUseCase(
                     e.message?.contains("hủy", ignoreCase = true) == true
             val isRejected = e.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
                     e.message?.contains("0x102") == true
+            val isSecurityAlert = e is SecurityException ||
+                    e is DomainError.CryptoTampered ||
+                    e is DomainError.ManifestMismatch ||
+                    e.message?.contains(ErrorCode.ERR_CRYPTO_TAMPERED) == true ||
+                    e.message?.contains(ErrorCode.ERR_MANIFEST_MISMATCH) == true ||
+                    e.message?.contains(ErrorCode.ERR_CHECKSUM_MISMATCH) == true
+            if (isSecurityAlert) {
+                auditRepository?.logEvent(
+                    SecurityAuditLog(
+                        sessionId = payload.sessionId,
+                        actorDevice = myProfile.model,
+                        eventType = AuditEventType.SECURITY_ALERT,
+                        severity = AuditSeverity.SECURITY_ALERT,
+                        details = "Cảnh báo an ninh khi nhận gói tệp qua Relay: ${e.message}"
+                    )
+                )
+            }
             val finalStatus = when {
                 isCancelled || isRejected -> SessionStatus.CANCELLED
                 else -> SessionStatus.FAILED

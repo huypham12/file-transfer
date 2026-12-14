@@ -26,17 +26,19 @@ import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.security.sanitizer.SafeLogger
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
+import com.filetransfer.app.core.transfer.SequentialBatchStreamer
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
 import com.filetransfer.app.core.transfer.checkpoint.CheckpointTracker
-import com.filetransfer.app.core.transfer.zip.SafeStreamExtractor
-import com.filetransfer.app.core.transfer.zip.ZipStreamPacker
 import com.filetransfer.app.data.local.db.dao.TransferSessionDao
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.DeviceProfile
 import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
+import com.filetransfer.app.domain.model.ISourceContentReader
+import com.filetransfer.app.domain.model.LocalFileSourceContentReader
+import com.filetransfer.app.domain.model.OutgoingFileSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -52,8 +54,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
 import java.io.RandomAccessFile
 import java.net.ServerSocket
 import java.net.Socket
@@ -84,7 +84,8 @@ class LanTransferEngine(
     private val serializer: FrameSerializer = FrameSerializer(),
     private val keyManager: IKeyManager = SoftwareKeyManager(),
     private val sessionDao: TransferSessionDao? = null,
-    private val storageAuditor: IStorageAuditor = StatFsStorageAuditor()
+    private val storageAuditor: IStorageAuditor = StatFsStorageAuditor(),
+    private val sourceReader: ISourceContentReader? = null
 ) {
     companion object {
         const val DEFAULT_SERVER_TIMEOUT_MS = AppConstants.Timeout.SERVER_SOCKET_ACCEPT_TIMEOUT_MS
@@ -96,8 +97,13 @@ class LanTransferEngine(
     private var activeReceiverChannel: TlsSecureChannel? = null
     private val activeSockets = ConcurrentHashMap<String, Socket>()
     private val activeChannels = ConcurrentHashMap<String, TlsSecureChannel>()
+    private val activeProfiles = ConcurrentHashMap<String, DeviceProfile>()
     private val receiverRegistry = ReceiverRegistry(maxCapacity = AppConstants.FlowControl.MAX_SESSION_RECEIVERS)
     private var activeSessionRegistry: ReceiverRegistry? = null
+    @Volatile
+    private var activeClientStateListener: ((DeviceProfile, TransferEngineState) -> Unit)? = null
+    @Volatile
+    private var activeReceiverCallback: TransferProgressCallback? = null
     private val isPaused = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
     private val controlIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -130,6 +136,10 @@ class LanTransferEngine(
     fun pause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
+        activeReceiverCallback?.onStateChanged(currentState)
+        activeClientStateListener?.let { listener ->
+            activeProfiles.values.forEach { listener(it, TransferEngineState.PAUSED) }
+        }
         val recvChannel = activeReceiverChannel
         val channelsSnapshot = activeChannels.values.toList()
         runControlIo {
@@ -142,6 +152,10 @@ class LanTransferEngine(
     fun resume() {
         isPaused.set(false)
         currentState = TransferEngineState.TRANSFERRING
+        activeReceiverCallback?.onStateChanged(currentState)
+        activeClientStateListener?.let { listener ->
+            activeProfiles.values.forEach { listener(it, TransferEngineState.TRANSFERRING) }
+        }
         val recvChannel = activeReceiverChannel
         val channelsSnapshot = activeChannels.values.toList()
         runControlIo {
@@ -212,7 +226,7 @@ class LanTransferEngine(
     suspend fun startSenderServer(
         port: Int = DEFAULT_LAN_PORT,
         sessionToken: String,
-        file: File,
+        file: File? = null,
         sessionId: String,
         expectedSha256: String? = null,
         approvalMode: ApprovalMode = ApprovalMode.AUTO_ACCEPT,
@@ -226,11 +240,18 @@ class LanTransferEngine(
         onClientFailed: ((DeviceProfile, Throwable) -> Unit)? = null,
         sharedRegistry: ReceiverRegistry? = null,
         onReady: (() -> Unit)? = null,
-        onStartupFailed: ((Throwable) -> Unit)? = null
+        onStartupFailed: ((Throwable) -> Unit)? = null,
+        sources: List<OutgoingFileSource> = emptyList(),
+        onClientStateChanged: ((DeviceProfile, TransferEngineState) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        require(file.exists() && (file.isFile || file.isDirectory)) {
-            "Tệp hoặc thư mục nguồn không tồn tại: ${file.absolutePath}"
+        require(
+            sources.isNotEmpty() ||
+                (file != null && file.exists() && (file.isFile || file.isDirectory))
+        ) {
+            "Nguồn tệp hoặc thư mục không tồn tại"
         }
+
+        val resolvedSources = resolveOutgoingSources(sources, file, expectedSha256)
 
         // Khởi tạo sẵn SSLContext mTLS cho Server từ Keystore phần cứng (TEE/StrongBox)
         val serverSslContext = try {
@@ -253,10 +274,12 @@ class LanTransferEngine(
         }
 
         activeSessionRegistry = sharedRegistry
+        activeClientStateListener = onClientStateChanged
         val registry = getReceiverRegistry()
         registry.reset(newCapacity = maxReceivers)
         isCancelled.set(false)
         isPaused.set(false)
+        activeReceiverCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
 
@@ -316,9 +339,8 @@ class LanTransferEngine(
                                 socket = clientSocket,
                                 serverSslContext = serverSslContext,
                                 sessionToken = sessionToken,
-                                file = file,
+                                sources = resolvedSources,
                                 sessionId = sessionId,
-                                expectedSha256 = expectedSha256,
                                 approvalMode = approvalMode,
                                 onDeviceApproval = onDeviceApproval,
                                 onPeerConnected = onPeerConnected,
@@ -326,6 +348,7 @@ class LanTransferEngine(
                                 onClientProgress = onClientProgress,
                                 onClientCompleted = onClientCompleted,
                                 onClientFailed = onClientFailed,
+                                onClientStateChanged = onClientStateChanged,
                                 clientSemaphore = clientSemaphore
                             )
                             if (res.isSuccess) {
@@ -364,6 +387,41 @@ class LanTransferEngine(
             activeSocket = null
             activeServerSocket = null
             activeSessionRegistry = null
+            activeClientStateListener = null
+            activeProfiles.clear()
+        }
+    }
+
+    private fun resolveOutgoingSources(
+        sources: List<OutgoingFileSource>,
+        file: File?,
+        expectedSha256: String?
+    ): List<OutgoingFileSource> {
+        val raw = if (sources.isNotEmpty()) {
+            sources
+        } else if (file != null && file.isDirectory) {
+            SequentialBatchStreamer.collectSourcesFromDirectory(file)
+        } else if (file != null) {
+            val sha = expectedSha256?.takeIf { it.isNotBlank() }
+                ?: Sha256StreamCalculator.calculateFileSha256(file)
+            listOf(OutgoingFileSource.fromFile(file).copy(sha256 = sha))
+        } else {
+            emptyList()
+        }
+
+        val reader = sourceReader ?: LocalFileSourceContentReader
+        return raw.map { src ->
+            if (src.sha256.isNotBlank()) {
+                src
+            } else {
+                val stream = reader.openInputStream(src)
+                    ?: throw IOException("Không thể đọc tệp nguồn: ${src.fileName}")
+                val (sha, count) = Sha256StreamCalculator.calculateStreamSha256WithCount(stream)
+                src.copy(
+                    sizeBytes = if (src.sizeBytes > 0L) src.sizeBytes else count,
+                    sha256 = sha
+                )
+            }
         }
     }
 
@@ -371,9 +429,8 @@ class LanTransferEngine(
         socket: Socket,
         serverSslContext: javax.net.ssl.SSLContext,
         sessionToken: String,
-        file: File,
+        sources: List<OutgoingFileSource>,
         sessionId: String,
-        expectedSha256: String?,
         approvalMode: ApprovalMode,
         onDeviceApproval: (suspend (DeviceProfile) -> Boolean)?,
         onPeerConnected: ((DeviceProfile) -> Unit)?,
@@ -381,6 +438,7 @@ class LanTransferEngine(
         onClientProgress: ((DeviceProfile, Long, Long, Long) -> Unit)? = null,
         onClientCompleted: ((DeviceProfile) -> Unit)? = null,
         onClientFailed: ((DeviceProfile, Throwable) -> Unit)? = null,
+        onClientStateChanged: ((DeviceProfile, TransferEngineState) -> Unit)? = null,
         clientSemaphore: Semaphore? = null
     ): Result<String> = coroutineScope {
         var peerProfile: DeviceProfile? = null
@@ -484,6 +542,7 @@ class LanTransferEngine(
                     connectionGen = admission.slot.connectionGeneration
                     activeSockets[profile.fingerprint] = socket
                     activeChannels[profile.fingerprint] = channel
+                    activeProfiles[profile.fingerprint] = profile
                     admission.isReconnect
                 }
             }
@@ -526,38 +585,20 @@ class LanTransferEngine(
             onPeerConnected?.invoke(profile)
 
             // 5. Gửi 0x02 CONNECT_ACCEPTED kèm Manifest (đã mã hóa trong TLS — tên tệp không lộ trên QR!)
-            val isFolder = file.isDirectory
-            val transferType = if (isFolder) "BATCH_FILES" else "SINGLE_FILE"
-            val (calculatedSha, totalFileSize) = if (isFolder) {
-                val zipMeta = ZipStreamPacker.calculateZipMetadata(file, bufferPool)
-                Pair(zipMeta.sha256, zipMeta.totalCompressedBytes)
+            val isBatch = sources.size > 1
+            val transferType = if (isBatch) {
+                ConnectAcceptedPayload.TRANSFER_TYPE_BATCH_FILES
             } else {
-                val sha = if (!expectedSha256.isNullOrBlank()) {
-                    expectedSha256
-                } else {
-                    Sha256StreamCalculator.calculateFileSha256(file)
-                }
-                Pair(sha, file.length())
+                ConnectAcceptedPayload.TRANSFER_TYPE_SINGLE_FILE
             }
-
-            val manifestItem = ManifestItemPayload(
-                relativePath = file.name,
-                fileSize = totalFileSize,
-                mimeType = if (isFolder) "application/zip" else "application/octet-stream",
-                sha256 = calculatedSha
-            )
-            val manifestItems = if (isFolder) {
-                val childItems = ZipStreamPacker.listRelativeFileEntries(file).map { (relPath, childSize) ->
-                    ManifestItemPayload(
-                        relativePath = relPath,
-                        fileSize = childSize,
-                        mimeType = "application/octet-stream",
-                        sha256 = ""
-                    )
-                }
-                listOf(manifestItem) + childItems
-            } else {
-                listOf(manifestItem)
+            val totalFileSize = sources.sumOf { it.sizeBytes }
+            val manifestItems = sources.map { src ->
+                ManifestItemPayload(
+                    relativePath = src.fileName,
+                    fileSize = src.sizeBytes,
+                    mimeType = src.mimeType,
+                    sha256 = src.sha256
+                )
             }
             channel.sendFrame(
                 serializer.buildConnectAcceptedFrame(
@@ -590,7 +631,7 @@ class LanTransferEngine(
             }
 
             val streamReq = RequestStreamPayload.fromBytes(requestStreamFrame.payload)
-            var currentOffset = streamReq.startOffset.coerceIn(0L, totalFileSize)
+            val currentOffset = streamReq.startOffset.coerceIn(0L, totalFileSize)
 
             // 7. Truyền tải dữ liệu song song với clientSemaphore (1-N)
             val executeTransfer: suspend () -> Result<String> = {
@@ -598,31 +639,6 @@ class LanTransferEngine(
 
                 currentState = TransferEngineState.TRANSFERRING
                 callback?.onStateChanged(currentState)
-
-                val pipedOut = if (isFolder) PipedOutputStream() else null
-                val pipedIn = if (isFolder) PipedInputStream(pipedOut, AppConstants.Buffer.STREAM_PIPE_BYTES) else null
-                val folderPackJob = if (isFolder) {
-                    launch(Dispatchers.IO) {
-                        try {
-                            ZipStreamPacker.packDirectoryToStream(file, pipedOut!!, bufferPool)
-                        } finally {
-                            runCatching { pipedOut?.close() }
-                        }
-                    }
-                } else null
-
-                val raf = if (!isFolder) {
-                    RandomAccessFile(file, "r").also { it.seek(currentOffset) }
-                } else null
-                val fileChannel = raf?.channel
-
-                if (isFolder && currentOffset > 0) {
-                    pipedIn?.skip(currentOffset)
-                }
-
-                var chunkSeq = (currentOffset / bufferPool.bufferSize).toInt()
-                var lastSpeedTimestamp = System.currentTimeMillis()
-                var bytesSinceLastSpeed = 0L
 
                 val verifyResultDeferred = CompletableDeferred<VerifyResultPayload>()
 
@@ -651,8 +667,14 @@ class LanTransferEngine(
                                 ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                                     val signal = ControlSignalPayload.fromBytes(ackOrVerifyFrame.payload)
                                     when (signal.command) {
-                                        ControlSignalPayload.CMD_PAUSE -> clientPaused.set(true)
-                                        ControlSignalPayload.CMD_RESUME -> clientPaused.set(false)
+                                        ControlSignalPayload.CMD_PAUSE -> {
+                                            clientPaused.set(true)
+                                            onClientStateChanged?.invoke(profile, TransferEngineState.PAUSED)
+                                        }
+                                        ControlSignalPayload.CMD_RESUME -> {
+                                            clientPaused.set(false)
+                                            onClientStateChanged?.invoke(profile, TransferEngineState.TRANSFERRING)
+                                        }
                                         ControlSignalPayload.CMD_CANCEL, ControlSignalPayload.CMD_REVOKE -> {
                                             clientCancelled.set(true)
                                             break
@@ -675,50 +697,35 @@ class LanTransferEngine(
                 }
 
                 try {
-                    while (currentOffset < totalFileSize && !isCancelled.get() && !clientCancelled.get()) {
-                        while ((isPaused.get() || clientPaused.get()) && !isCancelled.get() && !clientCancelled.get()) {
-                            delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
-                        }
-                        if (isCancelled.get() || clientCancelled.get()) break
-
-                        val buffer = bufferPool.acquire()
-                        val dataToSend = try {
-                            val bytesRead = if (isFolder) {
-                                pipedIn!!.read(buffer)
-                            } else {
-                                fileChannel!!.read(ByteBuffer.wrap(buffer))
+                    val initialSeq = if (isBatch) 0 else (currentOffset / bufferPool.bufferSize).toInt()
+                    try {
+                        SequentialBatchStreamer.streamSourcesToChannel(
+                            sources = sources,
+                            sourceReader = sourceReader,
+                            channel = channel,
+                            streamId = streamId,
+                            serializer = serializer,
+                            bufferPool = bufferPool,
+                            startOffset = currentOffset,
+                            totalBytes = totalFileSize,
+                            initialChunkSeq = initialSeq,
+                            isCancelled = { isCancelled.get() || clientCancelled.get() },
+                            isPaused = { isPaused.get() || clientPaused.get() },
+                            onProgress = { sent, total, speed ->
+                                callback?.onProgress(sent, total, speed)
+                                peerProfile?.let { prof -> onClientProgress?.invoke(prof, sent, total, speed) }
                             }
-                            if (bytesRead > 0) buffer.copyOfRange(0, bytesRead) else null
-                        } finally {
-                            bufferPool.release(buffer)
-                        }
-
-                        if (dataToSend == null) break
-
-                        val currentSeq = chunkSeq++
-                        val chunkFrame = serializer.buildDataChunkFrame(
-                            streamId,
-                            DataChunkPayload(
-                                chunkSeq = currentSeq,
-                                chunkOffset = currentOffset,
-                                chunkData = dataToSend
-                            )
                         )
-                        channel.sendFrame(chunkFrame)
-
-                        val bytesCount = dataToSend.size
-                        currentOffset += bytesCount
-                        bytesSinceLastSpeed += bytesCount
-
-                        val now = System.currentTimeMillis()
-                        val delta = now - lastSpeedTimestamp
-                        if (delta >= AppConstants.Timeout.PROGRESS_THROTTLE_INTERVAL_MS) {
-                            val speed = (bytesSinceLastSpeed * 1000L) / maxOf(delta, 1L)
-                            callback?.onProgress(currentOffset, totalFileSize, speed)
-                            peerProfile?.let { prof -> onClientProgress?.invoke(prof, currentOffset, totalFileSize, speed) }
-                            lastSpeedTimestamp = now
-                            bytesSinceLastSpeed = 0L
+                    } catch (ioe: IOException) {
+                        runCatching {
+                            channel.sendFrame(
+                                serializer.buildErrorAlertFrame(
+                                    streamId,
+                                    ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                                )
+                            )
                         }
+                        throw ioe
                     }
 
                     if (isCancelled.get() || clientCancelled.get()) {
@@ -733,6 +740,7 @@ class LanTransferEngine(
 
                     currentState = TransferEngineState.VERIFYING
                     callback?.onStateChanged(currentState)
+                    onClientStateChanged?.invoke(profile, TransferEngineState.VERIFYING)
 
                     val verifyResult = verifyResultDeferred.await()
                     if (verifyResult.isSuccess) {
@@ -754,11 +762,6 @@ class LanTransferEngine(
                     }
                 } finally {
                     receiverJob.cancel()
-                    folderPackJob?.cancel()
-                    runCatching { fileChannel?.close() }
-                    runCatching { raf?.close() }
-                    runCatching { pipedIn?.close() }
-                    runCatching { pipedOut?.close() }
                 }
             }
 
@@ -786,6 +789,7 @@ class LanTransferEngine(
             peerProfile?.let { prof ->
                 activeChannels.remove(prof.fingerprint)
                 activeSockets.remove(prof.fingerprint)
+                activeProfiles.remove(prof.fingerprint)
                 getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
             }
             runCatching { tlsChannel?.close() }
@@ -815,6 +819,7 @@ class LanTransferEngine(
     ): Result<File> = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
+        activeReceiverCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
 
@@ -842,7 +847,6 @@ class LanTransferEngine(
             }
         } catch (e: Exception) {
             currentState = TransferEngineState.FAILED
-            callback?.onStateChanged(currentState)
             val unreachable = LanConnectUnreachableException("Không thể kết nối TCP tới máy gửi $host:$port - ${e.message}", e)
             return@withContext Result.failure(unreachable)
         }
@@ -927,9 +931,16 @@ class LanTransferEngine(
             val manifestItem = acceptedPayload.manifest.firstOrNull()
                 ?: throw IOException("Manifest rỗng từ máy gửi")
 
-            // Bước 5A (TOCTOU Check): Kiểm tra tổng kích thước thực tế so với QR preview (nếu là SINGLE_FILE)
-            if (expectedTotalBytes >= 0L && acceptedPayload.transferType == "SINGLE_FILE" && manifestItem.fileSize != expectedTotalBytes) {
-                SafeLogger.w("LanTransferEngine", "TOCTOU cảnh báo: Manifest size=${manifestItem.fileSize} != QR size=$expectedTotalBytes")
+            val isBatchPayload = acceptedPayload.transferType.equals(ConnectAcceptedPayload.TRANSFER_TYPE_BATCH_FILES, ignoreCase = true)
+            val totalManifestBytes = if (isBatchPayload) {
+                acceptedPayload.manifest.sumOf { it.fileSize }
+            } else {
+                manifestItem.fileSize
+            }
+
+            // Bước 5A (TOCTOU Check): Kiểm tra tổng kích thước thực tế so với QR preview
+            if (expectedTotalBytes >= 0L && totalManifestBytes != expectedTotalBytes) {
+                SafeLogger.w("LanTransferEngine", "TOCTOU cảnh báo: Manifest size=$totalManifestBytes != QR size=$expectedTotalBytes")
                 runCatching {
                     channel.sendFrame(
                         serializer.buildErrorAlertFrame(
@@ -942,8 +953,8 @@ class LanTransferEngine(
                 throw DomainError.ManifestMismatch
             }
 
-            // Bước 5B (StatFs Check): Kiểm toán dung lượng đĩa thực tế trên kích thước Manifest
-            if (!storageAuditor.hasSufficientSpace(manifestItem.fileSize, targetDirectory)) {
+            // Bước 5B (StatFs Check): Kiểm toán dung lượng đĩa thực tế trên kích thước Manifest (1x)
+            if (!storageAuditor.hasSufficientSpace(totalManifestBytes, targetDirectory)) {
                 runCatching {
                     channel.sendFrame(
                         serializer.buildErrorAlertFrame(
@@ -952,20 +963,14 @@ class LanTransferEngine(
                         )
                     )
                 }
-                val err = "${ErrorCode.ERR_INSUFFICIENT_STORAGE}: Thiết bị không đủ bộ nhớ trống (cần ${manifestItem.fileSize} bytes kèm 50MB an toàn)"
+                val err = "${ErrorCode.ERR_INSUFFICIENT_STORAGE}: Thiết bị không đủ bộ nhớ trống (cần $totalManifestBytes bytes kèm 50MB an toàn)"
                 reportErrorOnce(ErrorCode.ERR_INSUFFICIENT_STORAGE, err)
                 throw IOException(err)
             }
 
             // Bước 5C (ADR-11 [11A]): Chạy FileRiskInspector sau khi giải mã SESSION_MANIFEST, trước REQUEST_STREAM
             val sanitizedName = FilenameSanitizer.sanitize(manifestItem.relativePath)
-            val isBatchPayload = acceptedPayload.transferType == "BATCH_FILES" || acceptedPayload.transferType == "FOLDER_ZIP"
-            val entriesToInspect = if (isBatchPayload && acceptedPayload.manifest.size > 1) {
-                acceptedPayload.manifest.drop(1)
-            } else {
-                acceptedPayload.manifest
-            }
-            val riskyNames = entriesToInspect
+            val riskyNames = acceptedPayload.manifest
                 .map { FilenameSanitizer.sanitize(it.relativePath) }
                 .filter { FileRiskInspector.inspectFileName(it).isRisky }
             if (riskyNames.isNotEmpty() && onManifestRiskCheck != null) {
@@ -979,11 +984,95 @@ class LanTransferEngine(
             }
 
             val effectiveTempDir = (tempDirectory ?: targetDirectory).apply { mkdirs() }
+            val confirmedDbOffset = sessionDao?.getSessionById(sessionId)?.confirmedOffset ?: 0L
+
+            if (isBatchPayload) {
+                val completedBatchDir = File(targetDirectory, "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${sessionId.take(8)}")
+                val resumePlan = try {
+                    SequentialBatchStreamer.resolveBatchResumePlan(
+                        manifest = acceptedPayload.manifest,
+                        completedBatchDir = completedBatchDir,
+                        tempDir = effectiveTempDir,
+                        sessionId = sessionId,
+                        confirmedDbOffset = confirmedDbOffset
+                    )
+                } catch (sec: SecurityException) {
+                    runCatching {
+                        channel.sendFrame(
+                            serializer.buildErrorAlertFrame(
+                                streamId,
+                                ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, sec.message ?: DomainError.ManifestMismatch.technicalMessage)
+                            )
+                        )
+                    }
+                    reportErrorOnce(ErrorCode.ERR_MANIFEST_MISMATCH, sec.message ?: DomainError.ManifestMismatch.technicalMessage)
+                    throw sec
+                }
+
+                channel.sendFrame(
+                    serializer.buildRequestStreamFrame(
+                        streamId,
+                        RequestStreamPayload(sessionId = sessionId, startOffset = resumePlan.startOffset)
+                    )
+                )
+
+                currentState = TransferEngineState.TRANSFERRING
+                callback?.onStateChanged(currentState)
+
+                val checkpointTracker = CheckpointTracker(
+                    sessionId = sessionId,
+                    sessionDao = sessionDao,
+                    flushThreshold = CheckpointTracker.LAN_FLUSH_THRESHOLD
+                ).apply { initOffset(resumePlan.startOffset) }
+
+                val resultDir = SequentialBatchStreamer.receiveBatchStream(
+                    manifest = acceptedPayload.manifest,
+                    completedBatchDir = completedBatchDir,
+                    tempDir = effectiveTempDir,
+                    sessionId = sessionId,
+                    streamId = streamId,
+                    channel = channel,
+                    serializer = serializer,
+                    checkpointTracker = checkpointTracker,
+                    resumePlan = resumePlan,
+                    isCancelled = { isCancelled.get() },
+                    isPaused = { isPaused.get() },
+                    onPauseSignal = { pause() },
+                    onResumeSignal = { resume() },
+                    onRevokeSignal = {
+                        isCancelled.set(true)
+                        reportErrorOnce(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
+                        throw DomainError.SessionRevoked
+                    },
+                    onCancelSignal = {
+                        cancel()
+                        throw IOException("Phía gửi yêu cầu CANCEL phiên truyền")
+                    },
+                    onProgress = { transferred, total, speed ->
+                        callback?.onProgress(transferred, total, speed)
+                    },
+                    onError = { code, msg ->
+                        reportErrorOnce(code, msg)
+                    },
+                    onItemProgress = { itemIdx, totalItems, itemName ->
+                        callback?.onItemProgress(itemIdx, totalItems, itemName)
+                    },
+                    onVerifying = {
+                        currentState = TransferEngineState.VERIFYING
+                        callback?.onStateChanged(currentState)
+                    }
+                )
+                sessionDao?.updateSessionFile(sessionId, resultDir.absolutePath)
+                currentState = TransferEngineState.COMPLETED
+                callback?.onStateChanged(currentState)
+                callback?.onCompleted(sessionId, "")
+                return@withContext Result.success(resultDir)
+            }
+
             val tempFileName = if (tempDirectory != null) "${sessionId.take(8)}_$sanitizedName.tmp" else "$sanitizedName.tmp"
             val finalTargetFile = File(targetDirectory, sanitizedName)
             val tempTargetFile = File(effectiveTempDir, tempFileName).also { tempFile = it }
 
-            val confirmedDbOffset = sessionDao?.getSessionById(sessionId)?.confirmedOffset ?: 0L
             val physicalLen = if (tempTargetFile.exists()) tempTargetFile.length() else 0L
             val startOffset = if (tempTargetFile.exists() && physicalLen > 0 && confirmedDbOffset > 0) {
                 minOf(confirmedDbOffset, physicalLen)
@@ -1118,31 +1207,15 @@ class LanTransferEngine(
                 val isVerified = calculatedSha256.equals(manifestItem.sha256, ignoreCase = true)
 
                 if (isVerified) {
-                    val finalResultFile: File
-                    if (acceptedPayload.transferType == "FOLDER_ZIP" || acceptedPayload.transferType == "BATCH_FILES") {
-                        val extractDir = File(targetDirectory, sanitizedName)
-                        extractDir.mkdirs()
-                        try {
-                            SafeStreamExtractor.extractZipFile(
-                                zipFile = tempTargetFile,
-                                destinationDir = extractDir,
-                                bufferPool = bufferPool
-                            )
-                            finalResultFile = extractDir
-                        } finally {
-                            SafeFileDeleter.wipeAndSanitizeFile(tempTargetFile)
+                    if (finalTargetFile.exists()) finalTargetFile.delete()
+                    val renameSuccess = tempTargetFile.renameTo(finalTargetFile)
+                    if (!renameSuccess) {
+                        tempTargetFile.inputStream().use { input ->
+                            finalTargetFile.outputStream().use { output -> input.copyTo(output) }
                         }
-                    } else {
-                        if (finalTargetFile.exists()) finalTargetFile.delete()
-                        val renameSuccess = tempTargetFile.renameTo(finalTargetFile)
-                        if (!renameSuccess) {
-                            tempTargetFile.inputStream().use { input ->
-                                finalTargetFile.outputStream().use { output -> input.copyTo(output) }
-                            }
-                            SafeFileDeleter.wipeAndSanitizeFile(tempTargetFile)
-                        }
-                        finalResultFile = finalTargetFile
+                        SafeFileDeleter.wipeAndSanitizeFile(tempTargetFile)
                     }
+                    val finalResultFile = finalTargetFile
                     sessionDao?.updateSessionFile(sessionId, finalResultFile.absolutePath)
 
                     channel.sendFrame(
@@ -1187,6 +1260,7 @@ class LanTransferEngine(
             }
             Result.failure(e)
         } finally {
+            activeReceiverCallback = null
             activeReceiverChannel = null
             runCatching { tlsChannel?.close() }
             runCatching { socket.close() }

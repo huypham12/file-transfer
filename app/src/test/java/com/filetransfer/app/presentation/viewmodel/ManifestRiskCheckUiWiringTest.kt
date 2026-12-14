@@ -183,9 +183,10 @@ class ManifestRiskCheckUiWiringTest {
     @Test
     fun testLanBatchFolderContainingApk_IncludesChildManifestAndBlocksBeforeRequestStream(): Unit = runBlocking {
         val batchSrcDir = tempFolder.newFolder("shared_docs")
-        File(batchSrcDir, "notes.txt").writeText("hello")
+        val f1 = File(batchSrcDir, "notes.txt").apply { writeText("hello") }
         val subDir = File(batchSrcDir, "tools").apply { mkdirs() }
-        File(subDir, "trojan.apk").writeBytes(ByteArray(8 * 1024) { 0x11 })
+        val f2 = File(subDir, "trojan.apk").apply { writeBytes(ByteArray(8 * 1024) { 0x11 }) }
+        val expectedBatchTotalBytes = f1.length() + f2.length()
 
         val targetDir = tempFolder.newFolder("batch_target")
         val tempDir = tempFolder.newFolder("batch_temp")
@@ -200,7 +201,7 @@ class ManifestRiskCheckUiWiringTest {
             senderPort = port,
             channel = TransferChannel.DIRECT_LAN,
             transferType = TransferType.BATCH_FILES,
-            totalBytes = 0L,
+            totalBytes = expectedBatchTotalBytes,
             itemCount = 2,
             senderDeviceModel = "Sender-Batch"
         )

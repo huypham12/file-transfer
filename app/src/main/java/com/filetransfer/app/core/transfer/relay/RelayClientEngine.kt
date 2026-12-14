@@ -27,6 +27,7 @@ import com.filetransfer.app.core.security.sanitizer.FileRiskInspector
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.security.sanitizer.SafeLogger
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
+import com.filetransfer.app.core.transfer.SequentialBatchStreamer
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
@@ -35,6 +36,8 @@ import com.filetransfer.app.data.local.db.dao.TransferSessionDao
 import com.filetransfer.app.domain.model.DeviceProfile
 import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
+import com.filetransfer.app.domain.model.ISourceContentReader
+import com.filetransfer.app.domain.model.OutgoingFileSource
 import com.filetransfer.app.domain.model.TransferSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -78,7 +81,8 @@ class RelayClientEngine(
     private val checkpointThresholdBytes: Long = AppConstants.FlowControl.CHECKPOINT_THRESHOLD_RELAY,
     private val keyManager: IKeyManager = SoftwareKeyManager(),
     private val storageAuditor: IStorageAuditor = StatFsStorageAuditor(),
-    private val okHttpClient: OkHttpClient = RelayWebSocketConnection.defaultClient
+    private val okHttpClient: OkHttpClient = RelayWebSocketConnection.defaultClient,
+    private val sourceReader: ISourceContentReader? = null
 ) {
     companion object {
         fun isCryptoOrManifestTamperError(error: Throwable): Boolean {
@@ -90,7 +94,8 @@ class RelayClientEngine(
         }
 
         fun isNonRetryableSecurityRejection(error: Throwable): Boolean {
-            if (error is DomainError.InvalidCredential ||
+            if (error is SecurityException ||
+                error is DomainError.InvalidCredential ||
                 error is DomainError.DeviceRejected ||
                 error is DomainError.SessionRevoked ||
                 error is DomainError.ManifestMismatch ||
@@ -129,6 +134,8 @@ class RelayClientEngine(
     private var activePeerFingerprint: String? = null
     @Volatile
     private var activePartFile: File? = null
+    @Volatile
+    private var activeCallback: TransferProgressCallback? = null
 
     @Volatile
     private var currentState: TransferEngineState = TransferEngineState.IDLE
@@ -158,6 +165,7 @@ class RelayClientEngine(
     fun pause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
+        activeCallback?.onStateChanged(currentState)
         val ch = activeChannel
         runControlIo {
             ch?.sendFrame(
@@ -169,6 +177,7 @@ class RelayClientEngine(
     fun resume() {
         isPaused.set(false)
         currentState = TransferEngineState.TRANSFERRING
+        activeCallback?.onStateChanged(currentState)
         val ch = activeChannel
         runControlIo {
             ch?.sendFrame(
@@ -280,7 +289,7 @@ class RelayClientEngine(
     suspend fun sendFileViaRelayWithRetry(
         relayWsUrl: String,
         session: TransferSession,
-        fileChannel: FileChannel,
+        fileChannel: FileChannel? = null,
         expectedSha256: String,
         relayAuthTicket: String = session.sessionToken,
         peerTicketHash: String = "",
@@ -288,7 +297,8 @@ class RelayClientEngine(
         peerValidator: (suspend (ConnectRequestPayload) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
         ttlSeconds: Int = 0,
-        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES
+        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
+        sources: List<OutgoingFileSource> = emptyList()
     ): Boolean {
         var attempt = 0
         val backoffDelays = AppConstants.Retry.BACKOFF_DELAYS_MS
@@ -305,7 +315,8 @@ class RelayClientEngine(
                     callback = callback,
                     peerValidator = peerValidator,
                     onPeerConnected = onPeerConnected,
-                    ttlSeconds = ttlSeconds
+                    ttlSeconds = ttlSeconds,
+                    sources = sources
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -335,17 +346,22 @@ class RelayClientEngine(
     suspend fun sendFileViaRelay(
         relayWsUrl: String,
         session: TransferSession,
-        fileChannel: FileChannel,
+        fileChannel: FileChannel? = null,
         expectedSha256: String,
         relayAuthTicket: String = session.sessionToken,
         peerTicketHash: String = "",
         callback: TransferProgressCallback? = null,
         peerValidator: (suspend (ConnectRequestPayload) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
-        ttlSeconds: Int = 0
+        ttlSeconds: Int = 0,
+        sources: List<OutgoingFileSource> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
+        require(sources.isNotEmpty() || fileChannel != null) {
+            "Phải cung cấp sources hoặc fileChannel để truyền qua Relay"
+        }
         isCancelled.set(false)
         isPaused.set(false)
+        activeCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
 
@@ -498,10 +514,27 @@ class RelayClientEngine(
             onPeerConnected?.invoke(peerProfile)
 
             // 5. Gửi 0x02 CONNECT_ACCEPTED (SESSION_MANIFEST) bên trong kênh TLS
-            val manifestItems = parseManifestItems(session, expectedSha256)
+            val isSourceBatch = sources.size > 1
+            val effectiveTransferType = when {
+                sources.isNotEmpty() && isSourceBatch -> ConnectAcceptedPayload.TRANSFER_TYPE_BATCH_FILES
+                sources.isNotEmpty() -> ConnectAcceptedPayload.TRANSFER_TYPE_SINGLE_FILE
+                else -> session.transferType.name
+            }
+            val manifestItems = if (sources.isNotEmpty()) {
+                sources.map { src ->
+                    ManifestItemPayload(
+                        relativePath = src.fileName,
+                        fileSize = src.sizeBytes,
+                        mimeType = src.mimeType,
+                        sha256 = src.sha256.ifBlank { expectedSha256 }
+                    )
+                }
+            } else {
+                parseManifestItems(session, expectedSha256)
+            }
             val acceptPayload = ConnectAcceptedPayload(
                 status = ConnectAcceptedPayload.STATUS_APPROVED,
-                transferType = session.transferType.name,
+                transferType = effectiveTransferType,
                 manifest = manifestItems
             )
             channel.sendFrame(serializer.buildConnectAcceptedFrame(streamIdInt, acceptPayload))
@@ -584,51 +617,91 @@ class RelayClientEngine(
             currentState = TransferEngineState.TRANSFERRING
             callback?.onStateChanged(currentState)
 
-            val totalBytes = fileChannel.size()
-            var currentOffset = startOffset.coerceIn(0L, totalBytes)
-            fileChannel.position(currentOffset)
-            var chunkSeq = (currentOffset / bufferPool.bufferSize).toInt()
-            var lastProgressTime = System.currentTimeMillis()
-            var bytesSinceLastProgress = 0L
-
-            while (currentOffset < totalBytes && !isCancelled.get()) {
-                while (isPaused.get() && !isCancelled.get()) {
-                    delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
-                }
-                if (isCancelled.get()) break
-
-                // Sliding Window Flow Control (MAX_INFLIGHT_BYTES = 4 MB)
-                while (currentOffset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES && !isCancelled.get()) {
-                    delay(AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS)
-                }
-                if (isCancelled.get()) break
-
-                val buffer = bufferPool.acquire()
-                val chunkData = try {
-                    val bytesRead = fileChannel.read(ByteBuffer.wrap(buffer))
-                    if (bytesRead > 0) buffer.copyOfRange(0, bytesRead) else null
-                } finally {
-                    bufferPool.release(buffer)
-                }
-                if (chunkData == null) break
-
-                val seq = chunkSeq++
-                channel.sendFrame(
-                    serializer.buildDataChunkFrame(
-                        streamIdInt,
-                        DataChunkPayload(chunkSeq = seq, chunkOffset = currentOffset, chunkData = chunkData)
+            if (sources.isNotEmpty()) {
+                val totalSourceBytes = sources.sumOf { it.sizeBytes }
+                val initialSeq = if (isSourceBatch) 0 else (startOffset / bufferPool.bufferSize).toInt()
+                try {
+                    SequentialBatchStreamer.streamSourcesToChannel(
+                        sources = sources,
+                        sourceReader = sourceReader,
+                        channel = channel,
+                        streamId = streamIdInt,
+                        serializer = serializer,
+                        bufferPool = bufferPool,
+                        startOffset = startOffset,
+                        totalBytes = totalSourceBytes,
+                        initialChunkSeq = initialSeq,
+                        isCancelled = { isCancelled.get() },
+                        isPaused = { isPaused.get() },
+                        waitForBackpressure = { offset ->
+                            while (offset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES && !isCancelled.get()) {
+                                delay(AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS)
+                            }
+                            !isCancelled.get()
+                        },
+                        onProgress = { transferred, total, speed ->
+                            callback?.onProgress(transferred, total, speed)
+                        }
                     )
-                )
+                } catch (ioe: IOException) {
+                    runCatching {
+                        channel.sendFrame(
+                            serializer.buildErrorAlertFrame(
+                                streamIdInt,
+                                ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                            )
+                        )
+                    }
+                    throw ioe
+                }
+            } else {
+                val rawChannel = fileChannel!!
+                val totalBytes = rawChannel.size()
+                var currentOffset = startOffset.coerceIn(0L, totalBytes)
+                rawChannel.position(currentOffset)
+                var chunkSeq = (currentOffset / bufferPool.bufferSize).toInt()
+                var lastProgressTime = System.currentTimeMillis()
+                var bytesSinceLastProgress = 0L
 
-                currentOffset += chunkData.size
-                bytesSinceLastProgress += chunkData.size
-                val now = System.currentTimeMillis()
-                val delta = now - lastProgressTime
-                if (delta >= AppConstants.Timeout.PROGRESS_THROTTLE_INTERVAL_MS || currentOffset >= totalBytes) {
-                    val speed = (bytesSinceLastProgress * 1000L) / maxOf(delta, 1L)
-                    callback?.onProgress(currentOffset, totalBytes, speed)
-                    lastProgressTime = now
-                    bytesSinceLastProgress = 0L
+                while (currentOffset < totalBytes && !isCancelled.get()) {
+                    while (isPaused.get() && !isCancelled.get()) {
+                        delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
+                    }
+                    if (isCancelled.get()) break
+
+                    // Sliding Window Flow Control (MAX_INFLIGHT_BYTES = 4 MB)
+                    while (currentOffset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES && !isCancelled.get()) {
+                        delay(AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS)
+                    }
+                    if (isCancelled.get()) break
+
+                    val buffer = bufferPool.acquire()
+                    val chunkData = try {
+                        val bytesRead = rawChannel.read(ByteBuffer.wrap(buffer))
+                        if (bytesRead > 0) buffer.copyOfRange(0, bytesRead) else null
+                    } finally {
+                        bufferPool.release(buffer)
+                    }
+                    if (chunkData == null) break
+
+                    val seq = chunkSeq++
+                    channel.sendFrame(
+                        serializer.buildDataChunkFrame(
+                            streamIdInt,
+                            DataChunkPayload(chunkSeq = seq, chunkOffset = currentOffset, chunkData = chunkData)
+                        )
+                    )
+
+                    currentOffset += chunkData.size
+                    bytesSinceLastProgress += chunkData.size
+                    val now = System.currentTimeMillis()
+                    val delta = now - lastProgressTime
+                    if (delta >= AppConstants.Timeout.PROGRESS_THROTTLE_INTERVAL_MS || currentOffset >= totalBytes) {
+                        val speed = (bytesSinceLastProgress * 1000L) / maxOf(delta, 1L)
+                        callback?.onProgress(currentOffset, totalBytes, speed)
+                        lastProgressTime = now
+                        bytesSinceLastProgress = 0L
+                    }
                 }
             }
 
@@ -653,6 +726,7 @@ class RelayClientEngine(
             }
         } finally {
             readerJob?.cancel()
+            activeCallback = null
             activePeerFingerprint = null
             activeChannel = null
             runCatching { tlsChannel?.close() }
@@ -742,6 +816,7 @@ class RelayClientEngine(
     ): File? = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
+        activeCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
 
@@ -854,11 +929,16 @@ class RelayClientEngine(
                 runCatching { sessionDao?.updateSessionManifest(session.sessionId, accepted.toManifestJson()) }
             }
 
+            val isBatchPayload = accepted.transferType.equals(ConnectAcceptedPayload.TRANSFER_TYPE_BATCH_FILES, ignoreCase = true)
             val primaryManifest = accepted.manifest.firstOrNull()
-            val totalFileSize = primaryManifest?.fileSize?.takeIf { it > 0 } ?: session.totalBytes
+            val totalFileSize = if (isBatchPayload) {
+                accepted.manifest.sumOf { it.fileSize }
+            } else {
+                primaryManifest?.fileSize?.takeIf { it > 0 } ?: session.totalBytes
+            }
 
             // 5A. TOCTOU Check: Đối chiếu dung lượng thực tế trong Manifest với QR preview
-            if (expectedTotalBytes >= 0L && accepted.transferType == "SINGLE_FILE" && totalFileSize != expectedTotalBytes) {
+            if (expectedTotalBytes >= 0L && totalFileSize != expectedTotalBytes) {
                 SafeLogger.w("RelayClientEngine", "TOCTOU cảnh báo trên Relay: Manifest size=$totalFileSize != QR size=$expectedTotalBytes")
                 runCatching {
                     channel.sendFrame(
@@ -872,7 +952,7 @@ class RelayClientEngine(
                 throw DomainError.ManifestMismatch
             }
 
-            // 5B. StatFs Check trên dung lượng thực tế của Manifest (bịt lỗ hổng thiếu kiểm tra đĩa trên Relay)
+            // 5B. StatFs Check trên dung lượng thực tế của Manifest (1x)
             val destDir = targetFile.parentFile ?: effectiveTempDir ?: File(".")
             if (!storageAuditor.hasSufficientSpace(totalFileSize, destDir)) {
                 runCatching {
@@ -888,13 +968,7 @@ class RelayClientEngine(
             }
 
             // 5C. ADR-11 [11A]: Chạy FileRiskInspector trên tên tệp trong SESSION_MANIFEST trước 0x03 REQUEST_STREAM
-            val isBatchPayload = accepted.transferType == "BATCH_FILES" || accepted.transferType == "FOLDER_ZIP"
-            val entriesToInspect = if (isBatchPayload && accepted.manifest.size > 1) {
-                accepted.manifest.drop(1)
-            } else {
-                accepted.manifest
-            }
-            val riskyNames = entriesToInspect
+            val riskyNames = accepted.manifest
                 .map { FilenameSanitizer.sanitize(it.relativePath) }
                 .filter { FileRiskInspector.inspectFileName(it).isRisky }
             if (riskyNames.isNotEmpty() && onManifestRiskCheck != null) {
@@ -911,6 +985,96 @@ class RelayClientEngine(
 
             // Kiểm tra mốc Resume từ tệp tạm `.part` hiện có và checkpoint DB
             val dbOffset = sessionDao?.getSessionById(session.sessionId)?.confirmedOffset ?: 0L
+
+            if (isBatchPayload) {
+                val completedBatchDir = if (
+                    targetFile.name.startsWith(AppConstants.StorageDirectory.BATCH_DIR_PREFIX) &&
+                    !targetFile.name.endsWith(AppConstants.StorageDirectory.ZIP_EXTENSION, ignoreCase = true)
+                ) {
+                    targetFile
+                } else {
+                    File(destDir, "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${session.sessionId.take(8)}")
+                }
+                val batchTempDir = (effectiveTempDir ?: completedBatchDir.parentFile ?: File(".")).apply { mkdirs() }
+                val resumePlan = try {
+                    SequentialBatchStreamer.resolveBatchResumePlan(
+                        manifest = accepted.manifest,
+                        completedBatchDir = completedBatchDir,
+                        tempDir = batchTempDir,
+                        sessionId = session.sessionId,
+                        confirmedDbOffset = dbOffset
+                    )
+                } catch (sec: SecurityException) {
+                    runCatching {
+                        channel.sendFrame(
+                            serializer.buildErrorAlertFrame(
+                                streamIdInt,
+                                ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, sec.message ?: DomainError.ManifestMismatch.technicalMessage)
+                            )
+                        )
+                    }
+                    callback?.onError(ErrorCode.ERR_MANIFEST_MISMATCH, sec.message ?: DomainError.ManifestMismatch.technicalMessage)
+                    throw sec
+                }
+
+                channel.sendFrame(
+                    serializer.buildRequestStreamFrame(
+                        streamIdInt,
+                        RequestStreamPayload(sessionId = session.sessionId, startOffset = resumePlan.startOffset)
+                    )
+                )
+
+                currentState = TransferEngineState.TRANSFERRING
+                callback?.onStateChanged(currentState)
+
+                val checkpointTracker = CheckpointTracker(
+                    sessionId = session.sessionId,
+                    sessionDao = sessionDao,
+                    flushThreshold = checkpointThresholdBytes
+                ).apply { initOffset(resumePlan.startOffset) }
+
+                val resultDir = SequentialBatchStreamer.receiveBatchStream(
+                    manifest = accepted.manifest,
+                    completedBatchDir = completedBatchDir,
+                    tempDir = batchTempDir,
+                    sessionId = session.sessionId,
+                    streamId = streamIdInt,
+                    channel = channel,
+                    serializer = serializer,
+                    checkpointTracker = checkpointTracker,
+                    resumePlan = resumePlan,
+                    isCancelled = { isCancelled.get() },
+                    isPaused = { isPaused.get() },
+                    onPauseSignal = { pause() },
+                    onResumeSignal = { resume() },
+                    onRevokeSignal = {
+                        isCancelled.set(true)
+                        callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
+                        throw DomainError.SessionRevoked
+                    },
+                    onCancelSignal = { isCancelled.set(true) },
+                    onProgress = { transferred, total, speed ->
+                        callback?.onProgress(transferred, total, speed)
+                    },
+                    onError = { code, msg ->
+                        callback?.onError(code, msg)
+                    },
+                    onItemProgress = { itemIdx, totalItems, itemName ->
+                        callback?.onItemProgress(itemIdx, totalItems, itemName)
+                    },
+                    onVerifying = {
+                        currentState = TransferEngineState.VERIFYING
+                        callback?.onStateChanged(currentState)
+                    }
+                )
+                delay(AppConstants.Timeout.VERIFY_FLUSH_DELAY_MS)
+                sessionDao?.updateSessionFile(session.sessionId, resultDir.absolutePath)
+                currentState = TransferEngineState.COMPLETED
+                callback?.onStateChanged(currentState)
+                callback?.onCompleted(resultDir.name, "")
+                return@withContext resultDir
+            }
+
             val startOffset = if (partFile.exists() && partFile.length() < totalFileSize) {
                 if (dbOffset > 0 && dbOffset <= partFile.length()) dbOffset else partFile.length()
             } else {
@@ -946,14 +1110,23 @@ class RelayClientEngine(
             callback?.onStateChanged(currentState)
             var totalBytesReceived = startOffset
             var expectedChunkSeq = (startOffset / bufferPool.bufferSize).toInt()
-            val startTime = System.currentTimeMillis()
+            var lastSpeedTimestamp = System.currentTimeMillis()
+            var bytesSinceLastSpeed = 0L
             var connectionFailed = false
             var connectionError: Exception? = null
 
             while (totalBytesReceived < totalFileSize && !isCancelled.get()) {
+                while (isPaused.get() && !isCancelled.get()) {
+                    delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
+                }
+                if (isCancelled.get()) break
+
                 val frame = try {
                     channel.receiveFrame()
                 } catch (e: Exception) {
+                    if (e is java.net.SocketTimeoutException && isPaused.get()) {
+                        continue
+                    }
                     if (isNonRetryableSecurityRejection(e)) {
                         checkpointTracker.flushFinal(openChannel)
                         SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
@@ -1010,6 +1183,7 @@ class RelayClientEngine(
                         val plaintextChunk = dataChunk.chunkData
                         openChannel.write(ByteBuffer.wrap(plaintextChunk))
                         totalBytesReceived += plaintextChunk.size
+                        bytesSinceLastSpeed += plaintextChunk.size
 
                         val ackOffset = checkpointTracker.recordBytesWritten(openChannel, plaintextChunk.size)
                         if (ackOffset != null) {
@@ -1018,9 +1192,14 @@ class RelayClientEngine(
                             )
                         }
 
-                        val elapsed = maxOf(1L, System.currentTimeMillis() - startTime)
-                        val speed = (totalBytesReceived - startOffset) * 1000L / elapsed
-                        callback?.onProgress(totalBytesReceived, totalFileSize, speed)
+                        val now = System.currentTimeMillis()
+                        val delta = now - lastSpeedTimestamp
+                        if (delta >= AppConstants.Timeout.PROGRESS_THROTTLE_INTERVAL_MS || totalBytesReceived >= totalFileSize) {
+                            val speed = (bytesSinceLastSpeed * 1000L) / maxOf(delta, 1L)
+                            callback?.onProgress(totalBytesReceived, totalFileSize, speed)
+                            lastSpeedTimestamp = now
+                            bytesSinceLastSpeed = 0L
+                        }
                     }
                     else -> continue
                 }
@@ -1103,6 +1282,7 @@ class RelayClientEngine(
                 null
             }
         } finally {
+            activeCallback = null
             activePartFile = null
             runCatching { fileChannel?.close() }
             runCatching { raf?.close() }
@@ -1136,15 +1316,7 @@ class RelayClientEngine(
                 return if (parsed.size == 1) {
                     listOf(parsed[0].copy(fileSize = session.totalBytes.takeIf { it > 0 } ?: parsed[0].fileSize, sha256 = expectedSha256.ifBlank { parsed[0].sha256 }))
                 } else {
-                    // Batch ZIP: item đầu tiên đại diện kích thước gói nén truyền qua Relay kèm danh sách đầy đủ cho FileRiskInspector
-                    listOf(
-                        ManifestItemPayload(
-                            relativePath = "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${session.sessionId.take(8)}${AppConstants.StorageDirectory.ZIP_EXTENSION}",
-                            fileSize = session.totalBytes,
-                            mimeType = "application/zip",
-                            sha256 = expectedSha256
-                        )
-                    ) + parsed
+                    parsed
                 }
             }
         }

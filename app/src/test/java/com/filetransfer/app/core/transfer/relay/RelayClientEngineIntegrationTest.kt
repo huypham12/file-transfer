@@ -601,6 +601,7 @@ class RelayClientEngineIntegrationTest {
             override suspend fun updateApprovalMode(sessionId: String, mode: String): Int = 1
             override suspend fun updatePeerInfo(sessionId: String, peerModel: String, peerFingerprint: String): Int = 1
             override suspend fun updateSessionFile(sessionId: String, filePath: String): Int = 1
+            override suspend fun updateSessionManifest(sessionId: String, manifestJson: String): Int = 1
             override suspend fun updateSessionStatus(sessionId: String, status: String, completedAt: Long?, errorCode: String?): Int = 1
             override suspend fun getSessionById(sessionId: String): com.filetransfer.app.data.local.db.entity.TransferSessionEntity? {
                 return com.filetransfer.app.data.local.db.entity.TransferSessionEntity(
@@ -1026,19 +1027,21 @@ class RelayClientEngineIntegrationTest {
     }
 
     @Test
-    fun testRelayBatchFilesZipPackAndExtract() = runBlocking {
+    fun testRelayBatchFilesSequentialStream() = runBlocking {
         setupMockRelayServer()
         val relayUrl = mockWebServer.url("/v1/stream").toString()
 
         val batchDir = tempFolder.newFolder("batch_test_dir")
         val f1 = File(batchDir, "photo1.txt").apply { writeText("Hello batch file 1") }
         val f2 = File(batchDir, "doc2.txt").apply { writeText("Hello batch file 2 content") }
-        val zipFile = tempFolder.newFile("batch_packed.zip")
-        FileOutputStream(zipFile).use { fos ->
-            com.filetransfer.app.core.transfer.zip.ZipStreamPacker.packDirectoryToStream(batchDir, fos)
-        }
+        val sha1 = Sha256StreamCalculator.calculateFileSha256(f1)
+        val sha2 = Sha256StreamCalculator.calculateFileSha256(f2)
+        val sources = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(f1).copy(sha256 = sha1),
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(f2).copy(sha256 = sha2)
+        )
+        val totalBatchBytes = sources.sumOf { it.sizeBytes }
 
-        val sha = Sha256StreamCalculator.calculateFileSha256(zipFile)
         val sessionId = UUID.randomUUID().toString()
         val token = "batch-token-xyz"
 
@@ -1048,7 +1051,7 @@ class RelayClientEngineIntegrationTest {
             direction = TransferDirection.SENDER,
             channel = TransferChannel.RELAY_E2EE,
             transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
-            totalBytes = zipFile.length(),
+            totalBytes = totalBatchBytes,
             confirmedOffset = 0L
         )
         val receiverSession = TransferSession(
@@ -1057,44 +1060,42 @@ class RelayClientEngineIntegrationTest {
             direction = TransferDirection.RECEIVER,
             channel = TransferChannel.RELAY_E2EE,
             transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
-            totalBytes = zipFile.length(),
+            totalBytes = totalBatchBytes,
             confirmedOffset = 0L
         )
 
-        val receivedZip = File(tempFolder.root, "batch_${sessionId.take(8)}.zip")
+        val completedRoot = tempFolder.newFolder("completed_batch")
+        val targetBatchDir = File(completedRoot, "batch_${sessionId.take(8)}")
         val senderEngine = RelayClientEngine()
         val receiverEngine = RelayClientEngine()
         val expectedSenderFp = senderEngine.getLocalCertSha256()
 
         val sJob = async {
-            RandomAccessFile(zipFile, "r").use { raf ->
-                senderEngine.sendFileViaRelay(
-                    relayWsUrl = relayUrl,
-                    session = senderSession,
-                    fileChannel = raf.channel,
-                    expectedSha256 = sha
-                )
-            }
+            senderEngine.sendFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = senderSession,
+                expectedSha256 = "",
+                sources = sources
+            )
         }
         val rJob = async {
             receiverEngine.receiveFileViaRelay(
                 relayWsUrl = relayUrl,
                 session = receiverSession,
-                targetFile = receivedZip,
+                targetFile = targetBatchDir,
                 expectedSha256 = "",
+                expectedTotalBytes = totalBatchBytes,
                 expectedSenderCertSha256 = expectedSenderFp
             )
         }
 
         assertTrue(sJob.await())
-        val downloadedZip = rJob.await()
-        assertNotNull(downloadedZip)
+        val downloadedDir = rJob.await()
+        assertNotNull(downloadedDir)
+        assertTrue(downloadedDir!!.isDirectory)
 
-        val extractDir = File(tempFolder.root, "extracted_batch")
-        com.filetransfer.app.core.transfer.zip.SafeStreamExtractor.extractZipFile(downloadedZip!!, extractDir)
-
-        assertEquals(f1.readText(), File(extractDir, "photo1.txt").readText())
-        assertEquals(f2.readText(), File(extractDir, "doc2.txt").readText())
+        assertEquals(f1.readText(), File(downloadedDir, "photo1.txt").readText())
+        assertEquals(f2.readText(), File(downloadedDir, "doc2.txt").readText())
     }
 
     @Test

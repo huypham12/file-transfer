@@ -32,6 +32,11 @@ interface TransferProgressCallback {
     fun onStateChanged(newState: TransferEngineState) {}
 
     /**
+     * Thông báo tệp thứ mấy đang được truyền trong gói nhiều tệp (`BATCH_FILES`).
+     */
+    fun onItemProgress(itemIndex: Int, totalItems: Int, itemName: String) {}
+
+    /**
      * Thông báo hoàn tất truyền và xác minh toàn vẹn tệp thành công.
      */
     fun onCompleted(transferId: String, finalSha256: String) {}

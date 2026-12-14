@@ -119,7 +119,6 @@ class LanTransferIntegrationTest {
         val serverReady = CompletableDeferred<Unit>()
 
         val senderJob = async(Dispatchers.IO) {
-            serverReady.complete(Unit)
             senderEngine.startSenderServer(
                 port = port,
                 sessionToken = sessionToken,
@@ -128,12 +127,13 @@ class LanTransferIntegrationTest {
                 expectedSha256 = sourceSha256,
                 approvalMode = ApprovalMode.AUTO_ACCEPT,
                 serverTimeoutMs = 5000,
-                maxReceivers = 1
+                maxReceivers = 1,
+                onReady = { serverReady.complete(Unit) },
+                onStartupFailed = { serverReady.completeExceptionally(it) }
             )
         }
 
         serverReady.await()
-        kotlinx.coroutines.delay(100)
 
         val receiverResult = receiverEngine.connectReceiver(
             host = "127.0.0.1",
@@ -147,7 +147,7 @@ class LanTransferIntegrationTest {
             deviceFingerprint = "fp-samsung-s24"
         )
 
-        assertTrue("Resume phải thành công", receiverResult.isSuccess)
+        assertTrue("Resume phải thành công: ${receiverResult.exceptionOrNull()}", receiverResult.isSuccess)
         val finalFile = receiverResult.getOrNull()!!
         assertEquals(totalSize.toLong(), finalFile.length())
         assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(finalFile))

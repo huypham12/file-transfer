@@ -350,17 +350,20 @@ class StorageSeparationAndCleanupTest {
         val server = startMockRelayServer()
         try {
             val relayUrl = server.url("/v1/stream").toString()
-            val maliciousZip = tempFolder.newFile("malicious_batch.zip")
-            ZipOutputStream(FileOutputStream(maliciousZip)).use { zos ->
-                zos.putNextEntry(ZipEntry("safe.txt"))
-                zos.write("ok".toByteArray())
-                zos.closeEntry()
-                zos.putNextEntry(ZipEntry("../../evil_escape.sh"))
-                zos.write("rm -rf /".toByteArray())
-                zos.closeEntry()
-            }
+            val safeFile = tempFolder.newFile("safe_relay.txt").apply { writeText("ok") }
+            val evilFile = tempFolder.newFile("evil_relay.sh").apply { writeText("rm -rf /") }
+            val sources = listOf(
+                com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(safeFile).copy(
+                    fileName = "safe.txt",
+                    sha256 = Sha256StreamCalculator.calculateFileSha256(safeFile)
+                ),
+                com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(evilFile).copy(
+                    fileName = "../../evil_escape.sh",
+                    sha256 = Sha256StreamCalculator.calculateFileSha256(evilFile)
+                )
+            )
+            val totalMaliciousBytes = sources.sumOf { it.sizeBytes }
 
-            val zipSha = Sha256StreamCalculator.calculateFileSha256(maliciousZip)
             val tempDir = tempFolder.newFolder("relay_zipslip_temp")
             val completedDir = tempFolder.newFolder("relay_zipslip_completed")
 
@@ -372,7 +375,7 @@ class StorageSeparationAndCleanupTest {
                 direction = TransferDirection.SENDER,
                 channel = TransferChannel.RELAY_E2EE,
                 transferType = TransferType.BATCH_FILES,
-                totalBytes = maliciousZip.length(),
+                totalBytes = totalMaliciousBytes,
                 confirmedOffset = 0L
             )
 
@@ -397,7 +400,7 @@ class StorageSeparationAndCleanupTest {
                 senderIp = "127.0.0.1",
                 channel = TransferChannel.RELAY_E2EE,
                 transferType = TransferType.BATCH_FILES,
-                totalBytes = maliciousZip.length(),
+                totalBytes = totalMaliciousBytes,
                 itemCount = 2,
                 relayUrl = relayUrl,
                 fileName = "malicious_batch",
@@ -405,8 +408,13 @@ class StorageSeparationAndCleanupTest {
             )
 
             val sJob = async {
-                RandomAccessFile(maliciousZip, "r").use { raf ->
-                    senderEngine.sendFileViaRelay(relayUrl, senderSession, raf.channel, zipSha)
+                runCatching {
+                    senderEngine.sendFileViaRelay(
+                        relayWsUrl = relayUrl,
+                        session = senderSession,
+                        expectedSha256 = "",
+                        sources = sources
+                    )
                 }
             }
             val rJob = async {
@@ -419,15 +427,15 @@ class StorageSeparationAndCleanupTest {
                 )
             }
 
-            sJob.await()
             val result = rJob.await()
+            sJob.await()
 
-            assertTrue("Zip Slip qua Relay batch phải trả Result.failure chứ không được nuốt lỗi", result.isFailure)
-            assertTrue("completedDir phải trống sau khi chặn Zip Slip", completedDir.listFiles()?.isEmpty() == true)
-            assertTrue("tempDir phải được wipe sạch sau khi chặn Zip Slip", tempDir.listFiles()?.isEmpty() == true)
+            assertTrue("Path Traversal qua Relay batch phải trả Result.failure chứ không được nuốt lỗi", result.isFailure)
+            assertTrue("completedDir phải trống sau khi chặn Path Traversal", completedDir.listFiles()?.isEmpty() == true)
+            assertTrue("tempDir phải được wipe sạch sau khi chặn Path Traversal", tempDir.listFiles()?.isEmpty() == true)
             assertEquals(SessionStatus.FAILED, transferRepo.getSessionById(sessionId)?.status)
             val logs = auditRepo.getLogsBySession(sessionId).first()
-            assertTrue("Phải ghi nhận SECURITY_ALERT khi phát hiện Zip Slip", logs.any { it.eventType == AuditEventType.SECURITY_ALERT })
+            assertTrue("Phải ghi nhận SECURITY_ALERT khi phát hiện Path Traversal", logs.any { it.eventType == AuditEventType.SECURITY_ALERT })
         } finally {
             runCatching { server.shutdown() }
         }
