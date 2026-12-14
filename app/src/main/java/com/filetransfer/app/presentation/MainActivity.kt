@@ -107,7 +107,8 @@ class MainActivity : FragmentActivity() {
                         transferViewModel = viewModelFactory.transferViewModel,
                         auditViewModel = viewModelFactory.auditViewModel,
                         historyViewModel = viewModelFactory.historyViewModel,
-                        vaultViewModel = viewModelFactory.vaultViewModel
+                        vaultViewModel = viewModelFactory.vaultViewModel,
+                        trustedDevicesViewModel = viewModelFactory.trustedDevicesViewModel
                     )
                 }
             }

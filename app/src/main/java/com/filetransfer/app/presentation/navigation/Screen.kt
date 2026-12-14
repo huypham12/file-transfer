@@ -36,4 +36,6 @@ sealed class Screen(val route: String) {
     }
 
     object AuditLog : Screen("audit_log")
+
+    object TrustedDevices : Screen("trusted_devices")
 }

@@ -17,8 +17,10 @@ import com.filetransfer.app.core.transfer.relay.RelayClientEngine
 import com.filetransfer.app.data.local.db.AppDatabase
 import com.filetransfer.app.data.repository.AuditRepositoryImpl
 import com.filetransfer.app.data.repository.TransferRepositoryImpl
+import com.filetransfer.app.data.repository.TrustedDeviceRepositoryImpl
 import com.filetransfer.app.domain.usecase.audit.QuerySecurityAuditUseCase
 import com.filetransfer.app.domain.usecase.device.GetDeviceIdentityUseCase
+import com.filetransfer.app.domain.usecase.device.ManageTrustedDevicesUseCase
 import com.filetransfer.app.domain.usecase.platform.OpenFileSecurelyUseCase
 import com.filetransfer.app.domain.usecase.transfer.CancelTransferSessionUseCase
 import com.filetransfer.app.domain.usecase.transfer.CheckReceiverStorageUseCase
@@ -32,6 +34,7 @@ import com.filetransfer.app.presentation.viewmodel.HistoryViewModel
 import com.filetransfer.app.presentation.viewmodel.ReceiverViewModel
 import com.filetransfer.app.presentation.viewmodel.SenderViewModel
 import com.filetransfer.app.presentation.viewmodel.TransferViewModel
+import com.filetransfer.app.presentation.viewmodel.TrustedDevicesViewModel
 
 /**
  * Nhà máy cấp phát ViewModels (Dependency Injection) cho tầng Presentation.
@@ -50,6 +53,13 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
         )
     }
     private val auditRepo by lazy { AuditRepositoryImpl(database.auditLogDao(), database.transferSessionDao()) }
+    private val trustedDeviceRepo by lazy { TrustedDeviceRepositoryImpl(database.trustedDeviceDao()) }
+    private val manageTrustedDevicesUseCase by lazy {
+        ManageTrustedDevicesUseCase(
+            trustedDeviceRepository = trustedDeviceRepo,
+            auditRepository = auditRepo
+        )
+    }
 
     val vaultRepository by lazy {
         com.filetransfer.app.data.repository.VaultRepositoryImpl.getInstance(context, database.vaultDao(), transferRepo)
@@ -130,7 +140,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             transferRepository = transferRepo,
             preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context),
             networkMonitor = networkMonitor,
-            sourceContentReader = safStorageGateway
+            sourceContentReader = safStorageGateway,
+            manageTrustedDevicesUseCase = manageTrustedDevicesUseCase
         )
     }
 
@@ -191,6 +202,13 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
         )
     }
 
+    // 6. TrustedDevicesViewModel
+    val trustedDevicesViewModel by lazy {
+        TrustedDevicesViewModel(
+            manageTrustedDevicesUseCase = manageTrustedDevicesUseCase
+        )
+    }
+
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return when {
@@ -200,6 +218,7 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             modelClass.isAssignableFrom(TransferViewModel::class.java) -> transferViewModel as T
             modelClass.isAssignableFrom(AuditViewModel::class.java) -> auditViewModel as T
             modelClass.isAssignableFrom(HistoryViewModel::class.java) -> historyViewModel as T
+            modelClass.isAssignableFrom(TrustedDevicesViewModel::class.java) -> trustedDevicesViewModel as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }

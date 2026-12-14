@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
@@ -92,6 +93,8 @@ fun HomeScreen(
     onNavigateToProgress: (String) -> Unit,
     onNavigateToReceiverHome: (() -> Unit)? = null,
     onNavigateToVault: (() -> Unit)? = null,
+    trustedDevicesCount: Int = 0,
+    onNavigateToTrustedDevices: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val transferUiState by transferViewModel.uiState.collectAsState()
@@ -405,6 +408,24 @@ fun HomeScreen(
                 iconTint = MaterialTheme.colorScheme.secondary,
                 onClick = onNavigateToAudit
             )
+
+            // 7. Action Card: Thiết bị tin cậy
+            if (onNavigateToTrustedDevices != null) {
+                HeroActionCard(
+                    title = stringResource(R.string.home_trusted_devices_title),
+                    subtitle = if (trustedDevicesCount > 0) {
+                        "Đang lưu $trustedDevicesCount thiết bị được phép kết nối nhanh"
+                    } else {
+                        stringResource(R.string.home_trusted_devices_empty_desc)
+                    },
+                    icon = Icons.Default.VerifiedUser,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    iconContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    onClick = onNavigateToTrustedDevices
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
         }

@@ -68,6 +68,7 @@ data class SenderSessionUiState(
     val receiverProgressMap: Map<String, ReceiverProgressInfo> = emptyMap(),
     val defaultMaxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
     val maxReceivers: Int = AppConstants.FlowControl.MAX_SESSION_RECEIVERS,
+    val trustedDevicesByFingerprint: Map<String, com.filetransfer.app.domain.model.TrustedDevice> = emptyMap(),
     val relayDiagnosticNote: String? = null,
     val errorMessage: String? = null,
     val errorResId: Int? = null
@@ -200,4 +201,15 @@ data class AuditUiState(
     val searchQuery: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null
+)
+
+/**
+ * Trạng thái giao diện Màn hình Quản lý Thiết bị Tin cậy (TrustedDevicesScreen).
+ */
+data class TrustedDevicesUiState(
+    val devices: List<com.filetransfer.app.domain.model.TrustedDevice> = emptyList(),
+    val filteredDevices: List<com.filetransfer.app.domain.model.TrustedDevice> = emptyList(),
+    val searchQuery: String = "",
+    val isLoading: Boolean = true,
+    val feedbackMessage: String? = null
 )

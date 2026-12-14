@@ -102,6 +102,8 @@ class AuditViewModel(
                         com.filetransfer.app.domain.model.AuditEventType.SESSION_CREATED -> "Đã tạo mã nhận tệp"
                         com.filetransfer.app.domain.model.AuditEventType.SESSION_APPROVED -> "Đã cho phép nhận tệp"
                         com.filetransfer.app.domain.model.AuditEventType.APPROVAL_MODE_CHANGED -> "Đã đổi chế độ duyệt"
+                        com.filetransfer.app.domain.model.AuditEventType.TRUSTED_DEVICE_ADDED -> "Đã thêm thiết bị tin cậy"
+                        com.filetransfer.app.domain.model.AuditEventType.TRUSTED_DEVICE_REMOVED -> "Đã gỡ thiết bị tin cậy"
                         com.filetransfer.app.domain.model.AuditEventType.SESSION_REJECTED -> "Đã từ chối yêu cầu nhận tệp"
                         com.filetransfer.app.domain.model.AuditEventType.DEVICE_CONNECTED -> "Thiết bị đã kết nối"
                         com.filetransfer.app.domain.model.AuditEventType.TRANSFER_STARTED -> "Đã bắt đầu truyền tệp"

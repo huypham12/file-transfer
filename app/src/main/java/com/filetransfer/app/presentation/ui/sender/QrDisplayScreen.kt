@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.VerifiedUser
+import kotlinx.coroutines.launch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,7 +128,14 @@ fun QrDisplayScreen(
     uiState.pendingApprovalDevice?.let { device ->
         ManualApprovalDialog(
             device = device,
-            onApprove = { viewModel.approvePendingDevice(device, true) },
+            onApprove = { trustForFuture, alias ->
+                viewModel.approvePendingDevice(
+                    device = device,
+                    accept = true,
+                    trustForFuture = trustForFuture,
+                    alias = alias
+                )
+            },
             onReject = { viewModel.approvePendingDevice(device, false) }
         )
     }
@@ -831,19 +840,50 @@ fun QrDisplayScreen(
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(10.dp))
+                                    val normalizedFp = com.filetransfer.app.domain.model.TrustedDevice.normalizeFingerprint(dev.fingerprint)
+                                    val trustedEntry = uiState.trustedDevicesByFingerprint[normalizedFp]
+                                    val isTrustedDevice = trustedEntry != null
+                                    val devName = trustedEntry?.displayName
+                                        ?: com.filetransfer.app.domain.model.TrustedDevice.formatHardwareName(dev.manufacturer, dev.model)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        val devName = "${dev.manufacturer} ${dev.model}".trim().ifBlank { "Thiết bị nhận" }
-                                        Text(
-                                            text = devName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Mã: ${dev.fingerprint.take(12)}...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = devName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isTrustedDevice) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.trusted_devices_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.secondary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (trustedEntry != null && trustedEntry.alias.isNotBlank() &&
+                                            !trustedEntry.alias.equals(trustedEntry.hardwareName, ignoreCase = true)
+                                        ) {
+                                            Text(
+                                                text = trustedEntry.hardwareName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
 
                                     when (status) {
@@ -942,6 +982,29 @@ fun QrDisplayScreen(
                                     }
 
                                     Spacer(modifier = Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = {
+                                            if (isTrustedDevice) {
+                                                viewModel.untrustDevice(dev)
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Đã gỡ khỏi danh sách thiết bị tin cậy")
+                                                }
+                                            } else {
+                                                viewModel.trustConnectedDevice(dev)
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Đã lưu vào danh sách thiết bị tin cậy")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isTrustedDevice) Icons.Default.VerifiedUser else Icons.Outlined.VerifiedUser,
+                                            contentDescription = if (isTrustedDevice) "Gỡ khỏi thiết bị tin cậy" else "Lưu vào thiết bị tin cậy",
+                                            tint = if (isTrustedDevice) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                     IconButton(
                                         onClick = { viewModel.revokeReceiver(dev.fingerprint) },
                                         modifier = Modifier.size(28.dp)

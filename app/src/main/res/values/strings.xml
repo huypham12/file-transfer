@@ -232,4 +232,22 @@
     <string name="transfer_status_reconnecting">Đang tự động kết nối lại...</string>
     <string name="transfer_status_verifying_detail">Đang kiểm tra toàn vẹn...</string>
     <string name="transfer_interrupted_title">Tạm gián đoạn kết nối</string>
+    <string name="trusted_devices_title">Thiết bị tin cậy</string>
+    <string name="trusted_devices_banner">Các thiết bị dưới đây sẽ được kết nối trực tiếp khi bạn tạo mã chia sẻ, không cần bấm xác nhận lại từng lần.</string>
+    <string name="trusted_devices_empty_title">Chưa có thiết bị tin cậy nào</string>
+    <string name="trusted_devices_empty_hint">Khi duyệt một thiết bị nhận mới, bạn có thể chọn «Nhớ thiết bị này cho các lần sau» để lưu vào đây.</string>
+    <string name="trusted_devices_search_placeholder">Tìm theo tên thiết bị hoặc tên gợi nhớ...</string>
+    <string name="trusted_devices_search_empty">Không tìm thấy thiết bị phù hợp.</string>
+    <string name="trusted_devices_badge">Tin cậy</string>
+    <string name="trusted_devices_rename_title">Đặt tên gợi nhớ</string>
+    <string name="trusted_devices_alias_placeholder">Tên gợi nhớ (vd: Máy bạn An, Laptop cá nhân)</string>
+    <string name="trusted_devices_remove_title">Gỡ khỏi danh sách tin cậy?</string>
+    <string name="trusted_devices_remove_message">Ở các phiên chia sẻ sau (khi bật Phê duyệt thủ công), %1$s sẽ phải xin phép lại khi kết nối.</string>
+    <string name="trusted_devices_clear_all_title">Xóa toàn bộ thiết bị tin cậy?</string>
+    <string name="trusted_devices_clear_all_message">Tất cả thiết bị đã lưu sẽ bị xóa và cần bạn xác nhận lại ở các lần chia sẻ tiếp theo.</string>
+    <string name="manual_approval_remember_title">Nhớ thiết bị này cho các lần sau</string>
+    <string name="manual_approval_remember_desc">Không cần bấm xác nhận lại khi thiết bị này kết nối vào mã chia sẻ mới.</string>
+    <string name="manual_approval_alias_label">Tên gợi nhớ (không bắt buộc)</string>
+    <string name="home_trusted_devices_title">Thiết bị tin cậy</string>
+    <string name="home_trusted_devices_empty_desc">Quản lý các thiết bị được phép kết nối nhanh ở những lần gửi sau</string>
 </resources>

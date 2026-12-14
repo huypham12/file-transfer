@@ -16,6 +16,7 @@ import com.filetransfer.app.domain.usecase.transfer.StopSharingSessionUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -708,6 +709,115 @@ class SenderViewModelTest {
         assertEquals(ReceiverTransferStatus.FAILED, p2Info?.status)
         assertFalse("Từ chối thiết bị không được đánh dấu isRetryableDisconnect", p2Info?.isRetryableDisconnect == true)
 
+        vm.stopSharingSession().join()
+    }
+
+    @Test
+    fun testTrustedDevice_autoApprovedAcrossNewSessions_andUntrustPromptsAgain() = runBlocking {
+        val trustedRepo = com.filetransfer.app.domain.usecase.device.FakeTrustedDeviceRepository()
+        val manageTrustedUseCase = com.filetransfer.app.domain.usecase.device.ManageTrustedDevicesUseCase(
+            trustedDeviceRepository = trustedRepo,
+            auditRepository = auditRepository
+        )
+        val senderLanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine()
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            lanEngine = senderLanEngine,
+            manageTrustedDevicesUseCase = manageTrustedUseCase,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val file = createSampleFile("trusted_demo.bin", 32 * 1024)
+        vm.onFilesSelected(listOf(file))
+        vm.setApprovalMode(ApprovalMode.MANUAL_APPROVAL)
+
+        // Phiên 1: Máy lạ kết nối qua LAN -> phải hiện hộp thoại duyệt, người dùng tích Nhớ + đặt tên gợi nhớ
+        val port1 = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        vm.startSharingSession(senderIp = "127.0.0.1", senderPort = port1).join()
+        val qr1 = vm.uiState.value.qrPayload!!
+
+        val receiverLan = com.filetransfer.app.core.transfer.lan.LanTransferEngine()
+        val targetDir1 = tempFolder.newFolder("trusted_recv_1")
+        val recvJob1 = launch(Dispatchers.IO) {
+            receiverLan.connectReceiver(
+                host = "127.0.0.1",
+                port = port1,
+                sessionToken = qr1.sessionToken,
+                sessionId = qr1.sessionId,
+                targetDirectory = targetDir1,
+                expectedSenderCertSha256 = senderLanEngine.getLocalCertSha256(),
+                deviceModel = "Redmi Turbo 4",
+                deviceManufacturer = "Xiaomi"
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5000L) {
+            while (vm.uiState.value.pendingApprovalDevice == null) {
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        val pending1 = vm.uiState.value.pendingApprovalDevice!!
+        vm.approvePendingDevice(pending1, accept = true, trustForFuture = true, alias = "Máy bạn An")
+        recvJob1.join()
+        kotlinx.coroutines.delay(50)
+
+        assertTrue(manageTrustedUseCase.isDeviceTrusted(pending1.fingerprint))
+        assertEquals("Máy bạn An", vm.uiState.value.trustedDevicesByFingerprint[pending1.fingerprint.lowercase()]?.displayName)
+        vm.stopSharingSession().join()
+
+        // Phiên 2: Tạo mã QR mới -> cùng thiết bị kết nối lại ở MANUAL_APPROVAL phải tự động chấp nhận (không bật dialog)
+        val port2 = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        vm.startSharingSession(senderIp = "127.0.0.1", senderPort = port2).join()
+        val qr2 = vm.uiState.value.qrPayload!!
+        val targetDir2 = tempFolder.newFolder("trusted_recv_2")
+        val res2 = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            receiverLan.connectReceiver(
+                host = "127.0.0.1",
+                port = port2,
+                sessionToken = qr2.sessionToken,
+                sessionId = qr2.sessionId,
+                targetDirectory = targetDir2,
+                expectedSenderCertSha256 = senderLanEngine.getLocalCertSha256(),
+                deviceModel = "Redmi Turbo 4",
+                deviceManufacturer = "Xiaomi"
+            )
+        }
+        assertTrue("Thiết bị tin cậy phải tự động tải xong ở phiên mới: ${res2.exceptionOrNull()}", res2.isSuccess)
+        assertNull("Tuyệt đối không hiện pendingApprovalDevice cho thiết bị đã tin cậy", vm.uiState.value.pendingApprovalDevice)
+        vm.stopSharingSession().join()
+
+        // Gỡ thiết bị khỏi danh sách tin cậy -> Phiên 3 phải hỏi xác nhận lại
+        vm.untrustDevice(pending1)
+        kotlinx.coroutines.delay(50)
+        assertFalse(manageTrustedUseCase.isDeviceTrusted(pending1.fingerprint))
+
+        val port3 = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        vm.startSharingSession(senderIp = "127.0.0.1", senderPort = port3).join()
+        val qr3 = vm.uiState.value.qrPayload!!
+        val targetDir3 = tempFolder.newFolder("trusted_recv_3")
+        val recvJob3 = launch(Dispatchers.IO) {
+            receiverLan.connectReceiver(
+                host = "127.0.0.1",
+                port = port3,
+                sessionToken = qr3.sessionToken,
+                sessionId = qr3.sessionId,
+                targetDirectory = targetDir3,
+                expectedSenderCertSha256 = senderLanEngine.getLocalCertSha256(),
+                deviceModel = "Redmi Turbo 4",
+                deviceManufacturer = "Xiaomi"
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5000L) {
+            while (vm.uiState.value.pendingApprovalDevice == null) {
+                kotlinx.coroutines.delay(20)
+            }
+        }
+        assertNotNull("Sau khi gỡ tin cậy, phiên mới phải hỏi duyệt lại", vm.uiState.value.pendingApprovalDevice)
+        vm.approvePendingDevice(vm.uiState.value.pendingApprovalDevice!!, accept = false)
+        recvJob3.join()
         vm.stopSharingSession().join()
     }
 }

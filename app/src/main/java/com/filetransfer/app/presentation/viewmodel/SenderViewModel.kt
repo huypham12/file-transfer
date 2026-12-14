@@ -77,7 +77,8 @@ class SenderViewModel(
     private val stopSharingSessionUseCase: StopSharingSessionUseCase? = null,
     private val networkMonitor: INetworkMonitor? = null,
     private val customScope: CoroutineScope? = null,
-    private val sourceContentReader: ISourceContentReader? = null
+    private val sourceContentReader: ISourceContentReader? = null,
+    private val manageTrustedDevicesUseCase: com.filetransfer.app.domain.usecase.device.ManageTrustedDevicesUseCase? = null
 ) : ViewModel() {
 
     private val scope: CoroutineScope get() = customScope ?: viewModelScope
@@ -99,6 +100,18 @@ class SenderViewModel(
                             defaultMaxReceivers = limit,
                             maxReceivers = if (!state.isSharing) limit else state.maxReceivers
                         )
+                    }
+                }
+            }
+        }
+        manageTrustedDevicesUseCase?.let { trustedUseCase ->
+            scope.launch {
+                trustedUseCase.observeTrustedDevices().collect { trustedList ->
+                    val mapped = trustedList.associateBy {
+                        com.filetransfer.app.domain.model.TrustedDevice.normalizeFingerprint(it.fingerprint)
+                    }
+                    _uiState.update { state ->
+                        state.copy(trustedDevicesByFingerprint = mapped)
                     }
                 }
             }
@@ -872,6 +885,11 @@ class SenderViewModel(
         }
         if (_uiState.value.approvalMode == ApprovalMode.AUTO_ACCEPT) {
             approvedPeerFingerprints.add(peerProfile.fingerprint)
+            manageTrustedDevicesUseCase?.recordTrustedConnection(
+                profile = peerProfile,
+                sessionId = _uiState.value.sessionId,
+                logAutoApproval = false
+            )
             onDeviceConnectionRequested(peerProfile)
             return true
         }
@@ -885,6 +903,21 @@ class SenderViewModel(
             }
             if (_uiState.value.approvalMode == ApprovalMode.AUTO_ACCEPT) {
                 approvedPeerFingerprints.add(peerProfile.fingerprint)
+                manageTrustedDevicesUseCase?.recordTrustedConnection(
+                    profile = peerProfile,
+                    sessionId = _uiState.value.sessionId,
+                    logAutoApproval = false
+                )
+                onDeviceConnectionRequested(peerProfile)
+                return@withLock true
+            }
+            if (manageTrustedDevicesUseCase?.isDeviceTrusted(peerProfile.fingerprint) == true) {
+                approvedPeerFingerprints.add(peerProfile.fingerprint)
+                manageTrustedDevicesUseCase.recordTrustedConnection(
+                    profile = peerProfile,
+                    sessionId = _uiState.value.sessionId,
+                    logAutoApproval = true
+                )
                 onDeviceConnectionRequested(peerProfile)
                 return@withLock true
             }
@@ -1005,13 +1038,24 @@ class SenderViewModel(
             return
         }
 
-        // Thiết bị mới chưa qua duyệt
+        // Thiết bị mới chưa qua duyệt trong phiên hiện tại
+        val normalizedFp = com.filetransfer.app.domain.model.TrustedDevice.normalizeFingerprint(device.fingerprint)
+        val isPreTrusted = _uiState.value.trustedDevicesByFingerprint.containsKey(normalizedFp)
         saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
-        if (_uiState.value.approvalMode == ApprovalMode.MANUAL_APPROVAL) {
+        if (_uiState.value.approvalMode == ApprovalMode.MANUAL_APPROVAL && !isPreTrusted) {
             _uiState.update { it.copy(pendingApprovalDevice = device) }
         } else {
-            // Tự động phê duyệt
+            // Tự động phê duyệt (AUTO_ACCEPT hoặc Thiết bị tin cậy đã lưu)
             approvedPeerFingerprints.add(device.fingerprint)
+            if (isPreTrusted) {
+                scope.launch(Dispatchers.IO) {
+                    manageTrustedDevicesUseCase?.recordTrustedConnection(
+                        profile = device,
+                        sessionId = _uiState.value.sessionId,
+                        logAutoApproval = false
+                    )
+                }
+            }
             val updatedList = _uiState.value.connectedDevices.toMutableList()
             if (updatedList.none { it.fingerprint == device.fingerprint }) {
                 updatedList.add(device)
@@ -1040,7 +1084,12 @@ class SenderViewModel(
     /**
      * Phê duyệt hoặc Từ chối thiết bị nhận đang chờ kết nối.
      */
-    fun approvePendingDevice(device: DeviceProfile, accept: Boolean) {
+    fun approvePendingDevice(
+        device: DeviceProfile,
+        accept: Boolean,
+        trustForFuture: Boolean = false,
+        alias: String = ""
+    ) {
         val currentPending = _uiState.value.pendingApprovalDevice
         if (currentPending?.fingerprint == device.fingerprint) {
             val updatedList = _uiState.value.connectedDevices.toMutableList()
@@ -1060,6 +1109,16 @@ class SenderViewModel(
                 approvedPeerFingerprints.add(device.fingerprint)
                 savePeerInfoToDatabase(device)
                 saveSessionReceiver(device, SessionReceiverStatus.TRANSFERRING)
+                if (trustForFuture && manageTrustedDevicesUseCase != null) {
+                    val sId = _uiState.value.sessionId
+                    scope.launch(Dispatchers.IO) {
+                        manageTrustedDevicesUseCase.trustDevice(
+                            profile = device,
+                            alias = alias,
+                            sessionId = sId
+                        )
+                    }
+                }
             } else {
                 rejectedPeerFingerprints.add(device.fingerprint)
                 saveSessionReceiver(device, SessionReceiverStatus.REJECTED, error = "Bị người gửi từ chối")
@@ -1073,6 +1132,35 @@ class SenderViewModel(
             }
             pendingApprovalDeferred?.complete(accept)
             pendingApprovalDeferred = null
+        }
+    }
+
+    /**
+     * Lưu thiết bị đang kết nối vào danh sách Thiết bị tin cậy cho các phiên chia sẻ sau.
+     */
+    fun trustConnectedDevice(device: DeviceProfile, alias: String = "") {
+        val useCase = manageTrustedDevicesUseCase ?: return
+        val sId = _uiState.value.sessionId
+        scope.launch(Dispatchers.IO) {
+            useCase.trustDevice(profile = device, alias = alias, sessionId = sId)
+        }
+    }
+
+    /**
+     * Gỡ thiết bị khỏi danh sách Thiết bị tin cậy (áp dụng cho các phiên sau).
+     */
+    fun untrustDevice(device: DeviceProfile) {
+        val useCase = manageTrustedDevicesUseCase ?: return
+        val sId = _uiState.value.sessionId
+        val normalized = com.filetransfer.app.domain.model.TrustedDevice.normalizeFingerprint(device.fingerprint)
+        val displayName = _uiState.value.trustedDevicesByFingerprint[normalized]?.displayName
+            ?: com.filetransfer.app.domain.model.TrustedDevice.formatHardwareName(device.manufacturer, device.model)
+        scope.launch(Dispatchers.IO) {
+            useCase.removeDevice(
+                fingerprint = device.fingerprint,
+                displayName = displayName,
+                sessionId = sId
+            )
         }
     }
 

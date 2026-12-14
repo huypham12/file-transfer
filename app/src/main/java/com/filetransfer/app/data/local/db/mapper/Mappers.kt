@@ -3,6 +3,7 @@ package com.filetransfer.app.data.local.db.mapper
 import com.filetransfer.app.data.local.db.entity.SecurityAuditLogEntity
 import com.filetransfer.app.data.local.db.entity.SessionReceiverEntity
 import com.filetransfer.app.data.local.db.entity.TransferSessionEntity
+import com.filetransfer.app.data.local.db.entity.TrustedDeviceEntity
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.AuditSeverity
@@ -14,6 +15,7 @@ import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferDirection
 import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
+import com.filetransfer.app.domain.model.TrustedDevice
 
 /**
  * Các hàm tiện ích chuyển đổi giữa Room Entity (Data Layer) và Domain Model (Domain Layer) theo SDD Chương 5.
@@ -130,4 +132,23 @@ fun SecurityAuditLog.toEntity(): SecurityAuditLogEntity = SecurityAuditLogEntity
     channel = channel,
     severity = severity.name,
     details = details
+)
+
+// Trusted Device Mappings
+fun TrustedDeviceEntity.toDomain(): TrustedDevice = TrustedDevice(
+    fingerprint = fingerprint,
+    deviceModel = deviceModel,
+    manufacturer = manufacturer,
+    alias = alias,
+    trustedAt = trustedAt,
+    lastConnectedAt = lastConnectedAt
+)
+
+fun TrustedDevice.toEntity(): TrustedDeviceEntity = TrustedDeviceEntity(
+    fingerprint = TrustedDevice.normalizeFingerprint(fingerprint),
+    deviceModel = deviceModel,
+    manufacturer = manufacturer,
+    alias = alias,
+    trustedAt = trustedAt,
+    lastConnectedAt = lastConnectedAt
 )

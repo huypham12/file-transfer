@@ -228,6 +228,7 @@ object AppConstants {
         const val SHARE_CODE_V2_PREFIX = "v2:"
         const val LEGACY_QR_URI_V1_PREFIX = "filetransfer://drop?payload="
         const val MAX_DEVICE_MODEL_LENGTH = 48
+        const val MAX_TRUSTED_DEVICE_ALIAS_LENGTH = 48
     }
 
     object UI {

@@ -12,9 +12,11 @@ import com.filetransfer.app.data.local.db.converter.Converters
 import com.filetransfer.app.data.local.db.dao.AuditLogDao
 import com.filetransfer.app.data.local.db.dao.SessionReceiverDao
 import com.filetransfer.app.data.local.db.dao.TransferSessionDao
+import com.filetransfer.app.data.local.db.dao.TrustedDeviceDao
 import com.filetransfer.app.data.local.db.entity.SecurityAuditLogEntity
 import com.filetransfer.app.data.local.db.entity.SessionReceiverEntity
 import com.filetransfer.app.data.local.db.entity.TransferSessionEntity
+import com.filetransfer.app.data.local.db.entity.TrustedDeviceEntity
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 /**
@@ -26,9 +28,12 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     entities = [
         TransferSessionEntity::class,
         SecurityAuditLogEntity::class,
-        SessionReceiverEntity::class, com.filetransfer.app.data.local.db.entity.VaultConfigEntity::class, com.filetransfer.app.data.local.db.entity.VaultFileEntity::class
+        SessionReceiverEntity::class,
+        TrustedDeviceEntity::class,
+        com.filetransfer.app.data.local.db.entity.VaultConfigEntity::class,
+        com.filetransfer.app.data.local.db.entity.VaultFileEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -39,6 +44,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transferSessionDao(): TransferSessionDao
     abstract fun auditLogDao(): AuditLogDao
     abstract fun sessionReceiverDao(): SessionReceiverDao
+    abstract fun trustedDeviceDao(): TrustedDeviceDao
 
     companion object {
         const val DATABASE_NAME = "filetransfer_encrypted.db"
@@ -129,6 +135,23 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_vault_files_sourcePath ON vault_files(sourcePath)")
             }
         }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS trusted_devices (
+                        fingerprint TEXT NOT NULL PRIMARY KEY,
+                        device_model TEXT NOT NULL,
+                        manufacturer TEXT NOT NULL,
+                        alias TEXT NOT NULL,
+                        trusted_at INTEGER NOT NULL,
+                        last_connected_at INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
         init {
             try {
                 System.loadLibrary("sqlcipher")
@@ -144,7 +167,7 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
                 .openHelperFactory(factory)
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 
                 .build()
         }
@@ -157,7 +180,7 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
                 .allowMainThreadQueries()
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 
                 .build()
         }

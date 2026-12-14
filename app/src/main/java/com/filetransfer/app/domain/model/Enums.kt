@@ -97,6 +97,8 @@ enum class AuditEventType {
     BIOMETRIC_AUTHENTICATED,  // Xác thực sinh trắc học thành công
     BIOMETRIC_FAILED,         // Xác thực sinh trắc học thất bại
     APPROVAL_MODE_CHANGED,    // Thay đổi chế độ duyệt (Auto/Manual)
+    TRUSTED_DEVICE_ADDED,     // Lưu thiết bị nhận vào danh sách tin cậy
+    TRUSTED_DEVICE_REMOVED,   // Gỡ thiết bị khỏi danh sách tin cậy
     FILE_OPENED,              // Mở tệp tin hoặc thư mục
     CONNECTION_FAILED,        // Lỗi kết nối thiết bị hoặc mạng
     SECURITY_ALERT,           // Báo động an ninh bảo mật

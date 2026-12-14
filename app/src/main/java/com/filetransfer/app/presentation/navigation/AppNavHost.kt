@@ -17,11 +17,13 @@ import com.filetransfer.app.presentation.ui.receiver.ScannerScreen
 import com.filetransfer.app.presentation.ui.sender.QrDisplayScreen
 import com.filetransfer.app.presentation.ui.sender.SenderHomeScreen
 import com.filetransfer.app.presentation.ui.transfer.TransferProgressScreen
+import com.filetransfer.app.presentation.ui.trusted.TrustedDevicesScreen
 import com.filetransfer.app.presentation.viewmodel.AuditViewModel
 import com.filetransfer.app.presentation.viewmodel.HistoryViewModel
 import com.filetransfer.app.presentation.viewmodel.ReceiverViewModel
 import com.filetransfer.app.presentation.viewmodel.SenderViewModel
 import com.filetransfer.app.presentation.viewmodel.TransferViewModel
+import com.filetransfer.app.presentation.viewmodel.TrustedDevicesViewModel
 
 /**
  * Đồ thị điều hướng trung tâm kết nối các màn hình Compose của ứng dụng chia sẻ tệp ngang hàng an toàn.
@@ -37,7 +39,8 @@ fun AppNavHost(
     historyViewModel: HistoryViewModel? = null,
     modifier: Modifier = Modifier,
     startDestination: String = Screen.Home.route,
-    vaultViewModel: com.filetransfer.app.presentation.viewmodel.VaultViewModel? = null
+    vaultViewModel: com.filetransfer.app.presentation.viewmodel.VaultViewModel? = null,
+    trustedDevicesViewModel: TrustedDevicesViewModel? = null
 ) {
     NavHost(
         navController = navController,
@@ -74,6 +77,7 @@ fun AppNavHost(
         }
         // 1. Màn hình Chính (Home Screen)
         composable(Screen.Home.route) {
+            val trustedCount = trustedDevicesViewModel?.uiState?.collectAsState()?.value?.devices?.size ?: 0
             HomeScreen(
                 transferViewModel = transferViewModel,
                 receiverViewModel = receiverViewModel,
@@ -87,7 +91,9 @@ fun AppNavHost(
                 onNavigateToReceiverHome = {
                     navController.navigate(Screen.ReceiverHome.route)
                 },
-                onNavigateToVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.createRoute()) }) else null
+                onNavigateToVault = if (vaultViewModel != null) ({ navController.navigate(Screen.Vault.createRoute()) }) else null,
+                trustedDevicesCount = trustedCount,
+                onNavigateToTrustedDevices = if (trustedDevicesViewModel != null) ({ navController.navigate(Screen.TrustedDevices.route) }) else null
             )
         }
 
@@ -98,7 +104,8 @@ fun AppNavHost(
                 onBackClick = { navController.popBackStack() },
                 onSessionCreated = { sessionId ->
                     navController.navigate(Screen.QrDisplay.createRoute(sessionId))
-                }
+                },
+                onNavigateToTrustedDevices = if (trustedDevicesViewModel != null) ({ navController.navigate(Screen.TrustedDevices.route) }) else null
             )
         }
 
@@ -209,6 +216,16 @@ fun AppNavHost(
                     onOpenVaultForSession = if (vaultViewModel != null) ({ targetSessionId, autoImport ->
                         navController.navigate(Screen.Vault.createRoute(targetSessionId, autoImport = autoImport))
                     }) else null
+                )
+            }
+        }
+
+        // 9. Màn hình Quản lý Thiết bị Tin cậy (TrustedDevicesScreen)
+        composable(Screen.TrustedDevices.route) {
+            if (trustedDevicesViewModel != null) {
+                TrustedDevicesScreen(
+                    viewModel = trustedDevicesViewModel,
+                    onBackClick = { navController.popBackStack() }
                 )
             }
         }

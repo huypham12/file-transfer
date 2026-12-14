@@ -105,6 +105,24 @@ class AppDatabaseCallbackTest {
                     !it.contains("UNIQUE")
             }
         )
+
+        val executed7To8 = mutableListOf<String>()
+        val proxyDb7To8 = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executed7To8.add(args[0] as String)
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        AppDatabase.MIGRATION_7_8.migrate(proxyDb7To8)
+
+        assertTrue(
+            "Phải tạo bảng trusted_devices khi nâng cấp DB v7 -> v8",
+            executed7To8.any { it.contains("CREATE TABLE IF NOT EXISTS trusted_devices") }
+        )
     }
 }
 

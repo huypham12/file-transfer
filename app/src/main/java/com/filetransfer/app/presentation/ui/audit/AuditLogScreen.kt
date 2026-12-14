@@ -273,6 +273,8 @@ private fun AuditLogItemCard(log: SecurityAuditLog) {
         AuditEventType.SESSION_CREATED -> Icons.Default.Share
         AuditEventType.SESSION_APPROVED -> Icons.Default.CheckCircle
         AuditEventType.APPROVAL_MODE_CHANGED -> Icons.Default.Info
+        AuditEventType.TRUSTED_DEVICE_ADDED -> Icons.Default.VerifiedUser
+        AuditEventType.TRUSTED_DEVICE_REMOVED -> Icons.Default.Devices
         AuditEventType.SESSION_REJECTED -> Icons.Default.Close
         AuditEventType.DEVICE_CONNECTED -> Icons.Default.Devices
         AuditEventType.TRANSFER_STARTED -> Icons.Default.Upload
@@ -412,6 +414,8 @@ private fun formatAuditEventType(eventType: AuditEventType): String {
         AuditEventType.SESSION_CREATED -> "Đã tạo mã nhận tệp"
         AuditEventType.SESSION_APPROVED -> "Đã cho phép nhận tệp"
         AuditEventType.APPROVAL_MODE_CHANGED -> "Đã đổi chế độ duyệt"
+        AuditEventType.TRUSTED_DEVICE_ADDED -> "Đã thêm thiết bị tin cậy"
+        AuditEventType.TRUSTED_DEVICE_REMOVED -> "Đã gỡ thiết bị tin cậy"
         AuditEventType.SESSION_REJECTED -> "Đã từ chối yêu cầu nhận tệp"
         AuditEventType.DEVICE_CONNECTED -> "Thiết bị đã kết nối"
         AuditEventType.TRANSFER_STARTED -> "Đã bắt đầu truyền tệp"
