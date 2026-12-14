@@ -5,7 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
+import com.filetransfer.app.domain.model.ISourceContentReader
+import com.filetransfer.app.domain.model.LocalFileSourceContentReader
+import com.filetransfer.app.domain.model.OutgoingFileSource
+import com.filetransfer.app.domain.model.SeekableSourceChannel
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
 
 /**
@@ -20,8 +25,9 @@ data class SafFileMetadata(
 
 /**
  * Cổng giao tiếp với khung lưu trữ Android Scoped Storage (Storage Access Framework - SAF).
+ * Triển khai [ISourceContentReader] để đọc trực tiếp luồng/kênh byte từ Content URI mà không cần copy cache.
  */
-class SafStorageGateway(private val context: Context) {
+class SafStorageGateway(private val context: Context) : ISourceContentReader {
 
     /**
      * Mở luồng đọc InputStream từ Content URI an toàn.
@@ -32,6 +38,55 @@ class SafStorageGateway(private val context: Context) {
         } catch (e: Exception) {
             null
         }
+    }
+
+    override fun openInputStream(source: OutgoingFileSource): InputStream? {
+        if (source.localFile != null) {
+            return LocalFileSourceContentReader.openInputStream(source)
+        }
+        val rawUri = source.uriString?.takeIf { it.isNotBlank() } ?: return null
+        return openInputStream(Uri.parse(rawUri))
+    }
+
+    override fun openSeekableChannel(source: OutgoingFileSource): SeekableSourceChannel? {
+        if (source.localFile != null) {
+            return LocalFileSourceContentReader.openSeekableChannel(source)
+        }
+        val rawUri = source.uriString?.takeIf { it.isNotBlank() } ?: return null
+        val pfd = try {
+            context.contentResolver.openFileDescriptor(Uri.parse(rawUri), "r")
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        return try {
+            val fis = FileInputStream(pfd.fileDescriptor)
+            val channel = fis.channel
+            // Xác nhận FileDescriptor thực sự hỗ trợ seek (tránh pipe/virtual DocumentProvider)
+            channel.position(0L)
+            SeekableSourceChannel(channel) {
+                try { fis.close() } catch (_: Throwable) {}
+                try { pfd.close() } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+            try { pfd.close() } catch (_: Throwable) {}
+            null
+        }
+    }
+
+    /**
+     * Truy vấn thông tin [OutgoingFileSource] trực tiếp từ SAF Uri (Zero-Disk Staging).
+     */
+    fun querySource(uri: Uri): OutgoingFileSource? {
+        takePersistableUriPermission(uri)
+        val metadata = queryMetadata(uri) ?: return null
+        return OutgoingFileSource(
+            id = uri.toString(),
+            fileName = metadata.fileName,
+            sizeBytes = metadata.fileSize,
+            mimeType = metadata.mimeType,
+            uriString = uri.toString()
+        )
     }
 
     /**

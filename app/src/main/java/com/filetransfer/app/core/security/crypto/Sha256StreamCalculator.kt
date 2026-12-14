@@ -19,26 +19,36 @@ object Sha256StreamCalculator {
     private const val SHA256_ALGORITHM = "SHA-256"
 
     /**
-     * Băm dữ liệu từ [InputStream] theo từng khối nhỏ.
+     * Băm dữ liệu từ [InputStream] theo từng khối nhỏ và trả về cặp (sha256Hex, totalBytesRead).
      */
-    fun calculateStreamSha256(
+    fun calculateStreamSha256WithCount(
         inputStream: InputStream,
         bufferSize: Int = DEFAULT_BUFFER_SIZE_BYTES
-    ): String {
+    ): Pair<String, Long> {
         val digest = MessageDigest.getInstance(SHA256_ALGORITHM)
         val buffer = ByteArray(bufferSize)
+        var totalBytes = 0L
 
         inputStream.use { stream ->
             var bytesRead: Int
             while (stream.read(buffer).also { bytesRead = it } != -1) {
                 if (bytesRead > 0) {
                     digest.update(buffer, 0, bytesRead)
+                    totalBytes += bytesRead.toLong()
                 }
             }
         }
 
-        return bytesToHex(digest.digest())
+        return bytesToHex(digest.digest()) to totalBytes
     }
+
+    /**
+     * Băm dữ liệu từ [InputStream] theo từng khối nhỏ.
+     */
+    fun calculateStreamSha256(
+        inputStream: InputStream,
+        bufferSize: Int = DEFAULT_BUFFER_SIZE_BYTES
+    ): String = calculateStreamSha256WithCount(inputStream, bufferSize).first
 
     /**
      * Băm tệp tin vật lý trên đĩa [File].
