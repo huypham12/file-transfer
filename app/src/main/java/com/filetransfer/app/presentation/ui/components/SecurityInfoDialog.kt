@@ -41,11 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.filetransfer.app.core.platform.preference.AppPreferencesManager
-import com.filetransfer.app.presentation.ui.theme.LanBadgeColor
 
 /**
  * Hộp thoại hiển thị thông tin an ninh & phần cứng bảo mật của thiết bị (UI.md Mục 3.5).
@@ -53,7 +51,6 @@ import com.filetransfer.app.presentation.ui.theme.LanBadgeColor
  */
 @Composable
 fun SecurityInfoDialog(
-    deviceFingerprint: String?,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -104,12 +101,6 @@ fun SecurityInfoDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Các cơ chế bảo vệ quyền riêng tư và dữ liệu của bạn trong ứng dụng:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
                 // 1. Khóa nhận diện thiết bị
                 SecurityItemCard(
                     icon = Icons.Default.Key,
@@ -173,33 +164,6 @@ fun SecurityInfoDialog(
                     isHighlight = bioHighlight,
                     description = bioDesc
                 )
-
-                // 5. Device Fingerprint
-                if (!deviceFingerprint.isNullOrBlank()) {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "Vân tay định danh thiết bị:",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = deviceFingerprint,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
@@ -227,7 +191,7 @@ private fun SecurityItemCard(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -240,13 +204,13 @@ private fun SecurityItemCard(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, shape = CircleShape),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), shape = CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -270,7 +234,7 @@ private fun SecurityItemCard(
                     Box(
                         modifier = Modifier
                             .background(
-                                color = if (isHighlight) LanBadgeColor.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
+                                color = if (isHighlight) MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(6.dp)
                             )
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -279,7 +243,7 @@ private fun SecurityItemCard(
                             text = status,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isHighlight) LanBadgeColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            color = if (isHighlight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                             maxLines = 1
                         )
                     }

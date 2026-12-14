@@ -73,48 +73,8 @@ class AuditViewModel(
         }
     }
 
-    private fun applyFilter(logs: List<SecurityAuditLog>, severity: String, query: String): List<SecurityAuditLog> {
-        val upperSeverity = severity.uppercase()
-        return logs.filter { log ->
-            val matchSeverity = when (upperSeverity) {
-                "ALL" -> true
-                "INFO" -> log.severity == AuditSeverity.INFO
-                "WARNING" -> log.severity == AuditSeverity.WARNING || log.severity == AuditSeverity.SECURITY_ALERT
-                "ERROR" -> log.severity == AuditSeverity.ERROR
-                "SECURITY_ALERT" -> log.severity == AuditSeverity.SECURITY_ALERT
-                else -> log.severity.name.equals(severity, ignoreCase = true)
-            }
-            val matchQuery = if (query.isBlank()) true else {
-                val localizedEventName = when (log.eventType) {
-                    com.filetransfer.app.domain.model.AuditEventType.SESSION_CREATED -> "Đã tạo mã nhận tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.SESSION_APPROVED -> "Đã cho phép nhận tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.APPROVAL_MODE_CHANGED -> "Đã đổi chế độ duyệt"
-                    com.filetransfer.app.domain.model.AuditEventType.SESSION_REJECTED -> "Đã từ chối yêu cầu nhận tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.DEVICE_CONNECTED -> "Thiết bị đã kết nối"
-                    com.filetransfer.app.domain.model.AuditEventType.TRANSFER_STARTED -> "Đã bắt đầu truyền tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.TRANSFER_COMPLETED -> "Truyền tệp thành công"
-                    com.filetransfer.app.domain.model.AuditEventType.TRANSFER_PAUSED -> "Đã tạm dừng truyền tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.TRANSFER_RESUMED -> "Đã tiếp tục truyền tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.TRANSFER_CANCELLED -> "Đã hủy truyền tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.CHECKSUM_VERIFIED -> "Đã kiểm tra tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.CHECKSUM_FAILED -> "Tệp nhận được không khớp"
-                    com.filetransfer.app.domain.model.AuditEventType.STORAGE_INSUFFICIENT -> "Không đủ dung lượng"
-                    com.filetransfer.app.domain.model.AuditEventType.BIOMETRIC_AUTHENTICATED -> "Xác thực bảo mật"
-                    com.filetransfer.app.domain.model.AuditEventType.BIOMETRIC_FAILED -> "Lỗi xác thực bảo mật"
-                    com.filetransfer.app.domain.model.AuditEventType.FILE_OPENED -> "Mở tệp"
-                    com.filetransfer.app.domain.model.AuditEventType.CONNECTION_FAILED -> "Lỗi kết nối mạng"
-                    com.filetransfer.app.domain.model.AuditEventType.SECURITY_ALERT -> "Cảnh báo bảo mật"
-                    com.filetransfer.app.domain.model.AuditEventType.CRYPTO_TAMPERING_DETECTED -> "Không xác minh được dữ liệu nhận"
-                }
-                log.details.contains(query, ignoreCase = true) ||
-                    log.actorDevice.contains(query, ignoreCase = true) ||
-                    log.eventType.name.contains(query, ignoreCase = true) ||
-                    localizedEventName.contains(query, ignoreCase = true) ||
-                    (log.sessionId?.contains(query, ignoreCase = true) == true)
-            }
-            matchSeverity && matchQuery
-        }
-    }
+    private fun applyFilter(logs: List<SecurityAuditLog>, severity: String, query: String): List<SecurityAuditLog> =
+        filterLogs(logs, severity, query)
 
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
@@ -123,5 +83,50 @@ class AuditViewModel(
     override fun onCleared() {
         super.onCleared()
         auditJob?.cancel()
+    }
+
+    companion object {
+        fun filterLogs(logs: List<SecurityAuditLog>, severity: String, query: String): List<SecurityAuditLog> {
+            val upperSeverity = severity.uppercase()
+            return logs.filter { log ->
+                val matchSeverity = when (upperSeverity) {
+                    "ALL" -> true
+                    "INFO" -> log.severity == AuditSeverity.INFO
+                    "WARNING" -> log.severity == AuditSeverity.WARNING || log.severity == AuditSeverity.SECURITY_ALERT
+                    "ERROR" -> log.severity == AuditSeverity.ERROR
+                    "SECURITY_ALERT" -> log.severity == AuditSeverity.SECURITY_ALERT
+                    else -> log.severity.name.equals(severity, ignoreCase = true)
+                }
+                val matchQuery = if (query.isBlank()) true else {
+                    val localizedEventName = when (log.eventType) {
+                        com.filetransfer.app.domain.model.AuditEventType.SESSION_CREATED -> "Đã tạo mã nhận tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.SESSION_APPROVED -> "Đã cho phép nhận tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.APPROVAL_MODE_CHANGED -> "Đã đổi chế độ duyệt"
+                        com.filetransfer.app.domain.model.AuditEventType.SESSION_REJECTED -> "Đã từ chối yêu cầu nhận tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.DEVICE_CONNECTED -> "Thiết bị đã kết nối"
+                        com.filetransfer.app.domain.model.AuditEventType.TRANSFER_STARTED -> "Đã bắt đầu truyền tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.TRANSFER_COMPLETED -> "Truyền tệp thành công"
+                        com.filetransfer.app.domain.model.AuditEventType.TRANSFER_PAUSED -> "Đã tạm dừng truyền tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.TRANSFER_RESUMED -> "Đã tiếp tục truyền tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.TRANSFER_CANCELLED -> "Đã hủy truyền tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.CHECKSUM_VERIFIED -> "Đã kiểm tra tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.CHECKSUM_FAILED -> "Tệp nhận được không khớp"
+                        com.filetransfer.app.domain.model.AuditEventType.STORAGE_INSUFFICIENT -> "Không đủ dung lượng"
+                        com.filetransfer.app.domain.model.AuditEventType.BIOMETRIC_AUTHENTICATED -> "Xác thực bảo mật"
+                        com.filetransfer.app.domain.model.AuditEventType.BIOMETRIC_FAILED -> "Lỗi xác thực bảo mật"
+                        com.filetransfer.app.domain.model.AuditEventType.FILE_OPENED -> "Mở tệp"
+                        com.filetransfer.app.domain.model.AuditEventType.CONNECTION_FAILED -> "Lỗi kết nối mạng"
+                        com.filetransfer.app.domain.model.AuditEventType.SECURITY_ALERT -> "Cảnh báo bảo mật"
+                        com.filetransfer.app.domain.model.AuditEventType.CRYPTO_TAMPERING_DETECTED -> "Không xác minh được dữ liệu nhận"
+                    }
+                    log.details.contains(query, ignoreCase = true) ||
+                        log.actorDevice.contains(query, ignoreCase = true) ||
+                        log.eventType.name.contains(query, ignoreCase = true) ||
+                        localizedEventName.contains(query, ignoreCase = true) ||
+                        (log.sessionId?.contains(query, ignoreCase = true) == true)
+                }
+                matchSeverity && matchQuery
+            }
+        }
     }
 }

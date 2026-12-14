@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.History
@@ -143,7 +144,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Default.Security,
                             contentDescription = "Bảo mật",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     IconButton(onClick = { showSettingsDialog = true }) {
@@ -257,6 +258,7 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface
                 ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
@@ -270,7 +272,7 @@ fun HomeScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
                             modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
@@ -374,6 +376,8 @@ fun HomeScreen(
                     icon = Icons.Default.Lock,
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
+                    iconTint = MaterialTheme.colorScheme.tertiary,
                     onClick = onNavigateToVault
                 )
             }
@@ -385,16 +389,20 @@ fun HomeScreen(
                 icon = Icons.Default.History,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                iconContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                iconTint = MaterialTheme.colorScheme.primary,
                 onClick = onNavigateToHistory
             )
 
-            // 5. Action Card: Nhật ký hoạt động
+            // 6. Action Card: Nhật ký hoạt động
             HeroActionCard(
                 title = "Nhật ký hoạt động",
                 subtitle = "Theo dõi các hoạt động gửi, nhận và bảo vệ tệp của bạn",
-                icon = Icons.Default.Security,
+                icon = Icons.AutoMirrored.Filled.FactCheck,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                iconContainerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                iconTint = MaterialTheme.colorScheme.secondary,
                 onClick = onNavigateToAudit
             )
 
@@ -422,16 +430,7 @@ fun HomeScreen(
 
     // Hộp thoại Thông tin An ninh & Thiết bị
     if (showSecurityDialog) {
-        val securityContext = LocalContext.current
-        val localFingerprint = remember(securityContext) {
-            runCatching {
-                com.filetransfer.app.core.platform.device.DeviceIdentityManager(
-                    com.filetransfer.app.core.security.keystore.AndroidKeystoreKeyManager(securityContext)
-                ).getDeviceProfile().fingerprint
-            }.getOrNull()
-        }
         SecurityInfoDialog(
-            deviceFingerprint = localFingerprint,
             onDismiss = { showSecurityDialog = false }
         )
     }
@@ -546,6 +545,8 @@ private fun HeroActionCard(
     icon: ImageVector,
     containerColor: androidx.compose.ui.graphics.Color,
     contentColor: androidx.compose.ui.graphics.Color,
+    iconContainerColor: androidx.compose.ui.graphics.Color = contentColor.copy(alpha = 0.15f),
+    iconTint: androidx.compose.ui.graphics.Color = contentColor,
     onClick: () -> Unit
 ) {
     Card(
@@ -557,7 +558,7 @@ private fun HeroActionCard(
             containerColor = containerColor,
             contentColor = contentColor
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(
@@ -568,13 +569,13 @@ private fun HeroActionCard(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = contentColor.copy(alpha = 0.15f),
+                color = iconContainerColor,
                 modifier = Modifier.size(52.dp)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = title,
-                    tint = contentColor,
+                    tint = iconTint,
                     modifier = Modifier
                         .padding(12.dp)
                         .size(28.dp)

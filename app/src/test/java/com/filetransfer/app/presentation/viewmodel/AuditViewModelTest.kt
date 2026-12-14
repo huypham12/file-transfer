@@ -138,5 +138,19 @@ class AuditViewModelTest {
         state = viewModel.uiState.value
         assertEquals(4, state.filteredLogs.size)
     }
+
+    @Test
+    fun testCompanionFilterLogs_matchesPagerPerSeverityFiltering() = runBlocking {
+        insertSampleLogs()
+        viewModel.loadLogs()
+        val allLogs = viewModel.uiState.value.logs
+
+        assertEquals(4, AuditViewModel.filterLogs(allLogs, "ALL", "").size)
+        assertEquals(1, AuditViewModel.filterLogs(allLogs, "INFO", "").size)
+        assertEquals(2, AuditViewModel.filterLogs(allLogs, "WARNING", "").size)
+        assertEquals(1, AuditViewModel.filterLogs(allLogs, "ERROR", "").size)
+        assertEquals(1, AuditViewModel.filterLogs(allLogs, "ERROR", "Redmi").size)
+        assertEquals(0, AuditViewModel.filterLogs(allLogs, "INFO", "0x103").size)
+    }
 }
 

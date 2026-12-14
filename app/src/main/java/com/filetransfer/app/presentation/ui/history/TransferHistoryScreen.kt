@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,8 +98,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.snapshotFlow
 
 private sealed class DuplicateSaveTarget {
     data class SessionTarget(val session: TransferSession, val file: File) : DuplicateSaveTarget()
@@ -198,215 +202,247 @@ fun TransferHistoryScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            // TabRow: Tệp đã nhận vs Tệp đã gửi
+            val historyTabs = HistoryTab.entries
+            val selectedPage = historyTabs.indexOf(uiState.selectedTab).coerceAtLeast(0)
+            val pagerState = rememberPagerState(initialPage = selectedPage) { historyTabs.size }
+
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.currentPage }
+                    .distinctUntilChanged()
+                    .collect { page ->
+                        val pageTab = historyTabs[page]
+                        if (uiState.selectedTab != pageTab) {
+                            viewModel.selectTab(pageTab)
+                        }
+                    }
+            }
+            LaunchedEffect(selectedPage) {
+                if (pagerState.targetPage != selectedPage) {
+                    pagerState.animateScrollToPage(selectedPage)
+                }
+            }
+
+            // TabRow: Tệp đã nhận vs Tệp đã gửi (hỗ trợ cả bấm và lướt ngang qua lại)
             TabRow(
-                selectedTabIndex = if (uiState.selectedTab == HistoryTab.RECEIVED) 0 else 1,
+                selectedTabIndex = pagerState.currentPage,
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 Tab(
-                    selected = uiState.selectedTab == HistoryTab.RECEIVED,
-                    onClick = { viewModel.selectTab(HistoryTab.RECEIVED) },
+                    selected = pagerState.currentPage == 0,
+                    onClick = {
+                        coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                    },
                     text = {
                         Text(
                             text = "${stringResource(R.string.history_tab_received)} (${uiState.receivedSessions.size})",
-                            fontWeight = if (uiState.selectedTab == HistoryTab.RECEIVED) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (pagerState.currentPage == 0) FontWeight.Bold else FontWeight.Normal
                         )
                     }
                 )
                 Tab(
-                    selected = uiState.selectedTab == HistoryTab.SENT,
-                    onClick = { viewModel.selectTab(HistoryTab.SENT) },
+                    selected = pagerState.currentPage == 1,
+                    onClick = {
+                        coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                    },
                     text = {
                         Text(
                             text = "${stringResource(R.string.history_tab_sent)} (${uiState.sentSessions.size})",
-                            fontWeight = if (uiState.selectedTab == HistoryTab.SENT) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (pagerState.currentPage == 1) FontWeight.Bold else FontWeight.Normal
                         )
                     }
                 )
             }
 
-            val currentList = if (uiState.selectedTab == HistoryTab.RECEIVED) {
-                uiState.receivedSessions
-            } else {
-                uiState.sentSessions
-            }
-
-            if (uiState.isLoading) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            } else if (uiState.errorMessage != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.Error,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Chưa tải được lịch sử.",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(onClick = { viewModel.loadHistory() }) {
-                            Text("Thử lại")
-                        }
-                    }
-                }
-            } else if (currentList.isEmpty()) {
-                val emptyTitle = if (uiState.selectedTab == HistoryTab.RECEIVED) {
-                    stringResource(R.string.history_empty_received)
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                val pageTab = historyTabs[page]
+                val pageList = if (pageTab == HistoryTab.RECEIVED) {
+                    uiState.receivedSessions
                 } else {
-                    stringResource(R.string.history_empty_sent)
-                }
-                val emptyDesc = if (uiState.selectedTab == HistoryTab.RECEIVED) {
-                    stringResource(R.string.history_empty_received_desc)
-                } else {
-                    stringResource(R.string.history_empty_sent_desc)
+                    uiState.sentSessions
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.size(64.dp)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = emptyTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = emptyDesc,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        )
+                if (uiState.isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(currentList, key = { it.sessionId }) { session ->
-                        val vaultCount = uiState.vaultFilesBySession[session.sessionId]?.size
-                            ?: uiState.vaultCounts[session.sessionId]
-                            ?: 0
-                        val localFiles = remember(session.sessionId, session.tempFilePath, vaultCount, uiState.vaultFilesBySession) {
-                            viewModel.collectLocalFiles(context, session)
+                } else if (uiState.errorMessage != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Error,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Chưa tải được lịch sử.",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(onClick = { viewModel.loadHistory() }) {
+                                Text("Thử lại")
+                            }
                         }
-                        val locationState = remember(
-                            session.sessionId,
-                            session.tempFilePath,
-                            vaultCount,
-                            uiState.vaultFilesBySession,
-                            uiState.downloadsSessionIds
-                        ) {
-                            viewModel.resolveSessionLocationState(context, session)
+                    }
+                } else if (pageList.isEmpty()) {
+                    val emptyTitle = if (pageTab == HistoryTab.RECEIVED) {
+                        stringResource(R.string.history_empty_received)
+                    } else {
+                        stringResource(R.string.history_empty_sent)
+                    }
+                    val emptyDesc = if (pageTab == HistoryTab.RECEIVED) {
+                        stringResource(R.string.history_empty_received_desc)
+                    } else {
+                        stringResource(R.string.history_empty_sent_desc)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(64.dp)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = emptyTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = emptyDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            )
                         }
-                        val openVaultTarget: ((Boolean) -> Unit)? = when {
-                            onOpenVaultForSession != null -> ({ autoImport -> onOpenVaultForSession(session.sessionId, autoImport) })
-                            onOpenVault != null -> ({ _ -> onOpenVault() })
-                            else -> null
-                        }
-                        HistorySessionCard(
-                            session = session,
-                            locationState = locationState,
-                            vaultCount = vaultCount,
-                            localFilesCount = localFiles.size,
-                            inDownloads = session.sessionId in uiState.downloadsSessionIds,
-                            onVaultAction = openVaultTarget,
-                            onOpenDownloads = {
-                                if (!viewModel.openDownloadsFolder(context)) {
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Hãy mở trình quản lý tệp ở mục Tải xuống/filetransfer.")
-                                    }
-                                }
-                            },
-                            onClick = { selectedDetailSession = session },
-                            onOpenFile = {
-                                val childItems = viewModel.buildBatchChildItems(context, session)
-                                val resolvedFile = viewModel.resolveSessionFile(activity, session)
-                                val isBatchOrFolder = session.transferType == TransferType.BATCH_FILES ||
-                                    (resolvedFile != null && resolvedFile.isDirectory) ||
-                                    childItems.size > 1
-                                if (locationState == HistoryLocationState.IN_VAULT && openVaultTarget != null) {
-                                    openVaultTarget(false)
-                                } else if (isBatchOrFolder && childItems.isNotEmpty()) {
-                                    folderDialogSession = Pair(session, childItems)
-                                } else if (resolvedFile == null && vaultCount > 0 && openVaultTarget != null) {
-                                    openVaultTarget(false)
-                                } else {
-                                    if (activity != null) {
-                                        val risk = resolvedFile?.let { FileRiskInspector.inspectFile(it) }
-                                        if (resolvedFile != null && risk != null && risk.isRisky) {
-                                            pendingHistoryRisk = Pair(resolvedFile, risk)
-                                        } else {
-                                            viewModel.openFileSecurely(activity, session) { _, msg ->
-                                                if (msg != null) {
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(msg)
-                                                    }
-                                                }
-                                            }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(pageList, key = { it.sessionId }) { session ->
+                            val vaultCount = uiState.vaultFilesBySession[session.sessionId]?.size
+                                ?: uiState.vaultCounts[session.sessionId]
+                                ?: 0
+                            val localFiles = remember(session.sessionId, session.tempFilePath, vaultCount, uiState.vaultFilesBySession) {
+                                viewModel.collectLocalFiles(context, session)
+                            }
+                            val locationState = remember(
+                                session.sessionId,
+                                session.tempFilePath,
+                                vaultCount,
+                                uiState.vaultFilesBySession,
+                                uiState.downloadsSessionIds
+                            ) {
+                                viewModel.resolveSessionLocationState(context, session)
+                            }
+                            val openVaultTarget: ((Boolean) -> Unit)? = when {
+                                onOpenVaultForSession != null -> ({ autoImport -> onOpenVaultForSession(session.sessionId, autoImport) })
+                                onOpenVault != null -> ({ _ -> onOpenVault() })
+                                else -> null
+                            }
+                            HistorySessionCard(
+                                session = session,
+                                locationState = locationState,
+                                vaultCount = vaultCount,
+                                localFilesCount = localFiles.size,
+                                inDownloads = session.sessionId in uiState.downloadsSessionIds,
+                                onVaultAction = openVaultTarget,
+                                onOpenDownloads = {
+                                    if (!viewModel.openDownloadsFolder(context)) {
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("Hãy mở trình quản lý tệp ở mục Tải xuống/filetransfer.")
                                         }
                                     }
-                                }
-                            },
-                            onSaveToDownloads = {
-                                val resolvedFile = viewModel.resolveSessionFile(context, session)
-                                if (resolvedFile == null || !resolvedFile.exists()) {
-                                    if (vaultCount > 0 && openVaultTarget != null) {
+                                },
+                                onClick = { selectedDetailSession = session },
+                                onOpenFile = {
+                                    val childItems = viewModel.buildBatchChildItems(context, session)
+                                    val resolvedFile = viewModel.resolveSessionFile(activity, session)
+                                    val isBatchOrFolder = session.transferType == TransferType.BATCH_FILES ||
+                                        (resolvedFile != null && resolvedFile.isDirectory) ||
+                                        childItems.size > 1
+                                    if (locationState == HistoryLocationState.IN_VAULT && openVaultTarget != null) {
+                                        openVaultTarget(false)
+                                    } else if (isBatchOrFolder && childItems.isNotEmpty()) {
+                                        folderDialogSession = Pair(session, childItems)
+                                    } else if (resolvedFile == null && vaultCount > 0 && openVaultTarget != null) {
                                         openVaultTarget(false)
                                     } else {
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
-                                        }
-                                    }
-                                } else {
-                                    coroutineScope.launch {
-                                        val alreadyExisted = withContext(Dispatchers.IO) {
-                                            viewModel.checkFileExistsInDownloads(context, resolvedFile)
-                                        }
-                                        if (alreadyExisted) {
-                                            duplicateConfirmTarget = DuplicateSaveTarget.SessionTarget(session, resolvedFile)
-                                        } else {
-                                            viewModel.exportFileToDownloads(context, session) { _, msg ->
-                                                if (msg != null) {
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(msg)
+                                        if (activity != null) {
+                                            val risk = resolvedFile?.let { FileRiskInspector.inspectFile(it) }
+                                            if (resolvedFile != null && risk != null && risk.isRisky) {
+                                                pendingHistoryRisk = Pair(resolvedFile, risk)
+                                            } else {
+                                                viewModel.openFileSecurely(activity, session) { _, msg ->
+                                                    if (msg != null) {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(msg)
+                                                        }
                                                     }
                                                 }
-                                                viewModel.refreshDownloadsStatus(context)
+                                            }
+                                        }
+                                    }
+                                },
+                                onSaveToDownloads = {
+                                    val resolvedFile = viewModel.resolveSessionFile(context, session)
+                                    if (resolvedFile == null || !resolvedFile.exists()) {
+                                        if (vaultCount > 0 && openVaultTarget != null) {
+                                            openVaultTarget(false)
+                                        } else {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Không còn tệp trong ứng dụng. Nếu đã lưu, hãy tìm trong Tải xuống/filetransfer hoặc nhận lại từ người gửi.")
+                                            }
+                                        }
+                                    } else {
+                                        coroutineScope.launch {
+                                            val alreadyExisted = withContext(Dispatchers.IO) {
+                                                viewModel.checkFileExistsInDownloads(context, resolvedFile)
+                                            }
+                                            if (alreadyExisted) {
+                                                duplicateConfirmTarget = DuplicateSaveTarget.SessionTarget(session, resolvedFile)
+                                            } else {
+                                                viewModel.exportFileToDownloads(context, session) { _, msg ->
+                                                    if (msg != null) {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar(msg)
+                                                        }
+                                                    }
+                                                    viewModel.refreshDownloadsStatus(context)
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }

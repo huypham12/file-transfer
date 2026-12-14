@@ -3,11 +3,11 @@ package com.filetransfer.app.presentation.ui.components
 import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -15,9 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.BugReport
@@ -44,14 +44,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -89,31 +92,31 @@ fun AppSettingsDialog(
     val canAuth = remember(biometricAuthManager) { biometricAuthManager.canAuthenticate() }
 
     var devTapCount by remember { mutableIntStateOf(0) }
+    var lastDevTapAtMs by remember { mutableLongStateOf(0L) }
     var isDeveloperModeUnlocked by remember { mutableStateOf(false) }
+    var savedRelayHost by remember { mutableStateOf(NetworkConfig.configuredRelayHost) }
     var relayHostInput by remember { mutableStateOf(NetworkConfig.configuredRelayHost) }
     var devStatusMsg by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(isDeveloperModeUnlocked) {
+        if (isDeveloperModeUnlocked) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp)
-            )
-        },
         title = {
-            Text(
-                text = "Cài đặt & Giao diện",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (!isDeveloperModeUnlocked) {
-                        devTapCount++
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isDeveloperModeUnlocked) {
+                        val now = System.currentTimeMillis()
+                        devTapCount = if (now - lastDevTapAtMs > 2500L) 1 else devTapCount + 1
+                        lastDevTapAtMs = now
                         if (devTapCount >= 5) {
                             devTapCount = 0
                             if (canAuth && activity != null) {
@@ -138,22 +141,41 @@ fun AppSettingsDialog(
                                 isDeveloperModeUnlocked = true
                                 Toast.makeText(context, "Đã mở khóa Tùy chọn nhà phát triển", Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            val remaining = 5 - devTapCount
-                            if (remaining <= 3) {
-                                Toast.makeText(context, "Chạm thêm $remaining lần để mở Tùy chọn nhà phát triển", Toast.LENGTH_SHORT).show()
-                            }
                         }
                     }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(30.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Cài đặt & Giao diện",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                if (!isDeveloperModeUnlocked && devTapCount in 2..4) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Chạm thêm ${5 - devTapCount} lần để mở Tùy chọn nhà phát triển",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
+                    )
                 }
-            )
+            }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 540.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Nhóm 1: Chế độ giao diện (Theme Mode)
@@ -174,28 +196,22 @@ fun AppSettingsDialog(
                         )
                     ) {
                         Column(modifier = Modifier.padding(vertical = 2.dp)) {
-                            // 1. Tự động (Hệ thống)
                             ThemeOptionRow(
                                 title = "Theo hệ điều hành",
-                                subtitle = "Tự động đồng bộ với cài đặt Android",
                                 icon = Icons.Default.BrightnessAuto,
                                 selected = currentTheme == ThemeMode.SYSTEM,
                                 onClick = { prefsManager.setThemeMode(ThemeMode.SYSTEM) }
                             )
 
-                            // 2. Chế độ Sáng
                             ThemeOptionRow(
                                 title = "Sáng",
-                                subtitle = "Nền sáng",
                                 icon = Icons.Default.LightMode,
                                 selected = currentTheme == ThemeMode.LIGHT,
                                 onClick = { prefsManager.setThemeMode(ThemeMode.LIGHT) }
                             )
 
-                            // 3. Chế độ Tối
                             ThemeOptionRow(
                                 title = "Tối",
-                                subtitle = "Nền tối",
                                 icon = Icons.Default.DarkMode,
                                 selected = currentTheme == ThemeMode.DARK,
                                 onClick = { prefsManager.setThemeMode(ThemeMode.DARK) }
@@ -242,15 +258,13 @@ fun AppSettingsDialog(
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (canAuth) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Text(
-                                        text = if (canAuth) {
-                                            "Dùng vân tay hoặc mã khóa màn hình để mở tệp và tạo mã nhận tệp"
-                                        } else {
-                                            "Thiết bị chưa cài đặt mã PIN hoặc vân tay"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (canAuth) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                                    )
+                                    if (!canAuth) {
+                                        Text(
+                                            text = "Thiết bị chưa cài đặt mã PIN hoặc vân tay",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                                        )
+                                    }
                                 }
                                 Switch(
                                     checked = requireBiometric && canAuth,
@@ -302,7 +316,7 @@ fun AppSettingsDialog(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         )
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -314,18 +328,12 @@ fun AppSettingsDialog(
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Số thiết bị nhận tối đa",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "Số thiết bị được nhận trong mỗi lần chia sẻ",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "Số thiết bị nhận tối đa",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
@@ -378,13 +386,23 @@ fun AppSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Tùy chọn Nhà phát triển (Developer Options)",
+                            text = "Tùy chọn Nhà phát triển",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.tertiary
                         )
 
-                        // 1. Cho phép chụp ảnh màn hình (Debug FLAG_SECURE)
+                        // 1. Cho phép chụp ảnh & quay màn hình (Debug FLAG_SECURE)
+                        val onToggleScreenshots: (Boolean) -> Unit = { checked ->
+                            prefsManager.setAllowScreenshots(checked)
+                            if (checked) {
+                                activity?.let { act -> WindowSecurityManager.clearFlagSecure(act) }
+                                Toast.makeText(context, "Đã cho phép chụp và quay màn hình", Toast.LENGTH_SHORT).show()
+                            } else {
+                                activity?.let { act -> WindowSecurityManager.applyFlagSecure(act) }
+                                Toast.makeText(context, "Đã chặn chụp và quay màn hình", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -395,6 +413,7 @@ fun AppSettingsDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable { onToggleScreenshots(!allowScreenshots) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -405,35 +424,37 @@ fun AppSettingsDialog(
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Cho phép chụp ảnh màn hình",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "Cho phép chụp và quay màn hình ứng dụng. Ảnh hoặc video có thể chứa mã nhận tệp và nội dung trên màn hình.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "Cho phép chụp & quay màn hình",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Switch(
                                     checked = allowScreenshots,
-                                    onCheckedChange = { checked ->
-                                        prefsManager.setAllowScreenshots(checked)
-                                        if (checked) {
-                                            activity?.let { act -> WindowSecurityManager.clearFlagSecure(act) }
-                                            Toast.makeText(context, "Đã cho phép chụp và quay màn hình", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            activity?.let { act -> WindowSecurityManager.applyFlagSecure(act) }
-                                            Toast.makeText(context, "Đã chặn chụp và quay màn hình", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
+                                    onCheckedChange = onToggleScreenshots
                                 )
                             }
                         }
 
-                        // 2. Ghi đè cấu hình Relay Server
+                        // 2. Cấu hình Máy chủ chuyển tiếp (Relay)
+                        val normalizedInput = relayHostInput.trim()
+                        val validationError = remember(relayHostInput) {
+                            NetworkConfig.validateCustomRelayInput(relayHostInput)
+                        }
+                        val hasUnsavedChanges = normalizedInput != savedRelayHost
+                        val isCustomMode = savedRelayHost.isNotBlank()
+                        val defaultDisplayUrl = NetworkConfig.DEFAULT_PRODUCTION_RELAY_HOST
+                            .trim()
+                            .ifBlank { "Tự động theo mạng" }
+                        val previewUrl = remember(normalizedInput, validationError) {
+                            if (normalizedInput.isNotBlank() && validationError == null) {
+                                NetworkConfig.formatRelayUrl(normalizedInput)
+                            } else {
+                                ""
+                            }
+                        }
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -445,21 +466,60 @@ fun AppSettingsDialog(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Máy chủ chuyển tiếp (Relay)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isCustomMode) {
+                                            MaterialTheme.colorScheme.tertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isCustomMode) "Đang tùy chỉnh" else "Mặc định",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isCustomMode) {
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            },
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
                                 Text(
-                                    text = "Ghi đè địa chỉ Relay cho mục đích kiểm thử (bỏ trống để dùng chế độ tự động).",
+                                    text = if (isCustomMode) {
+                                        "Đang áp dụng: $savedRelayHost"
+                                    } else {
+                                        "Đang dùng mặc định: $defaultDisplayUrl\n(Tự ưu tiên máy chủ trong cùng Wi-Fi nếu có)"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
                                 OutlinedTextField(
                                     value = relayHostInput,
                                     onValueChange = {
                                         relayHostInput = it
                                         devStatusMsg = null
                                     },
-                                    label = { Text("Custom Relay Host / URL") },
+                                    label = { Text("Địa chỉ tùy chỉnh (không bắt buộc)") },
                                     placeholder = {
-                                        Text("vd: https://*.trycloudflare.com hoặc IP:${com.filetransfer.app.core.constant.AppConstants.Network.DEFAULT_RELAY_PORT}")
+                                        Text("Để trống dùng mặc định, hoặc nhập URL / IP:Cổng")
                                     },
+                                    isError = validationError != null,
+                                    supportingText = validationError?.let { err -> { Text(err) } },
                                     singleLine = false,
                                     maxLines = 2,
                                     trailingIcon = {
@@ -478,15 +538,7 @@ fun AppSettingsDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
-                                val previewUrl = remember(relayHostInput) {
-                                    if (relayHostInput.isNotBlank()) {
-                                        NetworkConfig.formatRelayUrl(relayHostInput)
-                                    } else {
-                                        ""
-                                    }
-                                }
-
-                                if (previewUrl.isNotBlank()) {
+                                if (hasUnsavedChanges && previewUrl.isNotBlank()) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically
@@ -499,7 +551,7 @@ fun AppSettingsDialog(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = "URL thực tế: $previewUrl",
+                                            text = "Sẽ kết nối qua: $previewUrl",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -511,26 +563,30 @@ fun AppSettingsDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OutlinedButton(
+                                        enabled = savedRelayHost.isNotBlank() || relayHostInput.isNotBlank(),
                                         onClick = {
                                             NetworkConfig.clearConfiguredRelayHost(context)
+                                            savedRelayHost = ""
                                             relayHostInput = ""
-                                            devStatusMsg = "Đã khôi phục chế độ tự động (Zero-Config)"
-                                            Toast.makeText(context, "Đã khôi phục chế độ Relay tự động (Zero-Config)", Toast.LENGTH_SHORT).show()
+                                            devStatusMsg = "Đã chuyển về máy chủ mặc định."
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Mặc định", style = MaterialTheme.typography.labelMedium)
+                                        Text("Dùng mặc định", style = MaterialTheme.typography.labelMedium)
                                     }
                                     Button(
+                                        enabled = hasUnsavedChanges && validationError == null,
                                         onClick = {
-                                            NetworkConfig.saveConfiguredRelayHost(context, relayHostInput)
-                                            val formatted = NetworkConfig.formatRelayUrl(relayHostInput)
-                                            if (relayHostInput.isBlank()) {
-                                                devStatusMsg = "Đã chuyển về chế độ tự động"
-                                                Toast.makeText(context, "Đã chuyển về chế độ Relay tự động", Toast.LENGTH_SHORT).show()
+                                            if (normalizedInput.isBlank()) {
+                                                NetworkConfig.clearConfiguredRelayHost(context)
+                                                savedRelayHost = ""
+                                                relayHostInput = ""
+                                                devStatusMsg = "Đã chuyển về máy chủ mặc định."
                                             } else {
-                                                devStatusMsg = "Đã lưu: $formatted"
-                                                Toast.makeText(context, "Đã lưu Relay: $formatted", Toast.LENGTH_SHORT).show()
+                                                NetworkConfig.saveConfiguredRelayHost(context, normalizedInput)
+                                                savedRelayHost = normalizedInput
+                                                relayHostInput = normalizedInput
+                                                devStatusMsg = "Đã lưu máy chủ tùy chỉnh."
                                             }
                                         },
                                         modifier = Modifier.weight(1f)
@@ -538,6 +594,7 @@ fun AppSettingsDialog(
                                         Text("Lưu", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
+
                                 devStatusMsg?.let { msg ->
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
@@ -583,16 +640,16 @@ fun AppSettingsDialog(
 @Composable
 private fun ThemeOptionRow(
     title: String,
-    subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    subtitle: String? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .selectable(selected = selected, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = selected, onClick = onClick)
@@ -610,11 +667,13 @@ private fun ThemeOptionRow(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

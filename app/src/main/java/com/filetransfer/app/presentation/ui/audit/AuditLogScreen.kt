@@ -14,7 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -54,6 +58,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -135,68 +143,100 @@ fun AuditLogScreen(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            // Bộ lọc 3 nhóm: Thông tin, Cảnh báo (gộp bảo mật), Lỗi
+            // Bộ lọc 4 nhóm (hỗ trợ cả bấm chip lẫn lướt ngang qua lại để chuyển tab)
             val severities = listOf(
                 "ALL" to stringResource(R.string.audit_filter_all),
                 "INFO" to stringResource(R.string.audit_filter_info),
                 "WARNING" to stringResource(R.string.audit_filter_warning),
                 "ERROR" to stringResource(R.string.audit_filter_error)
             )
+            val selectedPage = severities.indexOfFirst {
+                it.first.equals(uiState.filterSeverity, ignoreCase = true)
+            }.coerceAtLeast(0)
+            val pagerState = rememberPagerState(initialPage = selectedPage) { severities.size }
+            val chipRowState = rememberLazyListState()
+            val coroutineScope = rememberCoroutineScope()
+
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.currentPage }
+                    .distinctUntilChanged()
+                    .collect { page ->
+                        val key = severities[page].first
+                        if (!uiState.filterSeverity.equals(key, ignoreCase = true)) {
+                            viewModel.filterBySeverity(key)
+                        }
+                        chipRowState.animateScrollToItem(page)
+                    }
+            }
+            LaunchedEffect(selectedPage) {
+                if (pagerState.targetPage != selectedPage) {
+                    pagerState.animateScrollToPage(selectedPage)
+                }
+            }
+
             LazyRow(
+                state = chipRowState,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(severities) { (key, label) ->
+                itemsIndexed(severities) { index, (_, label) ->
                     FilterChip(
-                        selected = uiState.filterSeverity.equals(key, ignoreCase = true),
-                        onClick = { viewModel.filterBySeverity(key) },
+                        selected = pagerState.currentPage == index,
+                        onClick = {
+                            coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                        },
                         label = { Text(label) }
                     )
                 }
             }
 
-            // Danh sách nhật ký hoạt động
-            val displayLogs = if (uiState.searchQuery.isNotBlank() || uiState.filterSeverity != "ALL") {
-                uiState.filteredLogs
-            } else {
-                uiState.logs
-            }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                val pageSeverity = severities[page].first
+                val pageLogs = remember(uiState.logs, uiState.searchQuery, pageSeverity) {
+                    AuditViewModel.filterLogs(uiState.logs, pageSeverity, uiState.searchQuery)
+                }
 
-            if (uiState.isLoading) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            } else if (displayLogs.isEmpty()) {
-                val isFiltering = uiState.searchQuery.isNotBlank() || uiState.filterSeverity != "ALL"
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.Security,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (isFiltering) "Không tìm thấy hoạt động phù hợp" else "Chưa có hoạt động nào",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                if (uiState.isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(displayLogs, key = { it.logId }) { log ->
-                        AuditLogItemCard(log = log)
+                } else if (pageLogs.isEmpty()) {
+                    val isFiltering = uiState.searchQuery.isNotBlank() || pageSeverity != "ALL"
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = if (isFiltering) "Không tìm thấy hoạt động phù hợp" else "Chưa có hoạt động nào",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(pageLogs, key = { it.logId }) { log ->
+                            AuditLogItemCard(log = log)
+                        }
                     }
                 }
             }
