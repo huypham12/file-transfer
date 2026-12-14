@@ -325,4 +325,26 @@ class TransferViewModelTest {
         assertFalse(viewModel.uiState.value.canRetryConnection)
         assertEquals("Mã chia sẻ đã hết hạn", viewModel.uiState.value.errorMessage)
     }
+
+    @Test
+    fun testOnChannelChanged_updatesChannelOnLanRetry_andReconnectPreservesRetryMessage() {
+        val cb = viewModel.createTransferCallback("sess_chan", "video.mp4")
+
+        cb.onStateChanged(TransferEngineState.RECONNECTING)
+        cb.onError(
+            com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_UNAVAILABLE,
+            "Mất kết nối tới Relay. Thử lại sau 1 giây (Lần 1/3)..."
+        )
+        assertEquals(TransferChannel.RELAY_E2EE, viewModel.uiState.value.channel)
+        assertEquals("Mất kết nối tới Relay. Thử lại sau 1 giây (Lần 1/3)...", viewModel.uiState.value.errorMessage)
+
+        // Khi vòng retry kế tiếp giữ trạng thái RECONNECTING, không được xóa thông báo đếm lần thử
+        cb.onStateChanged(TransferEngineState.RECONNECTING)
+        assertEquals(TransferEngineState.RECONNECTING, viewModel.uiState.value.state)
+        assertEquals("Mất kết nối tới Relay. Thử lại sau 1 giây (Lần 1/3)...", viewModel.uiState.value.errorMessage)
+
+        // Khi bấm Tiếp tục nhận và quay lại kết nối LAN thành công, kênh hiển thị cập nhật về DIRECT_LAN
+        cb.onChannelChanged(TransferChannel.DIRECT_LAN)
+        assertEquals(TransferChannel.DIRECT_LAN, viewModel.uiState.value.channel)
+    }
 }

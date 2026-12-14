@@ -651,6 +651,15 @@ class SenderViewModel(
             if (result.isFailure && !readiness.isCompleted) {
                 readiness.complete(Result.failure(result.exceptionOrNull() ?: IOException("Không thể khởi động LAN server")))
             }
+            if (_uiState.value.isSharing && _uiState.value.isQrExpired) {
+                val reg = activeSessionRegistry
+                val inFlight = reg?.getInFlightCount() ?: 0
+                val inactiveTimedOut = reg?.isSessionInactive(AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS) == true
+                if (inFlight == 0 || inactiveTimedOut) {
+                    val completed = reg?.getCompletedCount() ?: 0
+                    finalizeBackgroundSharingSession(isExpired = completed < _uiState.value.maxReceivers)
+                }
+            }
         }
         return readiness
     }
@@ -701,7 +710,11 @@ class SenderViewModel(
                     var currentRelayPeer: DeviceProfile? = null
                     try {
                         val remainingTtl = _uiState.value.remainingTtlSeconds.toInt()
-                        val ttl = if (remainingTtl > 0) remainingTtl.coerceAtLeast(10) else 60
+                        val ttl = if (remainingTtl > 0) {
+                            remainingTtl.coerceAtLeast(10)
+                        } else {
+                            (AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS / 1000L).toInt()
+                        }
                         relay.sendFileViaRelay(
                             relayWsUrl = relayUrl,
                             session = relaySession,
@@ -764,6 +777,9 @@ class SenderViewModel(
                                         throw DomainError.SessionFull(maxCapacity = admission.maxCapacity)
                                     }
                                     is AdmissionResult.Rejected -> {
+                                        if (admission.errorCode == ErrorCode.ERR_SESSION_EXPIRED) {
+                                            throw DomainError.SessionExpired
+                                        }
                                         throw DomainError.DeviceRejected
                                     }
                                     is AdmissionResult.Admitted, null -> {
@@ -829,6 +845,10 @@ class SenderViewModel(
                         }
                         delay(backoffMs)
                     }
+                }
+                if (_uiState.value.isSharing && _uiState.value.isQrExpired && (activeSessionRegistry?.getInFlightCount() ?: 0) == 0) {
+                    val completed = activeSessionRegistry?.getCompletedCount() ?: 0
+                    finalizeBackgroundSharingSession(isExpired = completed < _uiState.value.maxReceivers)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1128,12 +1148,17 @@ class SenderViewModel(
             val existing = updatedMap[device.fingerprint]
             val resolvedTotal = if (totalBytes > 0L) totalBytes else current.totalBytes
             val isFinished = bytesTransferred >= resolvedTotal && resolvedTotal > 0L
+            val keepPaused = !isFinished && existing?.status == ReceiverTransferStatus.PAUSED
             updatedMap[device.fingerprint] = ReceiverProgressInfo(
                 device = device,
                 bytesTransferred = bytesTransferred,
                 totalBytes = resolvedTotal,
-                speedBytesPerSec = if (isFinished) 0L else (if (calculatedSpeed > 0L) calculatedSpeed else existing?.speedBytesPerSec ?: 0L),
-                status = if (isFinished) ReceiverTransferStatus.COMPLETED else ReceiverTransferStatus.TRANSFERRING
+                speedBytesPerSec = if (isFinished || keepPaused) 0L else (if (calculatedSpeed > 0L) calculatedSpeed else existing?.speedBytesPerSec ?: 0L),
+                status = when {
+                    isFinished -> ReceiverTransferStatus.COMPLETED
+                    keepPaused -> ReceiverTransferStatus.PAUSED
+                    else -> ReceiverTransferStatus.TRANSFERRING
+                }
             )
             val updatedDevices = current.connectedDevices.toMutableList()
             if (updatedDevices.none { it.fingerprint == device.fingerprint }) {

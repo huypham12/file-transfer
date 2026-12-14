@@ -107,10 +107,12 @@ class RequestConnectionUseCase(
 
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
+            callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
             return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, tempDirectory, onManifestRiskCheck)
         }
 
         // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP + TLS mTLS Pinning
+        callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
         val transferResult = lanEngine.connectReceiver(
             host = payload.senderIp,
             port = payload.senderPort,
@@ -178,6 +180,7 @@ class RequestConnectionUseCase(
         // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (FAILOVER SANG RELAY SERVER)
         if (isNetworkUnreachable && effectiveRelay != null && hasRelayCandidate) {
             transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.RELAY_E2EE)
+            callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
             callback?.onStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING)
             auditRepository?.logEvent(
                 SecurityAuditLog(

@@ -98,6 +98,7 @@ class RelayClientEngine(
             if (error is SecurityException ||
                 error is DomainError.InvalidCredential ||
                 error is DomainError.DeviceRejected ||
+                error is DomainError.SessionExpired ||
                 error is DomainError.SessionRevoked ||
                 error is DomainError.ManifestMismatch ||
                 error is DomainError.InsufficientStorage ||
@@ -111,6 +112,8 @@ class RelayClientEngine(
                 msg.contains("0x102") ||
                 msg.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
                 msg.contains("0x101") ||
+                msg.contains(ErrorCode.ERR_SESSION_EXPIRED) ||
+                msg.contains("0x103") ||
                 msg.contains(ErrorCode.ERR_SESSION_REVOKED) ||
                 msg.contains("0x106") ||
                 msg.contains(ErrorCode.ERR_SESSION_FULL) ||
@@ -163,10 +166,20 @@ class RelayClientEngine(
             ?: throw IllegalStateException("Không thể lấy SHA-256 chứng chỉ thiết bị")
     }
 
-    fun pause() {
+    private fun applyRemotePause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
         activeCallback?.onStateChanged(currentState)
+    }
+
+    private fun applyRemoteResume() {
+        isPaused.set(false)
+        currentState = TransferEngineState.TRANSFERRING
+        activeCallback?.onStateChanged(currentState)
+    }
+
+    fun pause() {
+        applyRemotePause()
         val ch = activeChannel
         runControlIo {
             ch?.sendFrame(
@@ -176,9 +189,7 @@ class RelayClientEngine(
     }
 
     fun resume() {
-        isPaused.set(false)
-        currentState = TransferEngineState.TRANSFERRING
-        activeCallback?.onStateChanged(currentState)
+        applyRemoteResume()
         val ch = activeChannel
         runControlIo {
             ch?.sendFrame(
@@ -346,7 +357,8 @@ class RelayClientEngine(
                     peerValidator = peerValidator,
                     onPeerConnected = onPeerConnected,
                     ttlSeconds = ttlSeconds,
-                    sources = sources
+                    sources = sources,
+                    initialConnectState = if (attempt > 0) TransferEngineState.RECONNECTING else TransferEngineState.CONNECTING
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -384,7 +396,8 @@ class RelayClientEngine(
         peerValidator: (suspend (ConnectRequestPayload) -> Boolean)? = null,
         onPeerConnected: ((DeviceProfile) -> Unit)? = null,
         ttlSeconds: Int = 0,
-        sources: List<OutgoingFileSource> = emptyList()
+        sources: List<OutgoingFileSource> = emptyList(),
+        initialConnectState: TransferEngineState = TransferEngineState.CONNECTING
     ): Boolean = withContext(Dispatchers.IO) {
         require(sources.isNotEmpty() || fileChannel != null) {
             "Phải cung cấp sources hoặc fileChannel để truyền qua Relay"
@@ -392,7 +405,7 @@ class RelayClientEngine(
         isCancelled.set(false)
         isPaused.set(false)
         activeCallback = callback
-        currentState = TransferEngineState.CONNECTING
+        currentState = initialConnectState
         callback?.onStateChanged(currentState)
 
         if (!keyManager.hasKey(IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)) {
@@ -513,11 +526,16 @@ class RelayClientEngine(
                     }
                     throw e
                 } catch (e: DomainError) {
+                    val alertMsg = when (e) {
+                        is DomainError.SessionExpired -> "Mã chia sẻ đã hết thời hạn hiệu lực. Nhờ người gửi tạo mã mới."
+                        is DomainError.DeviceRejected -> "Yêu cầu kết nối của bạn đã bị người gửi từ chối."
+                        else -> e.technicalMessage
+                    }
                     runCatching {
                         channel.sendFrame(
                             serializer.buildErrorAlertFrame(
                                 streamIdInt,
-                                ErrorAlertPayload(e.code, "Yêu cầu kết nối của bạn đã bị người gửi từ chối.")
+                                ErrorAlertPayload(e.code, alertMsg)
                             )
                         )
                     }
@@ -616,8 +634,8 @@ class RelayClientEngine(
                             ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                                 val sig = ControlSignalPayload.fromBytes(frame.payload)
                                 when (sig.command) {
-                                    ControlSignalPayload.CMD_PAUSE -> pause()
-                                    ControlSignalPayload.CMD_RESUME -> resume()
+                                    ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
+                                    ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
                                     ControlSignalPayload.CMD_CANCEL, ControlSignalPayload.CMD_REVOKE -> {
                                         isCancelled.set(true)
                                         verifyResultDeferred.completeExceptionally(CancellationException("Phía nhận hủy phiên"))
@@ -799,7 +817,8 @@ class RelayClientEngine(
                     expectedTotalBytes = expectedTotalBytes,
                     callback = callback,
                     onManifestRiskCheck = onManifestRiskCheck,
-                    tempDirectory = tempDirectory
+                    tempDirectory = tempDirectory,
+                    initialConnectState = if (attempt > 0) TransferEngineState.RECONNECTING else TransferEngineState.CONNECTING
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -842,12 +861,13 @@ class RelayClientEngine(
         expectedTotalBytes: Long = -1L,
         callback: TransferProgressCallback? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
-        tempDirectory: File? = null
+        tempDirectory: File? = null,
+        initialConnectState: TransferEngineState = TransferEngineState.CONNECTING
     ): File? = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
         activeCallback = callback
-        currentState = TransferEngineState.CONNECTING
+        currentState = initialConnectState
         callback?.onStateChanged(currentState)
 
         if (expectedSenderCertSha256 == null || expectedSenderCertSha256.size != AppConstants.Crypto.CERT_FINGERPRINT_BYTES) {
@@ -1075,8 +1095,8 @@ class RelayClientEngine(
                     resumePlan = resumePlan,
                     isCancelled = { isCancelled.get() },
                     isPaused = { isPaused.get() },
-                    onPauseSignal = { pause() },
-                    onResumeSignal = { resume() },
+                    onPauseSignal = { applyRemotePause() },
+                    onResumeSignal = { applyRemoteResume() },
                     onRevokeSignal = {
                         isCancelled.set(true)
                         callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
@@ -1146,11 +1166,6 @@ class RelayClientEngine(
             var connectionError: Exception? = null
 
             while (totalBytesReceived < totalFileSize && !isCancelled.get()) {
-                while (isPaused.get() && !isCancelled.get()) {
-                    delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
-                }
-                if (isCancelled.get()) break
-
                 val frame = try {
                     channel.receiveFrame()
                 } catch (e: Exception) {
@@ -1190,8 +1205,8 @@ class RelayClientEngine(
                                 isCancelled.set(true)
                                 break
                             }
-                            ControlSignalPayload.CMD_PAUSE -> pause()
-                            ControlSignalPayload.CMD_RESUME -> resume()
+                            ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
+                            ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
                         }
                         continue
                     }

@@ -55,6 +55,8 @@ class ReceiverViewModel(
     private var lastConnectionParams: ConnectionRequestParams? = null
     @Volatile
     private var canRetryLast: Boolean = false
+    @Volatile
+    private var hasJoinedTransferSession: Boolean = false
 
     private val nonRetryableCodes = setOf(
         ErrorCode.ERR_INVALID_CREDENTIAL,
@@ -83,6 +85,8 @@ class ReceiverViewModel(
             try {
                 val result = scanQrTokenUseCase.execute(qrRawText)
                 result.onSuccess { payload ->
+                    hasJoinedTransferSession = false
+                    canRetryLast = false
                     // Kiểm tra dung lượng đĩa trống thực tế (StatFs)
                     val storageResult = checkReceiverStorageUseCase.execute(
                         requiredBytes = payload.totalBytes,
@@ -209,6 +213,44 @@ class ReceiverViewModel(
             return
         }
 
+        val trackedCallback = object : TransferProgressCallback {
+            override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
+                if (bytesTransferred > 0L) {
+                    hasJoinedTransferSession = true
+                }
+                callback?.onProgress(bytesTransferred, totalBytes, speedBytesPerSec)
+            }
+
+            override fun onStateChanged(newState: TransferEngineState) {
+                if (newState == TransferEngineState.TRANSFERRING ||
+                    newState == TransferEngineState.PAUSED ||
+                    newState == TransferEngineState.VERIFYING ||
+                    newState == TransferEngineState.COMPLETED
+                ) {
+                    hasJoinedTransferSession = true
+                }
+                callback?.onStateChanged(newState)
+            }
+
+            override fun onItemProgress(itemIndex: Int, totalItems: Int, itemName: String) {
+                hasJoinedTransferSession = true
+                callback?.onItemProgress(itemIndex, totalItems, itemName)
+            }
+
+            override fun onCompleted(transferId: String, finalSha256: String) {
+                hasJoinedTransferSession = true
+                callback?.onCompleted(transferId, finalSha256)
+            }
+
+            override fun onError(errorCode: String, message: String) {
+                callback?.onError(errorCode, message)
+            }
+
+            override fun onChannelChanged(channel: com.filetransfer.app.domain.model.TransferChannel) {
+                callback?.onChannelChanged(channel)
+            }
+        }
+
         scope.launch {
             _uiState.update { it.copy(connectionState = ReceiverConnectionState.CONNECTING, errorMessage = null, errorResId = null) }
             val profile = getDeviceIdentityUseCase?.execute() ?: DeviceProfile(
@@ -223,12 +265,13 @@ class ReceiverViewModel(
                 targetDirectory = targetDir,
                 lanEngine = engine ?: LanTransferEngine(),
                 relayEngineOverride = relayEngine,
-                callback = callback,
+                callback = trackedCallback,
                 tempDirectory = tempDir,
                 onManifestRiskCheck = onManifestRiskCheck
             )
 
             downloadResult.onSuccess { downloadedFile ->
+                hasJoinedTransferSession = true
                 canRetryLast = false
                 _uiState.update { it.copy(connectionState = ReceiverConnectionState.APPROVED) }
                 onConnected?.invoke(downloadedFile)
@@ -237,7 +280,7 @@ class ReceiverViewModel(
                 val nonRetryable = domainErr.code in nonRetryableCodes ||
                     error is kotlinx.coroutines.CancellationException ||
                     error is SecurityException
-                canRetryLast = !nonRetryable && !payload.isExpired
+                canRetryLast = !nonRetryable && (!payload.isExpired || hasJoinedTransferSession)
                 _uiState.update {
                     it.copy(
                         connectionState = ReceiverConnectionState.FAILED,
@@ -251,13 +294,13 @@ class ReceiverViewModel(
 
     fun canRetryLastConnection(): Boolean {
         val payload = _uiState.value.qrPayload ?: return false
-        return canRetryLast && lastConnectionParams != null && !payload.isExpired
+        return canRetryLast && lastConnectionParams != null && (!payload.isExpired || hasJoinedTransferSession)
     }
 
     fun retryLastConnection(): Boolean {
         val params = lastConnectionParams ?: return false
         val payload = _uiState.value.qrPayload ?: return false
-        if (payload.isExpired) {
+        if (payload.isExpired && !hasJoinedTransferSession) {
             canRetryLast = false
             params.callback?.onError(
                 ErrorCode.ERR_SESSION_EXPIRED,
@@ -282,6 +325,7 @@ class ReceiverViewModel(
      */
     fun cancelDownload() {
         canRetryLast = false
+        hasJoinedTransferSession = false
         lastConnectionParams = null
         _uiState.update {
             it.copy(

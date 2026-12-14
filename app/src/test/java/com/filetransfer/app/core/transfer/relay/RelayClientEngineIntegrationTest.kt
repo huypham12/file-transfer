@@ -1411,4 +1411,218 @@ class RelayClientEngineIntegrationTest {
             runCatching { slowRemoteServer.shutdown() }
         }
     }
+
+    private fun runRelayPauseResumeScenario(
+        pauseFromSender: Boolean,
+        resumeFromSender: Boolean
+    ) = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val sourceFile = tempFolder.newFile("relay_pause_${pauseFromSender}_${resumeFromSender}.dat")
+        sourceFile.writeBytes(ByteArray(1024 * 1024) { (it % 251).toByte() })
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "relay_pause_dst_${pauseFromSender}_${resumeFromSender}.dat")
+
+        val sessionId = UUID.randomUUID().toString()
+        val token = "relay-pause-resume-token"
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val pacedReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+
+            override fun openInputStream(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): java.io.InputStream? {
+                val file = source.localFile ?: return null
+                val raw = FileInputStream(file)
+                var readCalls = 0
+                return object : java.io.FilterInputStream(raw) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (readCalls == 1) midStreamReached.complete(Unit)
+                        if (readCalls >= 1) Thread.sleep(35L)
+                        readCalls++
+                        return super.read(b, off, len)
+                    }
+                }
+            }
+        }
+
+        val senderEngine = RelayClientEngine(sourceReader = pacedReader)
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        val senderPaused = CompletableDeferred<Unit>()
+        val receiverPaused = CompletableDeferred<Unit>()
+        val senderResumedAfterPause = CompletableDeferred<Unit>()
+        val receiverResumedAfterPause = CompletableDeferred<Unit>()
+        val receiverStates = CopyOnWriteArrayList<TransferEngineState>()
+
+        val sources = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(sourceFile).copy(sha256 = expectedSha)
+        )
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.sendFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = senderSession,
+                expectedSha256 = expectedSha,
+                sources = sources,
+                callback = object : TransferProgressCallback {
+                    override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                    override fun onCompleted(transferId: String, finalSha256: String) {}
+                    override fun onError(errorCode: String, message: String) {}
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        if (newState == TransferEngineState.PAUSED) {
+                            senderPaused.complete(Unit)
+                        } else if (newState == TransferEngineState.TRANSFERRING && senderPaused.isCompleted) {
+                            senderResumedAfterPause.complete(Unit)
+                        }
+                    }
+                }
+            )
+        }
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.receiveFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetFile,
+                expectedSha256 = expectedSha,
+                expectedSenderCertSha256 = expectedSenderFp,
+                callback = object : TransferProgressCallback {
+                    override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                    override fun onCompleted(transferId: String, finalSha256: String) {}
+                    override fun onError(errorCode: String, message: String) {}
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        receiverStates.add(newState)
+                        if (newState == TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        } else if (newState == TransferEngineState.TRANSFERRING && receiverPaused.isCompleted) {
+                            receiverResumedAfterPause.complete(Unit)
+                        }
+                    }
+                }
+            )
+        }
+
+        withTimeout(5_000L) { midStreamReached.await() }
+        if (pauseFromSender) senderEngine.pause() else receiverEngine.pause()
+
+        withTimeout(5_000L) {
+            senderPaused.await()
+            receiverPaused.await()
+        }
+        kotlinx.coroutines.delay(350L)
+        assertEquals(TransferEngineState.PAUSED, senderEngine.getState())
+        assertEquals(TransferEngineState.PAUSED, receiverEngine.getState())
+
+        if (resumeFromSender) senderEngine.resume() else receiverEngine.resume()
+
+        withTimeout(5_000L) {
+            senderResumedAfterPause.await()
+            receiverResumedAfterPause.await()
+        }
+
+        val sOk = withTimeout(10_000L) { senderJob.await() }
+        val rFile = withTimeout(10_000L) { receiverJob.await() }
+
+        assertTrue("Sender Relay phải hoàn tất sau khi resume", sOk)
+        assertNotNull("Receiver Relay phải nhận đủ file sau khi resume", rFile)
+        assertEquals(sourceFile.length(), targetFile.length())
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(targetFile))
+        val bouncedBackToPaused = receiverStates
+            .dropWhile { it != TransferEngineState.PAUSED }
+            .dropWhile { it == TransferEngineState.PAUSED }
+            .any { it == TransferEngineState.PAUSED }
+        assertFalse("Receiver Relay không được bị echo CMD_PAUSE giật ngược về PAUSED", bouncedBackToPaused)
+    }
+
+    @Test
+    fun testRelayPauseAndResume_receiverPauseAndResume_noEchoLoop() {
+        runRelayPauseResumeScenario(pauseFromSender = false, resumeFromSender = false)
+    }
+
+    @Test
+    fun testRelayPauseAndResume_senderPauseAndResume_unblocksReceiver() {
+        runRelayPauseResumeScenario(pauseFromSender = true, resumeFromSender = true)
+    }
+
+    @Test
+    fun testRelayRetry_sessionExpiredIsNonRetryable_andRetryKeepsReconnectingState() = runBlocking {
+        assertTrue(
+            "SessionExpired (0x103) không được phép retry lặp",
+            RelayClientEngine.isNonRetryableSecurityRejection(DomainError.SessionExpired)
+        )
+        assertTrue(
+            "Lỗi chứa ERR_SESSION_EXPIRED không được phép retry lặp",
+            RelayClientEngine.isNonRetryableSecurityRejection(java.io.IOException("${ErrorCode.ERR_SESSION_EXPIRED}: Hết hạn"))
+        )
+
+        mockWebServer.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"status":"ATTACHED","streamId":"retry-ui-sid","role":"RECEIVER"}""")
+                    webSocket.close(1001, "Simulated drop during handshake")
+                }
+            })
+        )
+        mockWebServer.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"status":"ATTACHED","streamId":"retry-ui-sid","role":"RECEIVER"}""")
+                    webSocket.close(1001, "Simulated drop on retry 1")
+                }
+            })
+        )
+
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val receiverEngine = RelayClientEngine()
+        val targetFile = File(tempFolder.root, "retry_state_target.dat")
+        val senderCertFp = ByteArray(32) { 0x11 }
+        val session = TransferSession(
+            sessionId = "retry-ui-sid",
+            sessionToken = "retry-ui-token",
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = 1024L
+        )
+        val states = java.util.Collections.synchronizedList(mutableListOf<TransferEngineState>())
+
+        val result = runCatching {
+            withTimeout(10_000L) {
+                receiverEngine.receiveFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = session,
+                    targetFile = targetFile,
+                    expectedSha256 = "abc",
+                    expectedSenderCertSha256 = senderCertFp,
+                    callback = object : TransferProgressCallback {
+                        override fun onStateChanged(newState: TransferEngineState) {
+                            states.add(newState)
+                        }
+                    },
+                    maxRetries = 1
+                )
+            }
+        }
+
+        assertTrue(result.isFailure)
+        val firstReconnectIdx = states.indexOf(TransferEngineState.RECONNECTING)
+        assertTrue("Phải vào trạng thái RECONNECTING trước khi retry", firstReconnectIdx >= 0)
+        val afterReconnect = states.drop(firstReconnectIdx)
+        assertFalse(
+            "Không được giật ngược về CONNECTING khi đang ở vòng retry tự động: $states",
+            afterReconnect.contains(TransferEngineState.CONNECTING)
+        )
+    }
 }

@@ -308,11 +308,6 @@ object SequentialBatchStreamer {
 
                 var fileReceived = localStart
                 while (fileReceived < item.fileSize && !isCancelled()) {
-                    while (isPaused() && !isCancelled()) {
-                        delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
-                    }
-                    if (isCancelled()) break
-
                     val frame = try {
                         channel.receiveFrame()
                     } catch (timeout: SocketTimeoutException) {

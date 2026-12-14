@@ -98,6 +98,7 @@ class LanTransferEngine(
     private val activeSockets = ConcurrentHashMap<String, Socket>()
     private val activeChannels = ConcurrentHashMap<String, TlsSecureChannel>()
     private val activeProfiles = ConcurrentHashMap<String, DeviceProfile>()
+    private val clientPauseFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val receiverRegistry = ReceiverRegistry(maxCapacity = AppConstants.FlowControl.MAX_SESSION_RECEIVERS)
     private var activeSessionRegistry: ReceiverRegistry? = null
     @Volatile
@@ -133,10 +134,20 @@ class LanTransferEngine(
             ?: throw IllegalStateException("Không thể lấy SHA-256 chứng chỉ thiết bị")
     }
 
-    fun pause() {
+    private fun applyRemotePause() {
         isPaused.set(true)
         currentState = TransferEngineState.PAUSED
         activeReceiverCallback?.onStateChanged(currentState)
+    }
+
+    private fun applyRemoteResume() {
+        isPaused.set(false)
+        currentState = TransferEngineState.TRANSFERRING
+        activeReceiverCallback?.onStateChanged(currentState)
+    }
+
+    fun pause() {
+        applyRemotePause()
         activeClientStateListener?.let { listener ->
             activeProfiles.values.forEach { listener(it, TransferEngineState.PAUSED) }
         }
@@ -150,9 +161,8 @@ class LanTransferEngine(
     }
 
     fun resume() {
-        isPaused.set(false)
-        currentState = TransferEngineState.TRANSFERRING
-        activeReceiverCallback?.onStateChanged(currentState)
+        clientPauseFlags.values.forEach { it.set(false) }
+        applyRemoteResume()
         activeClientStateListener?.let { listener ->
             activeProfiles.values.forEach { listener(it, TransferEngineState.TRANSFERRING) }
         }
@@ -242,7 +252,9 @@ class LanTransferEngine(
         onReady: (() -> Unit)? = null,
         onStartupFailed: ((Throwable) -> Unit)? = null,
         sources: List<OutgoingFileSource> = emptyList(),
-        onClientStateChanged: ((DeviceProfile, TransferEngineState) -> Unit)? = null
+        onClientStateChanged: ((DeviceProfile, TransferEngineState) -> Unit)? = null,
+        inactivityTimeoutMs: Long = AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS,
+        keepAcceptingDisconnectedAfterTimeout: Boolean = (sharedRegistry != null)
     ): Result<String> = withContext(Dispatchers.IO) {
         require(
             sources.isNotEmpty() ||
@@ -279,6 +291,7 @@ class LanTransferEngine(
         registry.reset(newCapacity = maxReceivers)
         isCancelled.set(false)
         isPaused.set(false)
+        clientPauseFlags.clear()
         activeReceiverCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
@@ -302,11 +315,12 @@ class LanTransferEngine(
         // Chỉ sau khi ServerSocket đã bind thành công mới cho phép Presentation phát QR.
         onReady?.invoke()
 
+        val acceptDeadlineMs = if (serverTimeoutMs > 0) {
+            System.currentTimeMillis() + serverTimeoutMs.toLong()
+        } else {
+            Long.MAX_VALUE
+        }
         try {
-            if (serverTimeoutMs > 0) {
-                serverSocket.soTimeout = serverTimeoutMs
-            }
-
             val clientSemaphore = Semaphore(permits = maxReceivers.coerceAtLeast(1))
             val lastSuccessSha = AtomicReference<String?>(null)
             val lastError = AtomicReference<Throwable?>(null)
@@ -315,7 +329,8 @@ class LanTransferEngine(
                 val inactivityJob = launch(Dispatchers.IO) {
                     while (isActive && !isCancelled.get()) {
                         delay(5000L)
-                        if (registry.isSessionInactive(AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS)) {
+                        if (registry.isSessionInactive(inactivityTimeoutMs)) {
+                            runCatching { serverSocket.close() }
                             cancel()
                             break
                         }
@@ -324,8 +339,46 @@ class LanTransferEngine(
 
                 try {
                     while (isActive && !isCancelled.get() && registry.getCompletedCount() < maxReceivers) {
+                        val hasKeepAliveInFlight = registry.getActiveCount() > 0 ||
+                            registry.getAllSlots().any { it.status == ReceiverSlotStatus.PENDING } ||
+                            (keepAcceptingDisconnectedAfterTimeout && registry.getInFlightCount() > 0)
+                        val remainingBeforeDeadline = if (acceptDeadlineMs == Long.MAX_VALUE) {
+                            5000L
+                        } else {
+                            acceptDeadlineMs - System.currentTimeMillis()
+                        }
+                        if (!hasKeepAliveInFlight && (registry.isLocked() || remainingBeforeDeadline <= 0L)) {
+                            if (registry.getCompletedCount() == 0 && registry.getOccupiedCount() == 0) {
+                                currentState = TransferEngineState.FAILED
+                                callback?.onStateChanged(currentState)
+                                lastError.set(java.net.SocketTimeoutException("Accept timed out"))
+                            }
+                            break
+                        }
+                        if (serverTimeoutMs > 0 || hasKeepAliveInFlight) {
+                            val pollTimeoutMs = when {
+                                hasKeepAliveInFlight -> 5000
+                                remainingBeforeDeadline > 0L ->
+                                    remainingBeforeDeadline.coerceAtMost(5000L).toInt().coerceAtLeast(1)
+                                else -> 5000
+                            }
+                            serverSocket.soTimeout = pollTimeoutMs
+                        }
+
                         val clientSocket = try {
                             serverSocket.accept().also { activeSocket = it }
+                        } catch (_: java.net.SocketTimeoutException) {
+                            if (isCancelled.get() || registry.getCompletedCount() >= maxReceivers) break
+                            val stillKeepAlive = registry.getActiveCount() > 0 ||
+                                registry.getAllSlots().any { it.status == ReceiverSlotStatus.PENDING } ||
+                                (keepAcceptingDisconnectedAfterTimeout && registry.getInFlightCount() > 0)
+                            if (stillKeepAlive) continue
+                            if (!registry.isLocked() && System.currentTimeMillis() < acceptDeadlineMs) continue
+                            if (registry.getCompletedCount() > 0 || registry.getOccupiedCount() > 0) break
+                            currentState = TransferEngineState.FAILED
+                            callback?.onStateChanged(currentState)
+                            lastError.set(java.net.SocketTimeoutException("Accept timed out"))
+                            break
                         } catch (e: Exception) {
                             if (isCancelled.get() || registry.getCompletedCount() > 0 || registry.getOccupiedCount() > 0) break
                             currentState = TransferEngineState.FAILED
@@ -382,12 +435,16 @@ class LanTransferEngine(
             activeChannels.clear()
             activeSockets.values.forEach { runCatching { it.close() } }
             activeSockets.clear()
-            getReceiverRegistry().clearAll()
+            if (sharedRegistry == null) {
+                getReceiverRegistry().clearAll()
+            }
             runCatching { serverSocket.close() }
             activeSocket = null
             activeServerSocket = null
             activeSessionRegistry = null
             activeClientStateListener = null
+            activeReceiverCallback = null
+            clientPauseFlags.clear()
             activeProfiles.clear()
         }
     }
@@ -543,6 +600,7 @@ class LanTransferEngine(
                     activeSockets[profile.fingerprint] = socket
                     activeChannels[profile.fingerprint] = channel
                     activeProfiles[profile.fingerprint] = profile
+                    clientPauseFlags[profile.fingerprint] = clientPaused
                     admission.isReconnect
                 }
             }
@@ -672,7 +730,9 @@ class LanTransferEngine(
                                             onClientStateChanged?.invoke(profile, TransferEngineState.PAUSED)
                                         }
                                         ControlSignalPayload.CMD_RESUME -> {
+                                            isPaused.set(false)
                                             clientPaused.set(false)
+                                            currentState = TransferEngineState.TRANSFERRING
                                             onClientStateChanged?.invoke(profile, TransferEngineState.TRANSFERRING)
                                         }
                                         ControlSignalPayload.CMD_CANCEL, ControlSignalPayload.CMD_REVOKE -> {
@@ -790,6 +850,7 @@ class LanTransferEngine(
                 activeChannels.remove(prof.fingerprint)
                 activeSockets.remove(prof.fingerprint)
                 activeProfiles.remove(prof.fingerprint)
+                clientPauseFlags.remove(prof.fingerprint)
                 getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
             }
             runCatching { tlsChannel?.close() }
@@ -819,6 +880,7 @@ class LanTransferEngine(
     ): Result<File> = withContext(Dispatchers.IO) {
         isCancelled.set(false)
         isPaused.set(false)
+        clientPauseFlags.clear()
         activeReceiverCallback = callback
         currentState = TransferEngineState.CONNECTING
         callback?.onStateChanged(currentState)
@@ -1037,8 +1099,8 @@ class LanTransferEngine(
                     resumePlan = resumePlan,
                     isCancelled = { isCancelled.get() },
                     isPaused = { isPaused.get() },
-                    onPauseSignal = { pause() },
-                    onResumeSignal = { resume() },
+                    onPauseSignal = { applyRemotePause() },
+                    onResumeSignal = { applyRemoteResume() },
                     onRevokeSignal = {
                         isCancelled.set(true)
                         reportErrorOnce(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
@@ -1116,11 +1178,6 @@ class LanTransferEngine(
 
             try {
                 while (receivedBytesTotal < manifestItem.fileSize && !isCancelled.get()) {
-                    while (isPaused.get() && !isCancelled.get()) {
-                        delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
-                    }
-                    if (isCancelled.get()) break
-
                     val frame = try {
                         channel.receiveFrame()
                     } catch (timeout: java.net.SocketTimeoutException) {
@@ -1168,8 +1225,8 @@ class LanTransferEngine(
                         ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                             val signal = ControlSignalPayload.fromBytes(frame.payload)
                             when (signal.command) {
-                                ControlSignalPayload.CMD_PAUSE -> pause()
-                                ControlSignalPayload.CMD_RESUME -> resume()
+                                ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
+                                ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
                                 ControlSignalPayload.CMD_REVOKE -> {
                                     isCancelled.set(true)
                                     SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)

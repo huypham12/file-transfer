@@ -287,14 +287,16 @@ class TransferViewModel(
                     }
 
                     _uiState.update { current ->
+                        val keepPaused = current.state == TransferEngineState.PAUSED &&
+                            (safeTotal <= 0L || bytesTransferred < safeTotal)
                         current.copy(
                             sessionId = sessionId,
                             fileName = fileName.ifBlank { current.fileName },
                             transferredBytes = bytesTransferred,
                             totalBytes = safeTotal,
                             progressPercent = progressPercent,
-                            speedBytesPerSec = speed,
-                            state = TransferEngineState.TRANSFERRING,
+                            speedBytesPerSec = if (keepPaused) 0L else speed,
+                            state = if (keepPaused) TransferEngineState.PAUSED else TransferEngineState.TRANSFERRING,
                             etaSeconds = eta,
                             canRetryConnection = false
                         )
@@ -328,14 +330,16 @@ class TransferViewModel(
                     newState == TransferEngineState.CANCELLED ||
                     newState == TransferEngineState.WAITING_APPROVAL
                 _uiState.update { current ->
+                    val preserveReconnectBanner = newState == TransferEngineState.RECONNECTING &&
+                        current.state == TransferEngineState.RECONNECTING
                     current.copy(
                         sessionId = sessionId,
                         fileName = fileName.ifBlank { current.fileName },
                         state = newState,
                         speedBytesPerSec = if (clearSpeed) 0L else current.speedBytesPerSec,
                         channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
-                        errorMessage = if (newState != TransferEngineState.FAILED) null else current.errorMessage,
-                        errorCode = if (newState != TransferEngineState.FAILED) null else current.errorCode,
+                        errorMessage = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorMessage,
+                        errorCode = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorCode,
                         canRetryConnection = if (newState != TransferEngineState.FAILED) false else current.canRetryConnection
                     )
                 }
@@ -409,6 +413,10 @@ class TransferViewModel(
                         canRetryConnection = !retrying && retryable
                     )
                 }
+            }
+
+            override fun onChannelChanged(channel: com.filetransfer.app.domain.model.TransferChannel) {
+                _uiState.update { it.copy(channel = channel) }
             }
         }
     }

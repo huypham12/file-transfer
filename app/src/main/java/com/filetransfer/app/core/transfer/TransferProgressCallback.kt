@@ -1,5 +1,7 @@
 package com.filetransfer.app.core.transfer
 
+import com.filetransfer.app.domain.model.TransferChannel
+
 /**
  * Trạng thái vòng đời thời gian thực của Động cơ Truyền tải (Transfer Engine: LAN và Relay E2EE).
  */
@@ -45,5 +47,10 @@ interface TransferProgressCallback {
      * Thông báo lỗi trong quá trình truyền tải.
      */
     fun onError(errorCode: String, message: String) {}
+
+    /**
+     * Thông báo kênh truyền thực tế đang được sử dụng (LAN trực tiếp hoặc Relay).
+     */
+    fun onChannelChanged(channel: TransferChannel) {}
 }
 

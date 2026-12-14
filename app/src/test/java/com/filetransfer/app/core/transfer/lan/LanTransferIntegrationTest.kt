@@ -898,4 +898,235 @@ class LanTransferIntegrationTest {
         assertEquals(1, reportedErrors.size)
         assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_FULL, reportedErrors.first().first)
     }
+
+    private fun buildPacedSourceReader(
+        firstReadDone: CompletableDeferred<Unit>,
+        readDelayMs: Long = 35L
+    ): com.filetransfer.app.domain.model.ISourceContentReader {
+        return object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+
+            override fun openInputStream(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): java.io.InputStream? {
+                val file = source.localFile ?: return null
+                val raw = java.io.FileInputStream(file)
+                var readCalls = 0
+                return object : java.io.FilterInputStream(raw) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (readCalls == 1) {
+                            firstReadDone.complete(Unit)
+                        }
+                        if (readCalls >= 1) {
+                            Thread.sleep(readDelayMs)
+                        }
+                        readCalls++
+                        return super.read(b, off, len)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runLanPauseResumeScenario(
+        pauseFromSender: Boolean,
+        resumeFromSender: Boolean
+    ) = runBlocking {
+        val targetDir = tempFolder.newFolder("lan_pause_${pauseFromSender}_${resumeFromSender}")
+        val sourceFile = createDummyFile(sizeBytes = 1024 * 1024, name = "pause_resume_lan.bin")
+        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val port = TlsSocketFactory.findAvailablePort()
+        val sessionId = "lan-pr-$pauseFromSender-$resumeFromSender"
+        val token = "tok-lan-pr-$pauseFromSender-$resumeFromSender"
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val serverReady = CompletableDeferred<Unit>()
+        val receiverPaused = CompletableDeferred<Unit>()
+        val senderPaused = CompletableDeferred<Unit>()
+        val receiverResumedAfterPause = CompletableDeferred<Unit>()
+        val senderResumedAfterPause = CompletableDeferred<Unit>()
+        val receiverStates = java.util.concurrent.CopyOnWriteArrayList<com.filetransfer.app.core.transfer.TransferEngineState>()
+
+        val senderEngine = LanTransferEngine(
+            sourceReader = buildPacedSourceReader(midStreamReached)
+        )
+        val receiverEngine = LanTransferEngine()
+
+        val senderJob = async(Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                expectedSha256 = sourceSha256,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 10_000,
+                maxReceivers = 1,
+                onReady = { serverReady.complete(Unit) },
+                onClientStateChanged = { _, state ->
+                    if (state == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                        senderPaused.complete(Unit)
+                    } else if (state == com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING && senderPaused.isCompleted) {
+                        senderResumedAfterPause.complete(Unit)
+                    }
+                }
+            )
+        }
+
+        serverReady.await()
+        val receiverJob = async(Dispatchers.IO) {
+            receiverEngine.connectReceiver(
+                host = "127.0.0.1",
+                port = port,
+                sessionToken = token,
+                sessionId = sessionId,
+                targetDirectory = targetDir,
+                expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+                    override fun onCompleted(transferId: String, finalSha256: String) {}
+                    override fun onError(errorCode: String, message: String) {}
+                    override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                        receiverStates.add(newState)
+                        if (newState == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        } else if (newState == com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING && receiverPaused.isCompleted) {
+                            receiverResumedAfterPause.complete(Unit)
+                        }
+                    }
+                }
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5_000L) { midStreamReached.await() }
+        if (pauseFromSender) senderEngine.pause() else receiverEngine.pause()
+
+        kotlinx.coroutines.withTimeout(5_000L) {
+            receiverPaused.await()
+            senderPaused.await()
+        }
+        // Giữ trạng thái tạm dừng đủ lâu để phát hiện lỗi echo ping-pong nếu còn
+        kotlinx.coroutines.delay(300L)
+        assertEquals(
+            "Receiver phải giữ nguyên trạng thái PAUSED khi chưa resume",
+            com.filetransfer.app.core.transfer.TransferEngineState.PAUSED,
+            receiverEngine.getState()
+        )
+
+        if (resumeFromSender) senderEngine.resume() else receiverEngine.resume()
+
+        kotlinx.coroutines.withTimeout(5_000L) {
+            receiverResumedAfterPause.await()
+            senderResumedAfterPause.await()
+        }
+
+        val recvResult = kotlinx.coroutines.withTimeout(10_000L) { receiverJob.await() }
+        senderEngine.cancel()
+        runCatching { kotlinx.coroutines.withTimeout(3_000L) { senderJob.await() } }
+
+        assertTrue("Receiver LAN phải hoàn tất sau khi resume", recvResult.isSuccess)
+        val receivedFile = recvResult.getOrNull()!!
+        assertEquals(sourceFile.length(), receivedFile.length())
+        assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(receivedFile))
+        val pausedAfterResume = receiverStates.dropWhile { it != com.filetransfer.app.core.transfer.TransferEngineState.PAUSED }
+            .dropWhile { it == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED }
+            .any { it == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED }
+        assertFalse("Receiver LAN không được bật ngược lại PAUSED sau khi đã Resume", pausedAfterResume)
+    }
+
+    @Test
+    fun testLanPauseAndResume_senderPauseSenderResume_noEchoOrStuck() {
+        runLanPauseResumeScenario(pauseFromSender = true, resumeFromSender = true)
+    }
+
+    @Test
+    fun testLanPauseAndResume_receiverPauseSenderResume_unblocksBothSides() {
+        runLanPauseResumeScenario(pauseFromSender = false, resumeFromSender = true)
+    }
+
+    @Test
+    fun testLanPauseAndResume_senderPauseReceiverResume_unblocksSender() {
+        runLanPauseResumeScenario(pauseFromSender = true, resumeFromSender = false)
+    }
+
+    @Test
+    fun testStartSenderServer_keepsAcceptingExistingDeviceReconnectAfterTtlAndLock_blocksNewDevice() = runBlocking {
+        val port = TlsSocketFactory.findAvailablePort()
+        val sourceFile = createDummyFile(64 * 1024, "ttl_reconnect_source.dat")
+        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetDirOld = tempFolder.newFolder("ttl_reconnect_target_old")
+        val targetDirNew = tempFolder.newFolder("ttl_reconnect_target_new")
+
+        val senderEngine = LanTransferEngine()
+        val oldReceiverEngine = LanTransferEngine()
+        val newReceiverEngine = LanTransferEngine()
+        val sharedRegistry = ReceiverRegistry(maxCapacity = 2)
+
+        val sessionId = java.util.UUID.randomUUID().toString()
+        val token = "ttl-reconnect-token"
+        val serverReady = CompletableDeferred<Unit>()
+
+        val serverJob = async(Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                expectedSha256 = sourceSha256,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                maxReceivers = 2,
+                serverTimeoutMs = 350,
+                sharedRegistry = sharedRegistry,
+                onReady = { serverReady.complete(Unit) }
+            )
+        }
+
+        serverReady.await()
+
+        // Đăng ký thiết bị cũ đã tham gia trước đó rồi tạm mất kết nối, sau đó khóa thiết bị mới (QR hết hạn TTL)
+        val oldFp = oldReceiverEngine.getLocalCertSha256().joinToString("") { "%02x".format(it) }
+        val oldProfile = DeviceProfile(manufacturer = "Samsung", model = "OldPhone", fingerprint = oldFp)
+        assertTrue(sharedRegistry.requestAdmission(oldProfile) is AdmissionResult.Admitted)
+        sharedRegistry.markDisconnected(oldFp, 128L)
+        sharedRegistry.lockNewAdmissions()
+
+        // Chờ vượt quá mốc serverTimeoutMs = 350ms
+        kotlinx.coroutines.delay(550L)
+
+        // Thiết bị mới chưa từng vào phiên phải bị từ chối với ERR_SESSION_EXPIRED
+        val newResult = newReceiverEngine.connectReceiver(
+            host = "127.0.0.1",
+            port = port,
+            sessionToken = token,
+            sessionId = sessionId,
+            targetDirectory = targetDirNew,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
+        )
+        assertTrue("Thiết bị mới sau khi khóa TTL phải bị từ chối", newResult.isFailure)
+        assertTrue(
+            "Lỗi trả về cho thiết bị mới phải là ERR_SESSION_EXPIRED (0x103), thực tế: ${newResult.exceptionOrNull()}",
+            newResult.exceptionOrNull()?.message?.contains(com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED) == true ||
+                newResult.exceptionOrNull()?.message?.contains("ERR_SESSION_EXPIRED") == true ||
+                newResult.exceptionOrNull() is com.filetransfer.app.domain.model.DomainError.SessionExpired
+        )
+
+        // Thiết bị cũ phải vẫn kết nối lại qua LAN thành công sau khi đã qua serverTimeoutMs & TTL lock
+        val oldResult = oldReceiverEngine.connectReceiver(
+            host = "127.0.0.1",
+            port = port,
+            sessionToken = token,
+            sessionId = sessionId,
+            targetDirectory = targetDirOld,
+            expectedSenderCertSha256 = senderEngine.getLocalCertSha256()
+        )
+        senderEngine.cancel()
+        runCatching { serverJob.await() }
+
+        assertTrue("Thiết bị cũ phải nối lại qua LAN thành công sau TTL: ${oldResult.exceptionOrNull()}", oldResult.isSuccess)
+        val downloaded = oldResult.getOrNull()!!
+        assertEquals(sourceFile.length(), downloaded.length())
+        assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(downloaded))
+    }
 }

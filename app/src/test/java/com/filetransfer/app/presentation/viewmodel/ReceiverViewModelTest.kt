@@ -14,6 +14,7 @@ import com.filetransfer.app.domain.usecase.transfer.ScanQrTokenUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -342,6 +343,138 @@ class ReceiverViewModelTest {
             assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED, expiredErrorCode)
         } finally {
             targetDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testRetryLastConnection_whenExpiredAfterAlreadyJoining_allowsResumeAndCompletes() = kotlinx.coroutines.runBlocking {
+        val totalSize = 300 * 1024L
+        val fullPayloadBytes = ByteArray(totalSize.toInt()) { (it % 251).toByte() }
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fullPayloadBytes)
+            .joinToString("") { "%02x".format(it) }
+        val attemptCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val dropThenSucceedReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(source: com.filetransfer.app.domain.model.OutgoingFileSource): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+
+            override fun openInputStream(source: com.filetransfer.app.domain.model.OutgoingFileSource): java.io.InputStream {
+                val attempt = attemptCounter.incrementAndGet()
+                return if (attempt == 1) {
+                    object : java.io.InputStream() {
+                        private var idx = 0
+                        override fun read(): Int {
+                            val b = ByteArray(1)
+                            val n = read(b, 0, 1)
+                            return if (n <= 0) -1 else (b[0].toInt() and 0xFF)
+                        }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            val dropThreshold = 264 * 1024
+                            if (idx >= dropThreshold) throw java.io.IOException("Simulated mid-stream network drop")
+                            val n = minOf(len, 4096, dropThreshold - idx)
+                            System.arraycopy(fullPayloadBytes, idx, b, off, n)
+                            idx += n
+                            return n
+                        }
+                    }
+                } else {
+                    java.io.ByteArrayInputStream(fullPayloadBytes)
+                }
+            }
+        }
+
+        val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        val senderEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(sourceReader = dropThenSucceedReader)
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sourceList = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource(
+                id = "src_resume_1",
+                fileName = "video_resume.mp4",
+                sizeBytes = totalSize,
+                mimeType = "video/mp4",
+                sha256 = expectedSha,
+                uriString = "content://mock/video_resume.mp4"
+            )
+        )
+        val basePayload = createValidQrPayload(fileSize = totalSize)
+        val sessionId = basePayload.sessionId
+        val token = basePayload.sessionToken
+
+        val serverJob = launch(Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                sources = sourceList,
+                sessionId = sessionId,
+                expectedSha256 = expectedSha,
+                approvalMode = com.filetransfer.app.domain.model.ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 5000,
+                onReady = { ready.complete(Unit) }
+            )
+        }
+        ready.await()
+
+        val storageAuditor = FakeStorageAuditor(mockAvailableBytes = 500 * 1024 * 1024L)
+        val checkStorageUseCase = CheckReceiverStorageUseCase(storageAuditor, auditRepository)
+        val transferRepo = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+            com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        )
+        val requestUseCase = com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            auditRepository = auditRepository
+        )
+        val viewModel = ReceiverViewModel(
+            scanQrTokenUseCase = scanQrTokenUseCase,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            requestConnectionUseCase = requestUseCase,
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val senderCertB64 = com.filetransfer.app.domain.security.SessionSecretDeriver.encodeBase64Url(
+            senderEngine.getLocalCertSha256()
+        )
+        val payload = basePayload.copy(
+            senderCertFingerprint = senderCertB64,
+            senderIp = "127.0.0.1",
+            senderPort = port,
+            expiresAt = System.currentTimeMillis() + 500L
+        )
+        viewModel.onQrCodeScanned(payload.toQrString()).join()
+
+        val targetDir = kotlin.io.path.createTempDirectory("joined_expired_target").toFile()
+        val tempDir = kotlin.io.path.createTempDirectory("joined_expired_temp").toFile()
+        try {
+            val completed = kotlinx.coroutines.CompletableDeferred<File>()
+            viewModel.requestConnection(
+                targetDir = targetDir,
+                tempDir = tempDir,
+                onConnected = { file: File -> completed.complete(file) }
+            )
+
+            kotlinx.coroutines.withTimeout(5000L) {
+                while (viewModel.uiState.value.connectionState == ReceiverConnectionState.CONNECTING) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            assertEquals(ReceiverConnectionState.FAILED, viewModel.uiState.value.connectionState)
+
+            // Chờ mã QR vượt mốc expiresAt (500ms)
+            kotlinx.coroutines.delay(600L)
+            assertTrue("QR lúc này đã hết hạn", payload.isExpired)
+
+            assertTrue("Máy nhận đã vào phiên phải vẫn được phép retryLastConnection() sau khi QR hết hạn", viewModel.canRetryLastConnection())
+            assertTrue(viewModel.retryLastConnection())
+
+            val received = kotlinx.coroutines.withTimeout(5000L) { completed.await() }
+            assertEquals(totalSize, received.length())
+            assertEquals(expectedSha, com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(received))
+        } finally {
+            senderEngine.cancel()
+            runCatching { serverJob.cancel() }
+            targetDir.deleteRecursively()
+            tempDir.deleteRecursively()
         }
     }
 }
