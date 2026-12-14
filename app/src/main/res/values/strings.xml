@@ -92,8 +92,13 @@
     <string name="sender_no_connected_devices">Chưa có thiết bị nào kết nối</string>
     <string name="receiver_status_connecting">Đang kết nối...</string>
     <string name="receiver_status_transferring">Đang gửi</string>
+    <string name="receiver_status_paused">Đã tạm dừng</string>
+    <string name="receiver_status_verifying">Đang kiểm tra SHA-256...</string>
+    <string name="receiver_status_interrupted">Gián đoạn kết nối</string>
     <string name="receiver_status_completed">Đã nhận xong</string>
     <string name="receiver_status_failed">Không gửi được</string>
+    <string name="sender_pause_all">Tạm dừng gửi</string>
+    <string name="sender_resume_all">Tiếp tục gửi</string>
     <string name="sender_share_code_copied">Đã sao chép mã</string>
     <string name="sender_share_sheet_title">Chia sẻ mã nhận tệp</string>
     <string name="btn_share_message">Gửi mã</string>
@@ -224,4 +229,7 @@
     <string name="err_0x106_session_revoked">Người gửi đã thu hồi quyền truy cập phiên chia sẻ này.</string>
     <string name="err_0x107_protocol_version_mismatch">Mã chia sẻ thuộc phiên bản cũ không tương thích. Vui lòng cập nhật ứng dụng FileTransfer trên cả hai thiết bị.</string>
     <string name="err_0x306_manifest_mismatch">Thông tin tệp thực tế không khớp với mã QR ban đầu. Đã ngắt kết nối để bảo vệ an toàn.</string>
+    <string name="transfer_status_reconnecting">Đang tự động kết nối lại...</string>
+    <string name="transfer_status_verifying_detail">Đang kiểm tra toàn vẹn...</string>
+    <string name="transfer_interrupted_title">Tạm gián đoạn kết nối</string>
 </resources>

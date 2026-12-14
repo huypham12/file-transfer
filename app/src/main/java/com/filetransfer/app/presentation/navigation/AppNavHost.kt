@@ -171,6 +171,21 @@ fun AppNavHost(
                 onOpenVault = if (vaultViewModel != null) ({ autoImport ->
                     navController.navigate(Screen.Vault.createRoute(sessionId, autoImport = autoImport))
                 }) else null,
+                onRetryConnection = {
+                    val started = receiverViewModel.retryLastConnection()
+                    if (!started) {
+                        val expired = receiverViewModel.uiState.value.qrPayload?.isExpired == true
+                        transferViewModel.reportRetryUnavailable(
+                            errorCode = if (expired) com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED
+                            else com.filetransfer.app.domain.model.ErrorCode.ERR_SYSTEM_EXCEPTION,
+                            message = if (expired) {
+                                "Mã chia sẻ đã hết thời hạn hiệu lực. Vui lòng nhờ người gửi tạo mã mới."
+                            } else {
+                                "Phiên kết nối không còn khả dụng để nối lại. Hãy quét lại mã QR mới."
+                            }
+                        )
+                    }
+                },
                 vaultCount = vaultUiState?.sessionCounts?.get(sessionId) ?: 0,
                 vaultSessionFiles = vaultSessionFiles
             )

@@ -634,4 +634,80 @@ class SenderViewModelTest {
         assertEquals(3, saved?.maxReceivers)
         vm.stopSharingSession().join()
     }
+
+    @Test
+    fun testStartSharingSession_multiFileZeroDiskStaging_doesNotCreateBatchCopyOrRelayZip() = runBlocking {
+        val f1 = createSampleFile("video_part.mp4", 4096)
+        val f2 = createSampleFile("img1.jpg", 1024)
+        val f3 = createSampleFile("img2.png", 2048)
+
+        com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = "127.0.0.1:1"
+        try {
+            val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+                relayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine(),
+                customScope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            vm.onFilesSelected(listOf(f1, f2, f3))
+            vm.startSharingSession(senderIp = "192.168.1.40", senderPort = port).join()
+
+            val state = vm.uiState.value
+            assertTrue(state.isSharing)
+            assertEquals(3, state.selectedSources.size)
+            assertEquals(7168L, state.totalBytes)
+            assertNull(state.preparingStatusText)
+
+            val batchDirs = tempFolder.root.listFiles()?.filter { it.name.startsWith("batch_") || it.name.endsWith("_relay.zip") }.orEmpty()
+            assertTrue("Zero-Disk Staging không được tạo thư mục batch_ hoặc *_relay.zip trên đĩa", batchDirs.isEmpty())
+            vm.stopSharingSession().join()
+        } finally {
+            com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = ""
+        }
+    }
+
+    @Test
+    fun testReceiverStateChanged_togglePauseResume_andDisconnectVsSecurityClassification() = runBlocking {
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+        val file = createSampleFile("demo_4gb_sim.mp4", 4096)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.50", senderPort = 8889).join()
+
+        val p1 = DeviceProfile("Google", "Pixel 9", "fp_pixel9")
+        vm.onDeviceConnectionRequested(p1)
+        vm.onReceiverProgress(p1, 2048L, 4096L, 1024L)
+        assertEquals(ReceiverTransferStatus.TRANSFERRING, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+
+        vm.onReceiverStateChanged(p1, com.filetransfer.app.core.transfer.TransferEngineState.PAUSED)
+        assertEquals(ReceiverTransferStatus.PAUSED, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+        assertEquals(0L, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.speedBytesPerSec)
+
+        vm.togglePauseResume()
+        assertEquals(ReceiverTransferStatus.TRANSFERRING, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+
+        vm.onReceiverStateChanged(p1, com.filetransfer.app.core.transfer.TransferEngineState.VERIFYING)
+        assertEquals(ReceiverTransferStatus.VERIFYING, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+
+        vm.onReceiverFailed(p1, java.io.IOException("Socket closed"))
+        val p1Info = vm.uiState.value.receiverProgressMap[p1.fingerprint]
+        assertEquals(ReceiverTransferStatus.FAILED, p1Info?.status)
+        assertTrue("Đứt kết nối mạng phải đánh dấu isRetryableDisconnect = true", p1Info?.isRetryableDisconnect == true)
+
+        val p2 = DeviceProfile("Samsung", "S24", "fp_s24")
+        vm.onDeviceConnectionRequested(p2)
+        vm.onReceiverFailed(p2, com.filetransfer.app.domain.model.DomainError.DeviceRejected)
+        val p2Info = vm.uiState.value.receiverProgressMap[p2.fingerprint]
+        assertEquals(ReceiverTransferStatus.FAILED, p2Info?.status)
+        assertFalse("Từ chối thiết bị không được đánh dấu isRetryableDisconnect", p2Info?.isRetryableDisconnect == true)
+
+        vm.stopSharingSession().join()
+    }
 }

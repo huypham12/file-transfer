@@ -6,6 +6,7 @@ import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.SecurityAuditLog
 import com.filetransfer.app.domain.model.DeviceProfile
+import com.filetransfer.app.domain.model.OutgoingFileSource
 import com.filetransfer.app.domain.model.SessionQrPayload
 import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.model.TransferProgress
@@ -17,6 +18,8 @@ import java.io.File
 enum class ReceiverTransferStatus {
     CONNECTING,
     TRANSFERRING,
+    PAUSED,
+    VERIFYING,
     COMPLETED,
     FAILED
 }
@@ -30,7 +33,8 @@ data class ReceiverProgressInfo(
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val status: ReceiverTransferStatus = ReceiverTransferStatus.CONNECTING,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isRetryableDisconnect: Boolean = false
 ) {
     val progressPercent: Float
         get() = if (totalBytes > 0L) {
@@ -46,10 +50,12 @@ data class ReceiverProgressInfo(
  */
 data class SenderSessionUiState(
     val selectedFiles: List<File> = emptyList(),
+    val selectedSources: List<OutgoingFileSource> = emptyList(),
     val totalBytes: Long = 0L,
     val approvalMode: ApprovalMode = ApprovalMode.MANUAL_APPROVAL,
     val selectedTtlSeconds: Long = AppConstants.Timeout.QR_TTL_SECONDS,
     val isPreparingSession: Boolean = false,
+    val preparingStatusText: String? = null,
     val isSharing: Boolean = false,
     val isRelayAvailable: Boolean = true,
     val sessionId: String = "",
@@ -148,7 +154,11 @@ data class TransferUiState(
     val pendingBatchDuplicates: List<ReceivedFileInfo> = emptyList(),
     val showCleanupSuggestionDialog: Boolean = false,
     val cleanableBytes: Long = 0L,
-    val exportFeedbackMessage: String? = null
+    val exportFeedbackMessage: String? = null,
+    val canRetryConnection: Boolean = false,
+    val currentItemIndex: Int = 0,
+    val totalItems: Int = 0,
+    val currentItemName: String? = null
 ) {
     companion object {
         fun fromProgress(

@@ -1,5 +1,6 @@
 package com.filetransfer.app.presentation.ui.sender
 
+import androidx.activity.compose.BackHandler
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,10 +30,13 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +76,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -82,6 +87,7 @@ import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
 import com.filetransfer.app.presentation.ui.components.ManualApprovalDialog
 import com.filetransfer.app.presentation.ui.components.formatFileSize
+import com.filetransfer.app.presentation.ui.theme.SecurityWarningColor
 import com.filetransfer.app.presentation.viewmodel.ReceiverTransferStatus
 import com.filetransfer.app.presentation.viewmodel.SenderViewModel
 import kotlinx.coroutines.launch
@@ -104,6 +110,17 @@ fun QrDisplayScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showStopConfirmDialog by remember { mutableStateOf(false) }
+    val hasActiveOrPausedReceivers = uiState.connectedDevices.any { dev ->
+        val st = uiState.receiverProgressMap[dev.fingerprint]?.status
+        st == ReceiverTransferStatus.TRANSFERRING ||
+            st == ReceiverTransferStatus.CONNECTING ||
+            st == ReceiverTransferStatus.PAUSED ||
+            st == ReceiverTransferStatus.VERIFYING
+    }
+
+    BackHandler(enabled = hasActiveOrPausedReceivers) {
+        showStopConfirmDialog = true
+    }
 
     // Bật hộp thoại phê duyệt thủ công khi có máy nhận xin kết nối
     uiState.pendingApprovalDevice?.let { device ->
@@ -160,7 +177,13 @@ fun QrDisplayScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.title_qr_display)) },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = {
+                        if (hasActiveOrPausedReceivers) {
+                            showStopConfirmDialog = true
+                        } else {
+                            onBackClick()
+                        }
+                    }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back)
@@ -183,8 +206,22 @@ fun QrDisplayScreen(
                         .padding(16.dp)
                 ) {
                     val hasActiveReceivers = uiState.connectedDevices.any { dev ->
+                        val info = uiState.receiverProgressMap[dev.fingerprint]
+                        val st = info?.status
+                        st == ReceiverTransferStatus.TRANSFERRING ||
+                            st == ReceiverTransferStatus.CONNECTING ||
+                            st == ReceiverTransferStatus.PAUSED ||
+                            st == ReceiverTransferStatus.VERIFYING ||
+                            (st == ReceiverTransferStatus.FAILED && info.isRetryableDisconnect)
+                    }
+                    val canPauseOrResume = uiState.connectedDevices.any { dev ->
                         val st = uiState.receiverProgressMap[dev.fingerprint]?.status
-                        st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.CONNECTING
+                        st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.PAUSED
+                    }
+                    val isAllPaused = uiState.connectedDevices.any { dev ->
+                        uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.PAUSED
+                    } && uiState.connectedDevices.none { dev ->
+                        uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.TRANSFERRING
                     }
                     val completedCount = uiState.connectedDevices.count { dev ->
                         uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.COMPLETED
@@ -240,6 +277,59 @@ fun QrDisplayScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    } else if (canPauseOrResume) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.togglePauseResume() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isAllPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (isAllPaused) R.string.sender_resume_all else R.string.sender_pause_all
+                                    ),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { showStopConfirmDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.StopCircle,
+                                    contentDescription = stringResource(R.string.sender_stop_sharing),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.sender_stop_sharing),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     } else {
                         Button(
@@ -363,12 +453,17 @@ fun QrDisplayScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 val hasActive = uiState.connectedDevices.any { dev ->
-                                    val st = uiState.receiverProgressMap[dev.fingerprint]?.status
-                                    st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.CONNECTING
+                                    val info = uiState.receiverProgressMap[dev.fingerprint]
+                                    val st = info?.status
+                                    st == ReceiverTransferStatus.TRANSFERRING ||
+                                        st == ReceiverTransferStatus.CONNECTING ||
+                                        st == ReceiverTransferStatus.PAUSED ||
+                                        st == ReceiverTransferStatus.VERIFYING ||
+                                        (st == ReceiverTransferStatus.FAILED && info.isRetryableDisconnect)
                                 }
                                 Text(
                                     text = if (hasActive) {
-                                        "Không nhận thêm thiết bị mới. Các thiết bị đang nhận vẫn tiếp tục nhận."
+                                        "Không nhận thêm thiết bị mới. Các thiết bị đang nhận vẫn tiếp tục được phục vụ."
                                     } else {
                                         "Không nhận thêm thiết bị mới."
                                     },
@@ -593,8 +688,11 @@ fun QrDisplayScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
+                        val displayFileCount = uiState.qrPayload?.itemCount
+                            ?: uiState.selectedSources.size.takeIf { it > 0 }
+                            ?: uiState.selectedFiles.size
                         Text(
-                            text = "${uiState.selectedFiles.size} tệp (${formatFileSize(uiState.totalBytes)})",
+                            text = "$displayFileCount tệp (${formatFileSize(uiState.totalBytes)})",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.End,
@@ -707,11 +805,13 @@ fun QrDisplayScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val isRetryableFail = status == ReceiverTransferStatus.FAILED && progressInfo?.isRetryableDisconnect == true
                                     Surface(
                                         shape = CircleShape,
-                                        color = when (status) {
-                                            ReceiverTransferStatus.COMPLETED -> Color(0xFFE8F5E9)
-                                            ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.errorContainer
+                                        color = when {
+                                            status == ReceiverTransferStatus.COMPLETED -> Color(0xFFE8F5E9)
+                                            status == ReceiverTransferStatus.PAUSED || isRetryableFail -> SecurityWarningColor.copy(alpha = 0.16f)
+                                            status == ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.errorContainer
                                             else -> MaterialTheme.colorScheme.primaryContainer
                                         },
                                         modifier = Modifier.size(34.dp)
@@ -719,9 +819,10 @@ fun QrDisplayScreen(
                                         Icon(
                                             imageVector = Icons.Default.PhoneAndroid,
                                             contentDescription = null,
-                                            tint = when (status) {
-                                                ReceiverTransferStatus.COMPLETED -> Color(0xFF2E7D32)
-                                                ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.onErrorContainer
+                                            tint = when {
+                                                status == ReceiverTransferStatus.COMPLETED -> Color(0xFF2E7D32)
+                                                status == ReceiverTransferStatus.PAUSED || isRetryableFail -> SecurityWarningColor
+                                                status == ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.onErrorContainer
                                                 else -> MaterialTheme.colorScheme.onPrimaryContainer
                                             },
                                             modifier = Modifier
@@ -763,19 +864,58 @@ fun QrDisplayScreen(
                                                 )
                                             }
                                         }
-                                        ReceiverTransferStatus.FAILED -> {
+                                        ReceiverTransferStatus.PAUSED -> {
+                                            val percent = ((progressInfo?.progressPercent ?: 0f) * 100).toInt()
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(
-                                                    imageVector = Icons.Default.ErrorOutline,
-                                                    contentDescription = "Lỗi",
-                                                    tint = MaterialTheme.colorScheme.error,
+                                                    imageVector = Icons.Default.Pause,
+                                                    contentDescription = null,
+                                                    tint = SecurityWarningColor,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = stringResource(R.string.receiver_status_failed),
+                                                    text = "${stringResource(R.string.receiver_status_paused)} • $percent%",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.error,
+                                                    color = SecurityWarningColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        ReceiverTransferStatus.VERIFYING -> {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.VerifiedUser,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(R.string.receiver_status_verifying),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        ReceiverTransferStatus.FAILED -> {
+                                            val retryableFail = progressInfo?.isRetryableDisconnect == true
+                                            val tint = if (retryableFail) SecurityWarningColor else MaterialTheme.colorScheme.error
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ErrorOutline,
+                                                    contentDescription = "Lỗi",
+                                                    tint = tint,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = stringResource(
+                                                        if (retryableFail) R.string.receiver_status_interrupted else R.string.receiver_status_failed
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tint,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
@@ -815,40 +955,47 @@ fun QrDisplayScreen(
                                     }
                                 }
 
-                                if (progressInfo != null && (status == ReceiverTransferStatus.TRANSFERRING || status == ReceiverTransferStatus.COMPLETED || status == ReceiverTransferStatus.FAILED)) {
+                                if (progressInfo != null && (
+                                        status == ReceiverTransferStatus.TRANSFERRING ||
+                                            status == ReceiverTransferStatus.PAUSED ||
+                                            status == ReceiverTransferStatus.VERIFYING ||
+                                            status == ReceiverTransferStatus.COMPLETED ||
+                                            status == ReceiverTransferStatus.FAILED
+                                        )
+                                ) {
                                     Spacer(modifier = Modifier.height(6.dp))
+                                    val isRetryableFail = status == ReceiverTransferStatus.FAILED && progressInfo.isRetryableDisconnect
                                     LinearProgressIndicator(
                                         progress = {
-                                            if (status == ReceiverTransferStatus.COMPLETED) 1f else progressInfo.progressPercent
+                                            if (status == ReceiverTransferStatus.COMPLETED || status == ReceiverTransferStatus.VERIFYING) 1f
+                                            else progressInfo.progressPercent
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(4.dp)
                                             .clip(RoundedCornerShape(2.dp)),
-                                        color = when (status) {
-                                            ReceiverTransferStatus.COMPLETED -> Color(0xFF2E7D32)
-                                            ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        color = when {
+                                            status == ReceiverTransferStatus.COMPLETED -> Color(0xFF2E7D32)
+                                            status == ReceiverTransferStatus.PAUSED || isRetryableFail -> SecurityWarningColor
+                                            status == ReceiverTransferStatus.FAILED -> MaterialTheme.colorScheme.error
                                             else -> MaterialTheme.colorScheme.primary
                                         }
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
+                                    Text(
+                                        text = "${formatFileSize(progressInfo.bytesTransferred)} / ${formatFileSize(progressInfo.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (status == ReceiverTransferStatus.FAILED && !progressInfo.errorMessage.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "${formatFileSize(progressInfo.bytesTransferred)} / ${formatFileSize(progressInfo.totalBytes)}",
+                                            text = progressInfo.errorMessage,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (isRetryableFail) SecurityWarningColor else MaterialTheme.colorScheme.error,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        if (status == ReceiverTransferStatus.FAILED && !progressInfo.errorMessage.isNullOrBlank()) {
-                                            Text(
-                                                text = progressInfo.errorMessage,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
-                                        }
                                     }
                                 }
                             }

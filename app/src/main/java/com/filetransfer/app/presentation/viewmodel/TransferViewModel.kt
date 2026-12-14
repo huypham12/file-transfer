@@ -54,12 +54,27 @@ class TransferViewModel(
     private var progressJob: Job? = null
     private var pendingManifestRiskDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private var lastEmitTime = 0L
-    private var sessionStartTime = System.currentTimeMillis()
-    private var pausedAccumulatedMs = 0L
-    private var pauseStartTime = 0L
+    internal var nowProvider: () -> Long = { System.currentTimeMillis() }
+    private var timingSessionId: String = ""
+    private var hasStartedByteTransfer: Boolean = false
+    private var activeTransferDurationMs: Long = 0L
+    private var activeSegmentStartMs: Long = 0L
 
     companion object {
         const val THROTTLE_INTERVAL_MS = 100L
+        private val NON_RETRYABLE_ERROR_CODES = setOf(
+            ErrorCode.ERR_INVALID_CREDENTIAL,
+            ErrorCode.ERR_DEVICE_REJECTED,
+            ErrorCode.ERR_SESSION_EXPIRED,
+            ErrorCode.ERR_SESSION_FULL,
+            ErrorCode.ERR_SESSION_REVOKED,
+            ErrorCode.ERR_PROTOCOL_VERSION_MISMATCH,
+            ErrorCode.ERR_INSUFFICIENT_STORAGE,
+            ErrorCode.ERR_CHECKSUM_MISMATCH,
+            ErrorCode.ERR_CRYPTO_TAMPERED,
+            ErrorCode.ERR_MANIFEST_MISMATCH,
+            ErrorCode.ERR_BIOMETRIC_FAILED
+        )
     }
 
     /**
@@ -157,9 +172,7 @@ class TransferViewModel(
     ) {
         pendingManifestRiskDeferred?.complete(false)
         pendingManifestRiskDeferred = null
-        sessionStartTime = System.currentTimeMillis()
-        pausedAccumulatedMs = 0L
-        pauseStartTime = 0L
+        resetTransferStopwatch(sessionId)
         lastEmitTime = 0L
         _uiState.update {
             it.copy(
@@ -178,7 +191,11 @@ class TransferViewModel(
                 pendingRiskyManifestFiles = emptyList(),
                 isWaitingManifestRiskConfirm = false,
                 errorMessage = null,
-                errorCode = null
+                errorCode = null,
+                canRetryConnection = false,
+                currentItemIndex = 0,
+                totalItems = 0,
+                currentItemName = null
             )
         }
     }
@@ -234,15 +251,24 @@ class TransferViewModel(
         sessionId: String,
         fileName: String = ""
     ): TransferProgressCallback {
-        sessionStartTime = System.currentTimeMillis()
+        if (timingSessionId != sessionId) {
+            resetTransferStopwatch(sessionId)
+        }
         lastEmitTime = 0L
 
         return object : TransferProgressCallback {
             override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
-                val now = System.currentTimeMillis()
+                val now = nowProvider()
+                if (!hasStartedByteTransfer && bytesTransferred > 0L) {
+                    hasStartedByteTransfer = true
+                    activeSegmentStartMs = now
+                } else if (hasStartedByteTransfer && activeSegmentStartMs == 0L) {
+                    activeSegmentStartMs = now
+                }
+
                 if ((now - lastEmitTime) >= THROTTLE_INTERVAL_MS || (totalBytes > 0L && bytesTransferred >= totalBytes)) {
                     lastEmitTime = now
-                    val elapsedSec = (now - sessionStartTime) / 1000.0
+                    val elapsedSec = currentActiveTransferMs(now) / 1000.0
                     val speed = if (speedBytesPerSec > 0L) {
                         speedBytesPerSec
                     } else if (elapsedSec > 0 && bytesTransferred > 0) {
@@ -269,32 +295,54 @@ class TransferViewModel(
                             progressPercent = progressPercent,
                             speedBytesPerSec = speed,
                             state = TransferEngineState.TRANSFERRING,
-                            etaSeconds = eta
+                            etaSeconds = eta,
+                            canRetryConnection = false
                         )
                     }
                 }
             }
 
-            override fun onStateChanged(newState: TransferEngineState) {
-                if (newState == TransferEngineState.PAUSED && pauseStartTime == 0L) {
-                    pauseStartTime = System.currentTimeMillis()
-                } else if (newState == TransferEngineState.TRANSFERRING && pauseStartTime > 0L) {
-                    pausedAccumulatedMs += (System.currentTimeMillis() - pauseStartTime)
-                    pauseStartTime = 0L
+            override fun onItemProgress(itemIndex: Int, totalItems: Int, itemName: String) {
+                _uiState.update { current ->
+                    current.copy(
+                        currentItemIndex = itemIndex,
+                        totalItems = totalItems,
+                        currentItemName = itemName
+                    )
                 }
+            }
+
+            override fun onStateChanged(newState: TransferEngineState) {
+                val now = nowProvider()
+                if (newState == TransferEngineState.TRANSFERRING) {
+                    if (hasStartedByteTransfer && activeSegmentStartMs == 0L) {
+                        activeSegmentStartMs = now
+                    }
+                } else {
+                    pauseTransferStopwatch(now)
+                }
+                val clearSpeed = newState == TransferEngineState.PAUSED ||
+                    newState == TransferEngineState.RECONNECTING ||
+                    newState == TransferEngineState.VERIFYING ||
+                    newState == TransferEngineState.FAILED ||
+                    newState == TransferEngineState.CANCELLED ||
+                    newState == TransferEngineState.WAITING_APPROVAL
                 _uiState.update { current ->
                     current.copy(
                         sessionId = sessionId,
                         fileName = fileName.ifBlank { current.fileName },
                         state = newState,
+                        speedBytesPerSec = if (clearSpeed) 0L else current.speedBytesPerSec,
                         channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
                         errorMessage = if (newState != TransferEngineState.FAILED) null else current.errorMessage,
-                        errorCode = if (newState != TransferEngineState.FAILED) null else current.errorCode
+                        errorCode = if (newState != TransferEngineState.FAILED) null else current.errorCode,
+                        canRetryConnection = if (newState != TransferEngineState.FAILED) false else current.canRetryConnection
                     )
                 }
             }
 
             override fun onCompleted(transferId: String, finalSha256: String) {
+                pauseTransferStopwatch(nowProvider())
                 val safeTotal = _uiState.value.totalBytes
                 val (activeSec, avgSpeed, durationFormatted) = calculateCompletionMetrics(safeTotal)
                 _uiState.update { current ->
@@ -303,51 +351,79 @@ class TransferViewModel(
                         fileName = fileName.ifBlank { current.fileName },
                         transferredBytes = current.totalBytes,
                         progressPercent = 1f,
+                        speedBytesPerSec = 0L,
                         state = TransferEngineState.COMPLETED,
                         pendingRiskyManifestFiles = emptyList(),
                         isWaitingManifestRiskConfirm = false,
                         durationText = durationFormatted,
                         activeDurationSeconds = activeSec,
-                        averageSpeedBytesPerSec = avgSpeed
+                        averageSpeedBytesPerSec = avgSpeed,
+                        canRetryConnection = false,
+                        currentItemIndex = 0,
+                        totalItems = 0,
+                        currentItemName = null
                     )
                 }
             }
 
             override fun onError(errorCode: String, message: String) {
-                val friendlyMessage = when (errorCode) {
-                    ErrorCode.ERR_DEVICE_REJECTED ->
-                        "Người gửi đã từ chối yêu cầu nhận tệp."
-                    ErrorCode.ERR_SESSION_REVOKED ->
-                        "Người gửi đã thu hồi quyền truy cập phiên chia sẻ này."
-                    ErrorCode.ERR_SESSION_EXPIRED ->
-                        "Mã nhận tệp đã hết hạn. Nhờ người gửi tạo mã mới."
-                    ErrorCode.ERR_SESSION_FULL ->
-                        "Đã đạt giới hạn thiết bị nhận của phiên chia sẻ."
-                    ErrorCode.ERR_RELAY_UNAVAILABLE ->
-                        "Mất kết nối với máy chủ chuyển tiếp Relay."
-                    ErrorCode.ERR_RELAY_CHANNEL_BUSY ->
-                        "Đang có thiết bị khác nhận qua Relay. Chờ thiết bị đó hoàn tất hoặc kết nối cùng Wi-Fi."
-                    else -> when {
-                        message.contains("CMD_CANCEL", ignoreCase = true) ||
-                            message.contains("yêu cầu CANCEL", ignoreCase = true) ||
-                            message.contains("CANCELED", ignoreCase = true) ->
-                            "Người gửi đã chủ động dừng phiên truyền này."
-                        else -> message
-                    }
-                }
+                pauseTransferStopwatch(nowProvider())
+                val isCancelSignal = message.contains("CMD_CANCEL", ignoreCase = true) ||
+                    message.contains("yêu cầu CANCEL", ignoreCase = true) ||
+                    message.contains("CANCELED", ignoreCase = true)
+                val retryable = errorCode !in NON_RETRYABLE_ERROR_CODES && !isCancelSignal
                 _uiState.update { current ->
                     val retrying = current.state == TransferEngineState.RECONNECTING &&
                         errorCode == ErrorCode.ERR_RELAY_UNAVAILABLE
+                    val friendlyMessage = when (errorCode) {
+                        ErrorCode.ERR_DEVICE_REJECTED ->
+                            "Người gửi đã từ chối yêu cầu nhận tệp."
+                        ErrorCode.ERR_SESSION_REVOKED ->
+                            "Người gửi đã thu hồi quyền truy cập phiên chia sẻ này."
+                        ErrorCode.ERR_SESSION_EXPIRED ->
+                            "Mã nhận tệp đã hết hạn. Nhờ người gửi tạo mã mới."
+                        ErrorCode.ERR_SESSION_FULL ->
+                            "Đã đạt giới hạn thiết bị nhận của phiên chia sẻ."
+                        ErrorCode.ERR_RELAY_UNAVAILABLE -> if (retrying && message.isNotBlank()) {
+                            message
+                        } else {
+                            "Mất kết nối với máy chủ chuyển tiếp Relay. Kiểm tra mạng và đảm bảo máy gửi vẫn mở chia sẻ, rồi bấm «Tiếp tục nhận»."
+                        }
+                        ErrorCode.ERR_RELAY_CHANNEL_BUSY ->
+                            "Đang có thiết bị khác nhận qua Relay. Chờ thiết bị đó hoàn tất hoặc kết nối cùng Wi-Fi."
+                        else -> when {
+                            isCancelSignal -> "Người gửi đã chủ động dừng phiên truyền này."
+                            errorCode == ErrorCode.ERR_SYSTEM_EXCEPTION && message.contains("Wi-Fi", ignoreCase = true) ->
+                                "Kết nối Wi-Fi nội bộ bị ngắt trước khi hoàn tất. Kiểm tra hai thiết bị dùng chung Wi-Fi và máy gửi vẫn mở chia sẻ, rồi bấm «Tiếp tục nhận»."
+                            else -> message
+                        }
+                    }
                     current.copy(
                         sessionId = sessionId,
                         state = if (retrying) TransferEngineState.RECONNECTING else TransferEngineState.FAILED,
+                        speedBytesPerSec = 0L,
                         pendingRiskyManifestFiles = emptyList(),
                         isWaitingManifestRiskConfirm = false,
                         errorCode = errorCode,
-                        errorMessage = friendlyMessage
+                        errorMessage = friendlyMessage,
+                        canRetryConnection = !retrying && retryable
                     )
                 }
             }
+        }
+    }
+
+    fun reportRetryUnavailable(errorCode: String, message: String) {
+        pauseTransferStopwatch(nowProvider())
+        val retryable = errorCode !in NON_RETRYABLE_ERROR_CODES
+        _uiState.update { current ->
+            current.copy(
+                state = TransferEngineState.FAILED,
+                errorCode = errorCode,
+                errorMessage = message,
+                speedBytesPerSec = 0L,
+                canRetryConnection = retryable
+            )
         }
     }
 
@@ -400,13 +476,28 @@ class TransferViewModel(
         }
     }
 
-    private fun calculateCompletionMetrics(currentTotalBytes: Long): Triple<Double, Long, String> {
-        val now = System.currentTimeMillis()
-        var accumulated = pausedAccumulatedMs
-        if (pauseStartTime > 0L) {
-            accumulated += (now - pauseStartTime)
+    private fun resetTransferStopwatch(sessionId: String = "") {
+        timingSessionId = sessionId
+        hasStartedByteTransfer = false
+        activeTransferDurationMs = 0L
+        activeSegmentStartMs = 0L
+    }
+
+    private fun pauseTransferStopwatch(now: Long = nowProvider()) {
+        if (activeSegmentStartMs > 0L) {
+            activeTransferDurationMs += (now - activeSegmentStartMs).coerceAtLeast(0L)
+            activeSegmentStartMs = 0L
         }
-        val totalActiveMs = (now - sessionStartTime - accumulated).coerceAtLeast(100L)
+    }
+
+    private fun currentActiveTransferMs(now: Long = nowProvider()): Long {
+        val ongoing = if (activeSegmentStartMs > 0L) (now - activeSegmentStartMs).coerceAtLeast(0L) else 0L
+        return activeTransferDurationMs + ongoing
+    }
+
+    private fun calculateCompletionMetrics(currentTotalBytes: Long): Triple<Double, Long, String> {
+        pauseTransferStopwatch(nowProvider())
+        val totalActiveMs = activeTransferDurationMs.coerceAtLeast(100L)
         val activeSec = totalActiveMs / 1000.0
         val avgSpeed = if (activeSec > 0 && currentTotalBytes > 0) {
             (currentTotalBytes / activeSec).toLong()
@@ -431,17 +522,21 @@ class TransferViewModel(
         onCompleted: (() -> Unit)? = null
     ) {
         progressJob?.cancel()
-        sessionStartTime = System.currentTimeMillis()
+        resetTransferStopwatch("")
         lastEmitTime = 0L
 
         progressJob = scope.launch {
             progressFlow.collect { progress ->
-                val now = System.currentTimeMillis()
+                val now = nowProvider()
+                if (!hasStartedByteTransfer && progress.bytesTransferred > 0L) {
+                    hasStartedByteTransfer = true
+                    activeSegmentStartMs = now
+                }
                 val isTerminal = progress.isCompleted || progress.isFailed || progress.state == TransferEngineState.CANCELLED
 
                 if (isTerminal || (now - lastEmitTime) >= THROTTLE_INTERVAL_MS) {
                     lastEmitTime = now
-                    val elapsedSec = (now - sessionStartTime) / 1000.0
+                    val elapsedSec = currentActiveTransferMs(now) / 1000.0
                     val speed = if (elapsedSec > 0 && progress.bytesTransferred > 0) {
                         (progress.bytesTransferred / elapsedSec).toLong()
                     } else {
@@ -860,13 +955,18 @@ class TransferViewModel(
     }
 
     fun pauseTransfer(sessionId: String): Job {
-        _uiState.update { it.copy(state = TransferEngineState.PAUSED) }
+        pauseTransferStopwatch(nowProvider())
+        _uiState.update { it.copy(state = TransferEngineState.PAUSED, speedBytesPerSec = 0L) }
         return scope.launch {
             controlSessionUseCase(sessionId, SessionCmd.PAUSE).collect {}
         }
     }
 
     fun resumeTransfer(sessionId: String): Job {
+        val now = nowProvider()
+        if (hasStartedByteTransfer && activeSegmentStartMs == 0L) {
+            activeSegmentStartMs = now
+        }
         _uiState.update { it.copy(state = TransferEngineState.TRANSFERRING) }
         return scope.launch {
             controlSessionUseCase(sessionId, SessionCmd.RESUME).collect {}
@@ -876,9 +976,11 @@ class TransferViewModel(
     fun cancelTransfer(sessionId: String): Job {
         pendingManifestRiskDeferred?.complete(false)
         pendingManifestRiskDeferred = null
+        pauseTransferStopwatch(nowProvider())
         _uiState.update {
             it.copy(
                 state = TransferEngineState.CANCELLED,
+                speedBytesPerSec = 0L,
                 pendingRiskyManifestFiles = emptyList(),
                 isWaitingManifestRiskConfirm = false
             )

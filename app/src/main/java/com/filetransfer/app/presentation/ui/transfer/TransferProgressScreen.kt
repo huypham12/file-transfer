@@ -1,5 +1,6 @@
 package com.filetransfer.app.presentation.ui.transfer
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -105,6 +107,7 @@ fun TransferProgressScreen(
     onBackClick: () -> Unit,
     onReturnHome: () -> Unit = onBackClick,
     onOpenVault: ((Boolean) -> Unit)? = null,
+    onRetryConnection: (() -> Unit)? = null,
     vaultCount: Int = 0,
     vaultSessionFiles: List<VaultFileSummary> = emptyList()
 ) {
@@ -113,6 +116,17 @@ fun TransferProgressScreen(
     var showCancelDialog by remember { mutableStateOf(false) }
     var biometricFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var exportFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    val hasActiveTransferFlow = uiState.state == TransferEngineState.WAITING_APPROVAL ||
+        uiState.state == TransferEngineState.CONNECTING ||
+        uiState.state == TransferEngineState.HANDSHAKING ||
+        uiState.state == TransferEngineState.TRANSFERRING ||
+        uiState.state == TransferEngineState.PAUSED ||
+        uiState.state == TransferEngineState.RECONNECTING ||
+        uiState.state == TransferEngineState.VERIFYING
+
+    BackHandler(enabled = hasActiveTransferFlow) {
+        showCancelDialog = true
+    }
 
     LaunchedEffect(vaultSessionFiles, uiState.state) {
         viewModel.syncVaultAndDiskState(context, vaultSessionFiles)
@@ -231,7 +245,13 @@ fun TransferProgressScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.title_transfer_progress)) },
                 navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+                    IconButton(onClick = {
+                        if (hasActiveTransferFlow) {
+                            showCancelDialog = true
+                        } else {
+                            onBackClick()
+                        }
+                    }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back)
@@ -288,6 +308,21 @@ fun TransferProgressScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                 }
+
+                if (uiState.state != TransferEngineState.COMPLETED &&
+                    uiState.totalItems > 1 &&
+                    !uiState.currentItemName.isNullOrBlank()
+                ) {
+                    Text(
+                        text = "Đang nhận tệp ${uiState.currentItemIndex}/${uiState.totalItems}: ${uiState.currentItemName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
 
             // Phần 2: Đồng hồ tròn biểu thị % tiến trình & tốc độ
@@ -301,20 +336,25 @@ fun TransferProgressScreen(
                     progress = { uiState.progressPercent },
                     modifier = Modifier.fillMaxSize(),
                     strokeWidth = 14.dp,
-                    color = when (uiState.state) {
-                        TransferEngineState.COMPLETED -> LanBadgeColor
-                        TransferEngineState.PAUSED -> SecurityWarningColor
-                        TransferEngineState.FAILED -> MaterialTheme.colorScheme.error
+                    color = when {
+                        uiState.state == TransferEngineState.COMPLETED -> LanBadgeColor
+                        uiState.state == TransferEngineState.PAUSED ||
+                            uiState.state == TransferEngineState.RECONNECTING ||
+                            (uiState.state == TransferEngineState.FAILED && uiState.canRetryConnection) -> SecurityWarningColor
+                        uiState.state == TransferEngineState.FAILED -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.primary
                     },
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
                     when (uiState.state) {
                         TransferEngineState.WAITING_APPROVAL -> {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(56.dp),
+                                modifier = Modifier.size(52.dp),
                                 color = MaterialTheme.colorScheme.primary,
                                 strokeWidth = 4.dp
                             )
@@ -325,6 +365,66 @@ fun TransferProgressScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                                 textAlign = TextAlign.Center
+                            )
+                        }
+                        TransferEngineState.RECONNECTING -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.dp),
+                                color = SecurityWarningColor,
+                                strokeWidth = 3.dp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "${(uiState.progressPercent * 100).toInt()}%",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = stringResource(R.string.transfer_status_reconnecting),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SecurityWarningColor,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        TransferEngineState.VERIFYING -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(44.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 4.dp
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "100%",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = stringResource(R.string.transfer_status_verifying_detail),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        TransferEngineState.PAUSED -> {
+                            Icon(
+                                imageVector = Icons.Default.Pause,
+                                contentDescription = null,
+                                tint = SecurityWarningColor,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${(uiState.progressPercent * 100).toInt()}%",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = stringResource(R.string.receiver_status_paused),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SecurityWarningColor
                             )
                         }
                         TransferEngineState.COMPLETED -> {
@@ -352,19 +452,42 @@ fun TransferProgressScreen(
                             }
                         }
                         TransferEngineState.FAILED -> {
-                            Icon(
-                                imageVector = Icons.Default.Error,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Không nhận được tệp",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                            if (uiState.canRetryConnection) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = SecurityWarningColor,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "${(uiState.progressPercent * 100).toInt()}%",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.transfer_interrupted_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SecurityWarningColor,
+                                    textAlign = TextAlign.Center
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Error,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(56.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Không nhận được tệp",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                         TransferEngineState.CANCELLED -> {
                             Icon(
@@ -437,19 +560,24 @@ fun TransferProgressScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = formatTransferState(uiState.state),
+                            text = formatTransferState(uiState.state, uiState.canRetryConnection),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold,
-                            color = when (uiState.state) {
-                                TransferEngineState.COMPLETED -> LanBadgeColor
-                                TransferEngineState.PAUSED -> SecurityWarningColor
-                                TransferEngineState.FAILED -> MaterialTheme.colorScheme.error
+                            color = when {
+                                uiState.state == TransferEngineState.COMPLETED -> LanBadgeColor
+                                uiState.state == TransferEngineState.PAUSED ||
+                                    uiState.state == TransferEngineState.RECONNECTING ||
+                                    (uiState.state == TransferEngineState.FAILED && uiState.canRetryConnection) -> SecurityWarningColor
+                                uiState.state == TransferEngineState.FAILED -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.primary
                             }
                         )
                     }
 
-                    if (uiState.state == TransferEngineState.TRANSFERRING || uiState.state == TransferEngineState.PAUSED) {
+                    if (uiState.state == TransferEngineState.TRANSFERRING ||
+                        uiState.state == TransferEngineState.PAUSED ||
+                        uiState.state == TransferEngineState.RECONNECTING
+                    ) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -461,7 +589,11 @@ fun TransferProgressScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = formatEta(uiState.etaSeconds),
+                                text = when (uiState.state) {
+                                    TransferEngineState.PAUSED -> "Đã tạm dừng"
+                                    TransferEngineState.RECONNECTING -> "Đang chờ kết nối..."
+                                    else -> formatEta(uiState.etaSeconds)
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -528,19 +660,49 @@ fun TransferProgressScreen(
                     }
 
                     if (!uiState.errorMessage.isNullOrBlank() || !uiState.errorCode.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val rawMsg = uiState.errorMessage?.trim().orEmpty()
+                        val isTechnicalRawMsg = rawMsg.isBlank() ||
+                            rawMsg.startsWith("0x", ignoreCase = true) ||
+                            rawMsg.startsWith("ERR_", ignoreCase = true)
                         val localizedError = when {
+                            !isTechnicalRawMsg -> rawMsg
                             uiState.errorCode == null || uiState.errorCode == ErrorCode.ERR_SYSTEM_EXCEPTION ->
-                                uiState.errorMessage?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.err_unknown)
+                                rawMsg.ifBlank { stringResource(R.string.err_unknown) }
                             else ->
-                                UiErrorMapper.getLocalizedMessageFromCode(context, uiState.errorCode!!, uiState.errorMessage ?: "")
+                                UiErrorMapper.getLocalizedMessageFromCode(context, uiState.errorCode!!, rawMsg)
                         }
-                        Text(
-                            text = localizedError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        val isRetryableFail = uiState.state == TransferEngineState.FAILED && uiState.canRetryConnection
+                        if (isRetryableFail) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SecurityWarningColor.copy(alpha = 0.14f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Đã lưu an toàn ${formatFileSize(uiState.transferredBytes)}. Không mất dữ liệu đã tải.",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SecurityWarningColor
+                                    )
+                                    Text(
+                                        text = localizedError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = localizedError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (uiState.state == TransferEngineState.RECONNECTING) SecurityWarningColor else MaterialTheme.colorScheme.error
+                            )
+                        }
                         if (uiState.errorCode != null && uiState.errorCode != localizedError) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -1243,7 +1405,10 @@ fun TransferProgressScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (uiState.state) {
-                    TransferEngineState.WAITING_APPROVAL -> {
+                    TransferEngineState.WAITING_APPROVAL,
+                    TransferEngineState.CONNECTING,
+                    TransferEngineState.HANDSHAKING,
+                    TransferEngineState.RECONNECTING -> {
                         OutlinedButton(
                             onClick = { showCancelDialog = true },
                             modifier = Modifier.fillMaxWidth()
@@ -1253,7 +1418,7 @@ fun TransferProgressScreen(
                             Text(stringResource(R.string.btn_confirm_cancel))
                         }
                     }
-                    TransferEngineState.TRANSFERRING, TransferEngineState.HANDSHAKING -> {
+                    TransferEngineState.TRANSFERRING -> {
                         OutlinedButton(
                             onClick = { viewModel.pauseSession(sessionId) },
                             modifier = Modifier.weight(1f)
@@ -1275,6 +1440,32 @@ fun TransferProgressScreen(
                             Text(stringResource(R.string.btn_confirm_cancel))
                         }
                     }
+                    TransferEngineState.VERIFYING -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Đang xác thực toàn vẹn tệp, vui lòng chờ...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                     TransferEngineState.PAUSED -> {
                         Button(
                             onClick = { viewModel.resumeSession(sessionId) },
@@ -1294,11 +1485,28 @@ fun TransferProgressScreen(
                         }
                     }
                     else -> {
-                        Button(
-                            onClick = onReturnHome,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.btn_return_home))
+                        if (uiState.state == TransferEngineState.FAILED && uiState.canRetryConnection && onRetryConnection != null) {
+                            OutlinedButton(
+                                onClick = onReturnHome,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.btn_return_home))
+                            }
+                            Button(
+                                onClick = onRetryConnection,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Tiếp tục nhận")
+                            }
+                        } else {
+                            Button(
+                                onClick = onReturnHome,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.btn_return_home))
+                            }
                         }
                     }
                 }
@@ -1319,7 +1527,7 @@ fun formatSpeed(speedBytesPerSec: Long): String {
 }
 
 @Composable
-fun formatTransferState(state: TransferEngineState): String {
+fun formatTransferState(state: TransferEngineState, canRetryConnection: Boolean = false): String {
     return when (state) {
         TransferEngineState.IDLE -> "Sẵn sàng"
         TransferEngineState.CONNECTING -> "Đang thiết lập kết nối…"
@@ -1328,9 +1536,9 @@ fun formatTransferState(state: TransferEngineState): String {
         TransferEngineState.HANDSHAKING -> "Đang thiết lập kết nối…"
         TransferEngineState.TRANSFERRING -> "Đang nhận tệp…"
         TransferEngineState.PAUSED -> "Đã tạm dừng"
-        TransferEngineState.VERIFYING -> "Đang kiểm tra tệp…"
+        TransferEngineState.VERIFYING -> "Đang kiểm tra toàn vẹn…"
         TransferEngineState.COMPLETED -> "Đã nhận xong"
-        TransferEngineState.FAILED -> "Không nhận được tệp"
+        TransferEngineState.FAILED -> if (canRetryConnection) "Tạm gián đoạn kết nối" else "Không nhận được tệp"
         TransferEngineState.CANCELLED -> "Đã hủy"
     }
 }

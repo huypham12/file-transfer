@@ -237,4 +237,92 @@ class TransferViewModelTest {
 
         tempDir.deleteRecursively()
     }
+
+    @Test
+    fun testCanRetryConnection_trueForNetworkError_falseForSecurityOrCancel() {
+        val cb = viewModel.createTransferCallback("sess_retry", "video_4gb.mp4")
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_UNAVAILABLE, "Mất mạng")
+        assertTrue("Lỗi mạng Relay phải cho phép hiển thị nút Tiếp tục nhận", viewModel.uiState.value.canRetryConnection)
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_DEVICE_REJECTED, "Bị từ chối")
+        assertFalse("Bị người gửi từ chối không được phép retry", viewModel.uiState.value.canRetryConnection)
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_SYSTEM_EXCEPTION, "Mất Wi-Fi")
+        assertTrue("Mất kết nối Wi-Fi cục bộ phải cho phép retry", viewModel.uiState.value.canRetryConnection)
+
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_SYSTEM_EXCEPTION, "Phía gửi yêu cầu CMD_CANCEL")
+        assertFalse("Bị hủy phiên không được phép retry", viewModel.uiState.value.canRetryConnection)
+    }
+
+    @Test
+    fun testTransferStopwatch_startsOnFirstByteAndExcludesWaitPauseReconnectVerify() {
+        var fakeClock = 1_000L
+        viewModel.nowProvider = { fakeClock }
+
+        viewModel.initTransferSession(
+            sessionId = "sess_timing",
+            fileName = "video_4gb.mp4",
+            totalBytes = 10_000L,
+            peerDeviceModel = "Pixel 9",
+            channel = TransferChannel.DIRECT_LAN
+        )
+        val cb = viewModel.createTransferCallback("sess_timing", "video_4gb.mp4")
+
+        // 25s chờ bắt tay + chờ duyệt + đọc cảnh báo -> KHÔNG được tính vào thời gian truyền
+        fakeClock = 21_000L
+        cb.onStateChanged(TransferEngineState.WAITING_APPROVAL)
+        fakeClock = 26_000L
+        cb.onStateChanged(TransferEngineState.TRANSFERRING)
+
+        // Byte đầu tiên bắt đầu chạy ở t = 26_000ms
+        cb.onProgress(1_000L, 10_000L, 1_000L)
+        fakeClock = 31_000L // +5s truyền thực tế
+        cb.onProgress(6_000L, 10_000L, 1_000L)
+
+        // Tạm dừng 10s -> KHÔNG tính và tốc độ phải về 0
+        cb.onStateChanged(TransferEngineState.PAUSED)
+        assertEquals(0L, viewModel.uiState.value.speedBytesPerSec)
+        fakeClock = 41_000L
+        cb.onStateChanged(TransferEngineState.TRANSFERRING)
+
+        // Truyền thêm 2s rồi mất mạng 15s
+        fakeClock = 43_000L
+        cb.onError(com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_UNAVAILABLE, "Mất kết nối")
+        fakeClock = 58_000L
+
+        // Bấm Tiếp tục nhận cùng sessionId -> giữ lại 7s tích lũy, chạy thêm 3s cuối
+        val retryCb = viewModel.createTransferCallback("sess_timing", "video_4gb.mp4")
+        retryCb.onProgress(8_000L, 10_000L, 1_000L)
+        fakeClock = 61_000L // +3s truyền thực tế (tổng 5 + 2 + 3 = 10s)
+        retryCb.onProgress(10_000L, 10_000L, 1_000L)
+
+        // Kiểm tra SHA-256 mất 8s -> KHÔNG tính vào thời gian truyền và tốc độ về 0
+        retryCb.onStateChanged(TransferEngineState.VERIFYING)
+        assertEquals(0L, viewModel.uiState.value.speedBytesPerSec)
+        fakeClock = 69_000L
+        retryCb.onCompleted("sess_timing", "hash_ok")
+
+        val state = viewModel.uiState.value
+        assertEquals(10.0, state.activeDurationSeconds, 0.01)
+        assertEquals("10 giây", state.durationText)
+        assertEquals(1_000L, state.averageSpeedBytesPerSec)
+    }
+
+    @Test
+    fun testOnItemProgressAndReportRetryUnavailable_updateUiState() {
+        val cb = viewModel.createTransferCallback("sess_batch_ui", "3 tệp tin")
+        cb.onItemProgress(2, 3, "img_02.jpg")
+        assertEquals(2, viewModel.uiState.value.currentItemIndex)
+        assertEquals(3, viewModel.uiState.value.totalItems)
+        assertEquals("img_02.jpg", viewModel.uiState.value.currentItemName)
+
+        viewModel.reportRetryUnavailable(
+            com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED,
+            "Mã chia sẻ đã hết hạn"
+        )
+        assertEquals(TransferEngineState.FAILED, viewModel.uiState.value.state)
+        assertFalse(viewModel.uiState.value.canRetryConnection)
+        assertEquals("Mã chia sẻ đã hết hạn", viewModel.uiState.value.errorMessage)
+    }
 }

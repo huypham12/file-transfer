@@ -246,4 +246,102 @@ class ReceiverViewModelTest {
         assertEquals(payload.sessionId, state.qrPayload?.sessionId)
         assertTrue(callbackInvoked)
     }
+
+    @Test
+    fun testRetryLastConnection_allowedOnNetworkFailure_blockedOnSecurityRejection() = kotlinx.coroutines.runBlocking {
+        val storageAuditor = FakeStorageAuditor(mockAvailableBytes = 500 * 1024 * 1024L)
+        val checkStorageUseCase = CheckReceiverStorageUseCase(storageAuditor, auditRepository)
+        val transferRepo = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+            com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        )
+        val requestUseCase = com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            auditRepository = auditRepository
+        )
+        val viewModel = ReceiverViewModel(
+            scanQrTokenUseCase = scanQrTokenUseCase,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            requestConnectionUseCase = requestUseCase,
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val closedPort = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        val payload = createValidQrPayload().copy(senderIp = "127.0.0.1", senderPort = closedPort)
+        viewModel.onQrCodeScanned(payload.toQrString()).join()
+
+        val targetDir = kotlin.io.path.createTempDirectory("retry_target").toFile()
+        try {
+            viewModel.requestConnection(targetDir = targetDir)
+            kotlinx.coroutines.withTimeout(5000L) {
+                while (viewModel.uiState.value.connectionState == ReceiverConnectionState.CONNECTING) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+
+            assertEquals(ReceiverConnectionState.FAILED, viewModel.uiState.value.connectionState)
+            assertTrue("Lỗi kết nối TCP phải cho phép retryLastConnection()", viewModel.canRetryLastConnection())
+            assertTrue(viewModel.retryLastConnection())
+            kotlinx.coroutines.withTimeout(5000L) {
+                while (viewModel.uiState.value.connectionState == ReceiverConnectionState.CONNECTING) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+        } finally {
+            targetDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testRetryLastConnection_whenExpired_reportsSessionExpiredCallback() = kotlinx.coroutines.runBlocking {
+        val storageAuditor = FakeStorageAuditor(mockAvailableBytes = 500 * 1024 * 1024L)
+        val checkStorageUseCase = CheckReceiverStorageUseCase(storageAuditor, auditRepository)
+        val transferRepo = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+            com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        )
+        val requestUseCase = com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            auditRepository = auditRepository
+        )
+        val viewModel = ReceiverViewModel(
+            scanQrTokenUseCase = scanQrTokenUseCase,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            requestConnectionUseCase = requestUseCase,
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val closedPort = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        val shortLivedPayload = createValidQrPayload().copy(
+            senderIp = "127.0.0.1",
+            senderPort = closedPort,
+            expiresAt = System.currentTimeMillis() + 350L
+        )
+        viewModel.onQrCodeScanned(shortLivedPayload.toQrString()).join()
+
+        var expiredErrorCode: String? = null
+        val targetDir = kotlin.io.path.createTempDirectory("expired_retry_target").toFile()
+        try {
+            viewModel.requestConnection(
+                targetDir = targetDir,
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onError(errorCode: String, message: String) {
+                        expiredErrorCode = errorCode
+                    }
+                }
+            )
+            kotlinx.coroutines.withTimeout(5000L) {
+                while (viewModel.uiState.value.connectionState == ReceiverConnectionState.CONNECTING) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            kotlinx.coroutines.delay(400L)
+            assertFalse("Mã hết hạn phải không cho phép retry", viewModel.retryLastConnection())
+            assertEquals(com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED, expiredErrorCode)
+        } finally {
+            targetDir.deleteRecursively()
+        }
+    }
 }

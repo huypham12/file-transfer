@@ -3,10 +3,13 @@ package com.filetransfer.app.presentation.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.filetransfer.app.R
+import com.filetransfer.app.core.transfer.TransferEngineState
+import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
 import com.filetransfer.app.domain.model.DeviceProfile
 import com.filetransfer.app.domain.model.DomainError
+import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.SessionQrPayload
 import com.filetransfer.app.domain.usecase.device.GetDeviceIdentityUseCase
 import com.filetransfer.app.domain.usecase.transfer.CheckReceiverStorageUseCase
@@ -40,6 +43,31 @@ class ReceiverViewModel(
 
     private val _uiState = MutableStateFlow(ReceiverUiState())
     val uiState: StateFlow<ReceiverUiState> = _uiState.asStateFlow()
+
+    private data class ConnectionRequestParams(
+        val targetDir: File,
+        val callback: TransferProgressCallback?,
+        val onManifestRiskCheck: (suspend (List<String>) -> Boolean)?,
+        val onConnected: ((File) -> Unit)?,
+        val tempDir: File?
+    )
+
+    private var lastConnectionParams: ConnectionRequestParams? = null
+    @Volatile
+    private var canRetryLast: Boolean = false
+
+    private val nonRetryableCodes = setOf(
+        ErrorCode.ERR_INVALID_CREDENTIAL,
+        ErrorCode.ERR_DEVICE_REJECTED,
+        ErrorCode.ERR_SESSION_EXPIRED,
+        ErrorCode.ERR_SESSION_FULL,
+        ErrorCode.ERR_SESSION_REVOKED,
+        ErrorCode.ERR_PROTOCOL_VERSION_MISMATCH,
+        ErrorCode.ERR_INSUFFICIENT_STORAGE,
+        ErrorCode.ERR_CHECKSUM_MISMATCH,
+        ErrorCode.ERR_CRYPTO_TAMPERED,
+        ErrorCode.ERR_MANIFEST_MISMATCH
+    )
 
     /**
      * Xử lý chuỗi văn bản mã QR quét được từ CameraX Scanner.
@@ -148,7 +176,7 @@ class ReceiverViewModel(
      */
     fun requestConnection(
         targetDir: File,
-        callback: com.filetransfer.app.core.transfer.TransferProgressCallback? = null,
+        callback: TransferProgressCallback? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         onConnected: ((File) -> Unit)? = null,
         tempDir: File? = null
@@ -164,6 +192,15 @@ class ReceiverViewModel(
             return
         }
 
+        lastConnectionParams = ConnectionRequestParams(
+            targetDir = targetDir,
+            callback = callback,
+            onManifestRiskCheck = onManifestRiskCheck,
+            onConnected = onConnected,
+            tempDir = tempDir
+        )
+        canRetryLast = false
+
         val connUseCase = requestConnectionUseCase
         val engine = lanEngine
         if (connUseCase == null || (engine == null && relayEngine == null)) {
@@ -173,7 +210,7 @@ class ReceiverViewModel(
         }
 
         scope.launch {
-            _uiState.update { it.copy(connectionState = ReceiverConnectionState.CONNECTING) }
+            _uiState.update { it.copy(connectionState = ReceiverConnectionState.CONNECTING, errorMessage = null, errorResId = null) }
             val profile = getDeviceIdentityUseCase?.execute() ?: DeviceProfile(
                 manufacturer = "Android",
                 model = "Device",
@@ -192,10 +229,15 @@ class ReceiverViewModel(
             )
 
             downloadResult.onSuccess { downloadedFile ->
+                canRetryLast = false
                 _uiState.update { it.copy(connectionState = ReceiverConnectionState.APPROVED) }
                 onConnected?.invoke(downloadedFile)
             }.onFailure { error ->
                 val domainErr = DomainError.fromThrowable(error)
+                val nonRetryable = domainErr.code in nonRetryableCodes ||
+                    error is kotlinx.coroutines.CancellationException ||
+                    error is SecurityException
+                canRetryLast = !nonRetryable && !payload.isExpired
                 _uiState.update {
                     it.copy(
                         connectionState = ReceiverConnectionState.FAILED,
@@ -207,10 +249,40 @@ class ReceiverViewModel(
         }
     }
 
+    fun canRetryLastConnection(): Boolean {
+        val payload = _uiState.value.qrPayload ?: return false
+        return canRetryLast && lastConnectionParams != null && !payload.isExpired
+    }
+
+    fun retryLastConnection(): Boolean {
+        val params = lastConnectionParams ?: return false
+        val payload = _uiState.value.qrPayload ?: return false
+        if (payload.isExpired) {
+            canRetryLast = false
+            params.callback?.onError(
+                ErrorCode.ERR_SESSION_EXPIRED,
+                "Mã nhận tệp đã hết hạn hiệu lực. Nhờ người gửi tạo mã mới."
+            )
+            return false
+        }
+        if (!canRetryLastConnection()) return false
+        params.callback?.onStateChanged(TransferEngineState.CONNECTING)
+        requestConnection(
+            targetDir = params.targetDir,
+            callback = params.callback,
+            onManifestRiskCheck = params.onManifestRiskCheck,
+            onConnected = params.onConnected,
+            tempDir = params.tempDir
+        )
+        return true
+    }
+
     /**
      * Hủy bỏ quá trình nhận tệp và quay lại trạng thái ban đầu.
      */
     fun cancelDownload() {
+        canRetryLast = false
+        lastConnectionParams = null
         _uiState.update {
             it.copy(
                 isScanning = true,

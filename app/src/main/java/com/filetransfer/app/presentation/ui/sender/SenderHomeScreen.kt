@@ -53,11 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.filetransfer.app.R
 import com.filetransfer.app.domain.model.ApprovalMode
+import com.filetransfer.app.domain.model.OutgoingFileSource
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.ui.components.getFileIcon
 import com.filetransfer.app.presentation.viewmodel.SenderViewModel
-import java.io.File
 
 /**
  * Màn hình chọn tệp và cấu hình phiên phát 1-N (FR-SND-01..04).
@@ -74,6 +74,9 @@ fun SenderHomeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val activeSources = uiState.selectedSources.ifEmpty {
+        uiState.selectedFiles.map { OutgoingFileSource.fromFile(it) }
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -96,7 +99,7 @@ fun SenderHomeScreen(
                     }
                 },
                 actions = {
-                    if (uiState.selectedFiles.isNotEmpty()) {
+                    if (activeSources.isNotEmpty()) {
                         IconButton(onClick = { viewModel.clearSelectedFiles() }) {
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
@@ -120,14 +123,14 @@ fun SenderHomeScreen(
                         .fillMaxWidth()
                         .padding(16.dp)
                 ) {
-                    if (uiState.selectedFiles.isNotEmpty()) {
+                    if (activeSources.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = stringResource(R.string.sender_total_files, uiState.selectedFiles.size),
+                                text = stringResource(R.string.sender_total_files, activeSources.size),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium
                             )
@@ -167,7 +170,7 @@ fun SenderHomeScreen(
                                 }
                             )
                         },
-                        enabled = uiState.selectedFiles.isNotEmpty() && !uiState.isPreparingSession,
+                        enabled = activeSources.isNotEmpty() && !uiState.isPreparingSession,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp),
@@ -198,6 +201,17 @@ fun SenderHomeScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    if (uiState.isPreparingSession && !uiState.preparingStatusText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = uiState.preparingStatusText ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -378,14 +392,14 @@ fun SenderHomeScreen(
             // Tiêu đề danh sách tệp
             item {
                 Text(
-                    text = stringResource(R.string.sender_file_list_title, uiState.selectedFiles.size),
+                    text = stringResource(R.string.sender_file_list_title, activeSources.size),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             }
 
             // Nếu chưa chọn tệp nào
-            if (uiState.selectedFiles.isEmpty()) {
+            if (activeSources.isEmpty()) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -421,10 +435,10 @@ fun SenderHomeScreen(
                     }
                 }
             } else {
-                items(uiState.selectedFiles, key = { it.absolutePath }) { file ->
-                    SelectedFileItem(
-                        file = file,
-                        onRemove = { viewModel.removeSelectedFile(file) }
+                items(activeSources, key = { it.id }) { source ->
+                    SelectedSourceItem(
+                        source = source,
+                        onRemove = { viewModel.removeSelectedSource(source) }
                     )
                 }
             }
@@ -433,8 +447,8 @@ fun SenderHomeScreen(
 }
 
 @Composable
-private fun SelectedFileItem(
-    file: File,
+private fun SelectedSourceItem(
+    source: OutgoingFileSource,
     onRemove: () -> Unit
 ) {
     Card(
@@ -452,7 +466,7 @@ private fun SelectedFileItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = getFileIcon(file.name),
+                imageVector = getFileIcon(source.fileName),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(28.dp)
@@ -460,14 +474,14 @@ private fun SelectedFileItem(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = source.fileName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = formatFileSize(file.length()),
+                    text = formatFileSize(source.sizeBytes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

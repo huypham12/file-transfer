@@ -60,19 +60,22 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     private val networkMonitor by lazy { AndroidNetworkMonitor(context) }
 
     private val storageAuditor by lazy { StatFsStorageAuditor(context) }
+    private val safStorageGateway by lazy { com.filetransfer.app.core.storage.saf.SafStorageGateway(context) }
 
     private val lanEngine by lazy {
         LanTransferEngine(
             keyManager = keyManager,
             sessionDao = database.transferSessionDao(),
-            storageAuditor = storageAuditor
+            storageAuditor = storageAuditor,
+            sourceReader = safStorageGateway
         )
     }
     private val relayEngine by lazy {
         RelayClientEngine(
             sessionDao = database.transferSessionDao(),
             keyManager = keyManager,
-            storageAuditor = storageAuditor
+            storageAuditor = storageAuditor,
+            sourceReader = safStorageGateway
         )
     }
     private val serviceLauncher by lazy {
@@ -104,7 +107,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
                 transferRepository = transferRepo,
                 deviceIdentityManager = deviceIdentityManager,
                 auditRepository = auditRepo,
-                keyManager = keyManager
+                keyManager = keyManager,
+                sourceReader = safStorageGateway
             ),
             manageApprovalModeUseCase = ManageApprovalModeUseCase(
                 transferRepository = transferRepo,
@@ -125,7 +129,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             serviceLauncher = serviceLauncher,
             transferRepository = transferRepo,
             preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context),
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            sourceContentReader = safStorageGateway
         )
     }
 

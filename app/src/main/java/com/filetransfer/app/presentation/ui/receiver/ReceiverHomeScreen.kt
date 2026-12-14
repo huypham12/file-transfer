@@ -140,7 +140,7 @@ fun ReceiverHomeScreen(
                                     payload.fileName
                                 }
                             } else if (payload != null && payload.itemCount > 1) {
-                                "batch_${sId.take(8)}.zip"
+                                "Bộ tệp (${payload.itemCount} tệp)"
                             } else {
                                 "file_${sId.take(8)}"
                             }
