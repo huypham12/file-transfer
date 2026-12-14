@@ -1173,7 +1173,7 @@ fun VaultScreen(
                     OutlinedTextField(
                         value = resetText,
                         onValueChange = { resetText = it.uppercase() },
-                        label = { Text("Nhập XOA để xác nhận") },
+                        label = { Text("Nhập DELETE để xác nhận") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1181,7 +1181,7 @@ fun VaultScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = resetText == "XOA",
+                    enabled = resetText.trim() == "DELETE",
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = { resetConfirm = false; resetText = ""; viewModel.reset() }
                 ) { Text(stringResource(R.string.vault_reset)) }

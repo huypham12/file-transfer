@@ -29,7 +29,7 @@
     <string name="vault_delete">Xóa khỏi kho</string>
     <string name="vault_cancel">Hủy</string>
     <string name="vault_reset">Đặt lại kho</string>
-    <string name="vault_reset_warning">Toàn bộ tệp trong Kho bảo mật sẽ bị xóa vĩnh viễn và không thể khôi phục. Nhập XOA để xác nhận.</string>
+    <string name="vault_reset_warning">Toàn bộ tệp trong Kho bảo mật sẽ bị xóa vĩnh viễn và không thể khôi phục. Nhập DELETE để xác nhận.</string>
     <string name="vault_export_warning">Bản lưu ra ngoài sẽ ở dạng tệp thông thường và không còn được Kho bảo mật bảo vệ.</string>
     <string name="vault_move_warning">Các tệp được chọn sẽ được mã hóa vào Kho bảo mật và xóa bản thường tạm trong ứng dụng.</string>
     <string name="vault_limits">Tệp trong Kho được mã hóa cục bộ trên thiết bị này bằng 1 mã PIN 6 số duy nhất. Nếu quên mã PIN hoặc gỡ ứng dụng, dữ liệu trong kho không thể khôi phục.</string>
