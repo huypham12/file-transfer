@@ -53,7 +53,8 @@ class RequestConnectionUseCase(
         relayEngineOverride: RelayClientEngine? = null,
         callback: TransferProgressCallback? = null,
         tempDirectory: File? = null,
-        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
+        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
+        isManualRetry: Boolean = false
     ): Result<File> {
         val effectiveRelay = relayEngineOverride ?: relayEngine
 
@@ -108,11 +109,27 @@ class RequestConnectionUseCase(
         // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
         if (payload.channel.isRelay && effectiveRelay != null) {
             callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, tempDirectory, onManifestRiskCheck)
+            return receiveViaRelay(
+                payload = payload,
+                session = session,
+                myProfile = myProfile,
+                targetDirectory = targetDirectory,
+                relayEngine = effectiveRelay,
+                lanEngine = lanEngine,
+                callback = callback,
+                tempDirectory = tempDirectory,
+                onManifestRiskCheck = onManifestRiskCheck,
+                isManualRetry = isManualRetry
+            )
         }
 
         // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP + TLS mTLS Pinning
         callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
+        val lanProbeTimeoutMs = if (isManualRetry) {
+            minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS)
+        } else {
+            NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS
+        }
         val transferResult = lanEngine.connectReceiver(
             host = payload.senderIp,
             port = payload.senderPort,
@@ -124,55 +141,21 @@ class RequestConnectionUseCase(
             deviceModel = myProfile.model,
             deviceManufacturer = myProfile.manufacturer,
             deviceFingerprint = myProfile.fingerprint,
-            timeoutMs = NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS,
+            timeoutMs = lanProbeTimeoutMs,
             callback = callback,
             onManifestRiskCheck = onManifestRiskCheck,
             tempDirectory = tempDirectory
         )
 
         if (transferResult.isSuccess) {
-            val downloadedFile = transferResult.getOrNull()
-            if (downloadedFile != null) {
-                transferRepository.updateSessionFile(payload.sessionId, downloadedFile.absolutePath)
-            }
-            transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.COMPLETED)
-            auditRepository?.logEvent(
-                SecurityAuditLog(
-                    sessionId = payload.sessionId,
-                    actorDevice = myProfile.model,
-                    eventType = AuditEventType.TRANSFER_COMPLETED,
-                    severity = AuditSeverity.INFO,
-                    details = "Đã nhận tệp thành công từ $targetName."
-                )
-            )
-            return transferResult
+            return completeLanTransfer(payload, myProfile, targetName, transferResult)
         }
 
         // 5. Phase 5 Fix (ADR-09): Chỉ chuyển dự phòng sang Relay khi lỗi thực sự là không thể thiết lập TCP LAN
         // (TUYỆT ĐỐI không fallback khi gặp Read timed out lúc chờ Manual Approval hay lỗi bảo mật / từ chối)
         val exception = transferResult.exceptionOrNull()
         val rawError = exception?.message ?: "Lỗi kết nối không xác định"
-        val isSecurityOrBusinessRejection = exception is SecurityException ||
-                exception is DomainError ||
-                exception is kotlin.coroutines.cancellation.CancellationException ||
-                rawError.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
-                rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
-                rawError.contains(ErrorCode.ERR_SESSION_REVOKED) ||
-                rawError.contains(ErrorCode.ERR_SESSION_FULL) ||
-                rawError.contains(ErrorCode.ERR_MANIFEST_MISMATCH) ||
-                rawError.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
-                rawError.contains("Read timed out", ignoreCase = true)
-
-        val isNetworkUnreachable = !isSecurityOrBusinessRejection && (
-                exception is LanConnectUnreachableException ||
-                exception is java.net.ConnectException ||
-                exception is java.net.NoRouteToHostException ||
-                rawError.contains("ETIMEDOUT", ignoreCase = true) ||
-                rawError.contains("ECONNREFUSED", ignoreCase = true) ||
-                rawError.contains("Connection refused", ignoreCase = true) ||
-                rawError.contains("No route to host", ignoreCase = true) ||
-                rawError.contains("CONNECT_ERROR", ignoreCase = true)
-            )
+        val isNetworkUnreachable = isLanUnreachableError(exception)
 
         val hasRelayCandidate = payload.relayUrl.isNotBlank() ||
                 NetworkConfig.configuredRelayHost.isNotBlank()
@@ -191,7 +174,18 @@ class RequestConnectionUseCase(
                     details = "Kết nối trực tiếp LAN không khả dụng. Đang tự động chuyển sang phương thức kết nối dự phòng qua Relay..."
                 )
             )
-            return receiveViaRelay(payload, session, myProfile, targetDirectory, effectiveRelay, callback, tempDirectory, onManifestRiskCheck)
+            return receiveViaRelay(
+                payload = payload,
+                session = session,
+                myProfile = myProfile,
+                targetDirectory = targetDirectory,
+                relayEngine = effectiveRelay,
+                lanEngine = lanEngine,
+                callback = callback,
+                tempDirectory = tempDirectory,
+                onManifestRiskCheck = onManifestRiskCheck,
+                isManualRetry = isManualRetry
+            )
         }
 
         // Xử lý các lỗi khác không thể fallback (vd: người gửi bấm từ chối 0x102)
@@ -244,6 +238,54 @@ class RequestConnectionUseCase(
         return Result.failure(if (exception is DomainError) exception else IOException(friendlyDetails, exception))
     }
 
+    private suspend fun completeLanTransfer(
+        payload: SessionQrPayload,
+        myProfile: DeviceProfile,
+        targetName: String,
+        transferResult: Result<File>
+    ): Result<File> {
+        val downloadedFile = transferResult.getOrNull()
+        if (downloadedFile != null) {
+            transferRepository.updateSessionFile(payload.sessionId, downloadedFile.absolutePath)
+        }
+        transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.COMPLETED)
+        auditRepository?.logEvent(
+            SecurityAuditLog(
+                sessionId = payload.sessionId,
+                actorDevice = myProfile.model,
+                eventType = AuditEventType.TRANSFER_COMPLETED,
+                severity = AuditSeverity.INFO,
+                details = "Đã nhận tệp thành công từ $targetName."
+            )
+        )
+        return transferResult
+    }
+
+    private fun isLanUnreachableError(exception: Throwable?): Boolean {
+        val rawError = exception?.message ?: "Lỗi kết nối không xác định"
+        val isSecurityOrBusinessRejection = exception is SecurityException ||
+            exception is DomainError ||
+            exception is kotlin.coroutines.cancellation.CancellationException ||
+            rawError.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
+            rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
+            rawError.contains(ErrorCode.ERR_SESSION_REVOKED) ||
+            rawError.contains(ErrorCode.ERR_SESSION_FULL) ||
+            rawError.contains(ErrorCode.ERR_MANIFEST_MISMATCH) ||
+            rawError.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
+            rawError.contains("Read timed out", ignoreCase = true)
+
+        return !isSecurityOrBusinessRejection && (
+            exception is LanConnectUnreachableException ||
+            exception is java.net.ConnectException ||
+            exception is java.net.NoRouteToHostException ||
+            rawError.contains("ETIMEDOUT", ignoreCase = true) ||
+            rawError.contains("ECONNREFUSED", ignoreCase = true) ||
+            rawError.contains("Connection refused", ignoreCase = true) ||
+            rawError.contains("No route to host", ignoreCase = true) ||
+            rawError.contains("CONNECT_ERROR", ignoreCase = true)
+        )
+    }
+
     /**
      * Kéo luồng tệp tin an toàn từ Zero-Knowledge Go Relay Server.
      */
@@ -253,9 +295,11 @@ class RequestConnectionUseCase(
         myProfile: DeviceProfile,
         targetDirectory: File,
         relayEngine: RelayClientEngine,
+        lanEngine: LanTransferEngine? = null,
         callback: TransferProgressCallback? = null,
         tempDirectory: File? = null,
-        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null
+        onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
+        isManualRetry: Boolean = false
     ): Result<File> {
         val rawOrDiscoveredUrl = when {
             payload.relayUrl.isNotBlank() -> payload.relayUrl
@@ -293,6 +337,43 @@ class RequestConnectionUseCase(
         )
         val receiverRelayTicket = payload.relayTicketReceiver.ifBlank { payload.sessionToken }
 
+        val targetName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
+        val lanReprobeCallback: (suspend (Int) -> File?)? = if (!payload.channel.isRelay && lanEngine != null) {
+            { _ ->
+                callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
+                val lanAttempt = lanEngine.connectReceiver(
+                    host = payload.senderIp,
+                    port = payload.senderPort,
+                    sessionToken = payload.sessionToken,
+                    sessionId = payload.sessionId,
+                    targetDirectory = targetDirectory,
+                    expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
+                    expectedTotalBytes = payload.totalBytes,
+                    deviceModel = myProfile.model,
+                    deviceManufacturer = myProfile.manufacturer,
+                    deviceFingerprint = myProfile.fingerprint,
+                    timeoutMs = minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS),
+                    callback = callback,
+                    onManifestRiskCheck = onManifestRiskCheck,
+                    tempDirectory = effectiveTempDir
+                )
+                if (lanAttempt.isSuccess) {
+                    transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.DIRECT_LAN)
+                    completeLanTransfer(payload, myProfile, targetName, lanAttempt).getOrNull()
+                } else {
+                    val lanErr = lanAttempt.exceptionOrNull()
+                    if (!isLanUnreachableError(lanErr) && lanErr != null) {
+                        throw lanErr
+                    }
+                    callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
+                    callback?.onStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING)
+                    null
+                }
+            }
+        } else {
+            null
+        }
+
         return try {
             val downloadedFile = relayEngine.receiveFileViaRelayWithRetry(
                 relayWsUrl = targetRelayUrl,
@@ -305,7 +386,12 @@ class RequestConnectionUseCase(
                 expectedTotalBytes = payload.totalBytes,
                 callback = callback,
                 onManifestRiskCheck = onManifestRiskCheck,
-                tempDirectory = effectiveTempDir
+                tempDirectory = effectiveTempDir,
+                maxRetries = if (isManualRetry) AppConstants.Retry.MAX_MANUAL_RELAY_RETRIES else AppConstants.Retry.MAX_RELAY_RETRIES,
+                handshakeTimeoutMs = if (isManualRetry) AppConstants.Timeout.RELAY_MANUAL_RETRY_HANDSHAKE_TIMEOUT_MS else AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
+                backoffDelays = if (isManualRetry) AppConstants.Retry.MANUAL_RETRY_BACKOFF_DELAYS_MS else AppConstants.Retry.BACKOFF_DELAYS_MS,
+                initialConnectState = if (isManualRetry) com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING else com.filetransfer.app.core.transfer.TransferEngineState.CONNECTING,
+                beforeRetryAttempt = lanReprobeCallback
             )
 
             if (downloadedFile != null && downloadedFile.exists()) {

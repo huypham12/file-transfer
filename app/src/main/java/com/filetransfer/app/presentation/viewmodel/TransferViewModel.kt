@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.filetransfer.app.core.storage.saf.ExportOverwriteMode
 import com.filetransfer.app.core.storage.saf.PublicStorageExporter
+import com.filetransfer.app.core.platform.network.INetworkMonitor
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
@@ -43,7 +44,8 @@ class TransferViewModel(
     private val openFileSecurelyUseCase: OpenFileSecurelyUseCase? = null,
     private val biometricAuthManager: com.filetransfer.app.core.security.biometric.IBiometricAuthManager? = null,
     private val fileProviderGateway: com.filetransfer.app.core.storage.saf.FileProviderGateway? = null,
-    private val customScope: CoroutineScope? = null
+    private val customScope: CoroutineScope? = null,
+    private val networkMonitor: INetworkMonitor? = null
 ) : ViewModel() {
 
     private val scope: CoroutineScope get() = customScope ?: viewModelScope
@@ -52,6 +54,7 @@ class TransferViewModel(
     val uiState: StateFlow<TransferUiState> = _uiState.asStateFlow()
 
     private var progressJob: Job? = null
+    private var networkMonitorJob: Job? = null
     private var pendingManifestRiskDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private var lastEmitTime = 0L
     internal var nowProvider: () -> Long = { System.currentTimeMillis() }
@@ -59,6 +62,16 @@ class TransferViewModel(
     private var hasStartedByteTransfer: Boolean = false
     private var activeTransferDurationMs: Long = 0L
     private var activeSegmentStartMs: Long = 0L
+
+    init {
+        networkMonitor?.let { monitor ->
+            networkMonitorJob = scope.launch {
+                monitor.networkState.collect { net ->
+                    _uiState.update { it.copy(isLocalNetworkOffline = !net.isConnected) }
+                }
+            }
+        }
+    }
 
     companion object {
         const val THROTTLE_INTERVAL_MS = 100L
@@ -188,11 +201,23 @@ class TransferViewModel(
                 durationText = "",
                 channel = channel,
                 state = TransferEngineState.CONNECTING,
+                isPausedBySender = false,
                 pendingRiskyManifestFiles = emptyList(),
                 isWaitingManifestRiskConfirm = false,
                 errorMessage = null,
                 errorCode = null,
                 canRetryConnection = false,
+                completedFilePath = null,
+                isDirectoryOrBatch = false,
+                receivedFileList = emptyList(),
+                singleFileStorageState = FileStorageState.SANDBOX_ONLY,
+                duplicateFileToConfirm = null,
+                showSingleDuplicateDialog = false,
+                showBatchDuplicateDialog = false,
+                pendingBatchDuplicates = emptyList(),
+                showCleanupSuggestionDialog = false,
+                cleanableBytes = 0L,
+                exportFeedbackMessage = null,
                 currentItemIndex = 0,
                 totalItems = 0,
                 currentItemName = null
@@ -338,6 +363,7 @@ class TransferViewModel(
                         state = newState,
                         speedBytesPerSec = if (clearSpeed) 0L else current.speedBytesPerSec,
                         channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
+                        isPausedBySender = if (newState == TransferEngineState.PAUSED) current.isPausedBySender else false,
                         errorMessage = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorMessage,
                         errorCode = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorCode,
                         canRetryConnection = if (newState != TransferEngineState.FAILED) false else current.canRetryConnection
@@ -370,6 +396,10 @@ class TransferViewModel(
                 }
             }
 
+            override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                _uiState.update { it.copy(isPausedBySender = isPausedBySender) }
+            }
+
             override fun onError(errorCode: String, message: String) {
                 pauseTransferStopwatch(nowProvider())
                 val isCancelSignal = message.contains("CMD_CANCEL", ignoreCase = true) ||
@@ -377,8 +407,11 @@ class TransferViewModel(
                     message.contains("CANCELED", ignoreCase = true)
                 val retryable = errorCode !in NON_RETRYABLE_ERROR_CODES && !isCancelSignal
                 _uiState.update { current ->
+                    val isExhaustedRetryMessage = message.contains("lần thử lại", ignoreCase = true) &&
+                        !message.contains("Thử lại sau", ignoreCase = true)
                     val retrying = current.state == TransferEngineState.RECONNECTING &&
-                        errorCode == ErrorCode.ERR_RELAY_UNAVAILABLE
+                        errorCode == ErrorCode.ERR_RELAY_UNAVAILABLE &&
+                        !isExhaustedRetryMessage
                     val friendlyMessage = when (errorCode) {
                         ErrorCode.ERR_DEVICE_REJECTED ->
                             "Người gửi đã từ chối yêu cầu nhận tệp."
@@ -391,12 +424,16 @@ class TransferViewModel(
                         ErrorCode.ERR_RELAY_UNAVAILABLE -> if (retrying && message.isNotBlank()) {
                             message
                         } else {
-                            "Mất kết nối với máy chủ chuyển tiếp Relay. Kiểm tra mạng và đảm bảo máy gửi vẫn mở chia sẻ, rồi bấm «Tiếp tục nhận»."
+                            "Chưa kết nối được tới máy gửi. Bật mạng trên hai máy rồi bấm «Tiếp tục nhận»."
                         }
                         ErrorCode.ERR_RELAY_CHANNEL_BUSY ->
                             "Đang có thiết bị khác nhận qua Relay. Chờ thiết bị đó hoàn tất hoặc kết nối cùng Wi-Fi."
+                        ErrorCode.ERR_SERVER_TIMEOUT ->
+                            "Không nhận được dữ liệu từ máy gửi (quá thời gian chờ). Kiểm tra kết nối mạng và bấm «Tiếp tục nhận»."
                         else -> when {
                             isCancelSignal -> "Người gửi đã chủ động dừng phiên truyền này."
+                            message.contains("Read timed out", ignoreCase = true) ->
+                                "Không nhận được dữ liệu từ máy gửi (quá thời gian chờ). Kiểm tra kết nối mạng và bấm «Tiếp tục nhận»."
                             errorCode == ErrorCode.ERR_SYSTEM_EXCEPTION && message.contains("Wi-Fi", ignoreCase = true) ->
                                 "Kết nối Wi-Fi nội bộ bị ngắt trước khi hoàn tất. Kiểm tra hai thiết bị dùng chung Wi-Fi và máy gửi vẫn mở chia sẻ, rồi bấm «Tiếp tục nhận»."
                             else -> message
@@ -431,6 +468,19 @@ class TransferViewModel(
                 errorMessage = message,
                 speedBytesPerSec = 0L,
                 canRetryConnection = retryable
+            )
+        }
+    }
+
+    fun onWaitingStopped() {
+        pauseTransferStopwatch(nowProvider())
+        _uiState.update { current ->
+            current.copy(
+                state = TransferEngineState.FAILED,
+                errorCode = ErrorCode.ERR_RELAY_UNAVAILABLE,
+                errorMessage = "Đã dừng chờ. Bật mạng ở máy gửi rồi bấm «Tiếp tục nhận».",
+                speedBytesPerSec = 0L,
+                canRetryConnection = true
             )
         }
     }
@@ -971,6 +1021,9 @@ class TransferViewModel(
     }
 
     fun resumeTransfer(sessionId: String): Job {
+        if (_uiState.value.isPausedBySender) {
+            return Job().apply { complete() }
+        }
         val now = nowProvider()
         if (hasStartedByteTransfer && activeSegmentStartMs == 0L) {
             activeSegmentStartMs = now
@@ -1008,5 +1061,6 @@ class TransferViewModel(
         pendingManifestRiskDeferred?.complete(false)
         pendingManifestRiskDeferred = null
         progressJob?.cancel()
+        networkMonitorJob?.cancel()
     }
 }

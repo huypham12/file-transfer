@@ -48,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * ViewModel quản lý phiên phát chia sẻ 1-N phía Người gửi (FR-SND-01..04).
@@ -116,6 +118,28 @@ class SenderViewModel(
                 }
             }
         }
+        networkMonitor?.let { monitor ->
+            scope.launch {
+                var sawDisconnectedWhileSharing = false
+                var lastType: NetworkType? = null
+                monitor.networkState.collect { netState ->
+                    if (!_uiState.value.isSharing) {
+                        sawDisconnectedWhileSharing = false
+                        lastType = netState.type
+                        return@collect
+                    }
+                    if (!netState.isConnected) {
+                        sawDisconnectedWhileSharing = true
+                    } else if (sawDisconnectedWhileSharing || (lastType != null && lastType != netState.type)) {
+                        val recoveredFromDisconnect = sawDisconnectedWhileSharing
+                        sawDisconnectedWhileSharing = false
+                        relayEngine?.resetConnectionForNetworkChange(forceWhenActive = recoveredFromDisconnect)
+                        relayWakeupChannel.trySend(Unit)
+                    }
+                    lastType = netState.type
+                }
+            }
+        }
     }
 
     private var activeSessionRegistry: ReceiverRegistry? = null
@@ -124,6 +148,7 @@ class SenderViewModel(
     private var ttlTimerJob: Job? = null
     private var serverJob: Job? = null
     private var relayJob: Job? = null
+    private val relayWakeupChannel = Channel<Unit>(Channel.CONFLATED)
     private var pendingApprovalDeferred: CompletableDeferred<Boolean>? = null
     private val approvedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val rejectedPeerFingerprints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -490,6 +515,7 @@ class SenderViewModel(
                 approvedPeerFingerprints.clear()
                 rejectedPeerFingerprints.clear()
                 lastReceiverProgressTime.clear()
+                relayEngine?.resetSenderPauseState()
                 val rawQrText = sessionData.qrPayload.toQrString()
                 val qrBitmap = withContext(Dispatchers.Default) {
                     try {
@@ -520,6 +546,7 @@ class SenderViewModel(
                         isPreparingSession = false,
                         preparingStatusText = null,
                         isSharing = true,
+                        isPausedBySender = false,
                         isQrExpired = false,
                         isRelayAvailable = relayAvailable || relayEngine == null,
                         sessionId = sessionData.session.sessionId,
@@ -650,6 +677,9 @@ class SenderViewModel(
                 onClientStateChanged = { peerProfile, state ->
                     onReceiverStateChanged(peerProfile, state)
                 },
+                onClientPauseOriginChanged = { peerProfile, bySender, byReceiver ->
+                    onReceiverPauseOriginChanged(peerProfile, bySender, byReceiver)
+                },
                 maxReceivers = _uiState.value.maxReceivers,
                 serverTimeoutMs = ttlAcceptTimeoutMs,
                 sharedRegistry = activeSessionRegistry,
@@ -776,6 +806,16 @@ class SenderViewModel(
                                     val peer = currentRelayPeer ?: return
                                     onReceiverStateChanged(peer, newState)
                                 }
+                                override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                                    val peer = currentRelayPeer ?: return
+                                    val existing = _uiState.value.receiverProgressMap[peer.fingerprint]
+                                    val isPaused = existing?.status == ReceiverTransferStatus.PAUSED
+                                    onReceiverPauseOriginChanged(
+                                        peer,
+                                        pausedBySender = isPausedBySender,
+                                        pausedByReceiver = if (isPaused && !isPausedBySender) true else existing?.isPausedByReceiver == true
+                                    )
+                                }
                             },
                             ttlSeconds = ttl,
                             peerValidator = { peerAuth ->
@@ -856,7 +896,10 @@ class SenderViewModel(
                             consecutiveRelayErrors == 2 -> 2500L
                             else -> 5000L
                         }
-                        delay(backoffMs)
+                        while (relayWakeupChannel.tryReceive().isSuccess) {}
+                        withTimeoutOrNull(backoffMs) {
+                            relayWakeupChannel.receive()
+                        }
                     }
                 }
                 if (_uiState.value.isSharing && _uiState.value.isQrExpired && (activeSessionRegistry?.getInFlightCount() ?: 0) == 0) {
@@ -1303,17 +1346,42 @@ class SenderViewModel(
             updatedMap[device.fingerprint] = existing.copy(
                 speedBytesPerSec = if (mapped == ReceiverTransferStatus.TRANSFERRING) existing.speedBytesPerSec else 0L,
                 status = mapped,
+                isPausedBySender = if (mapped == ReceiverTransferStatus.PAUSED) current.isPausedBySender else false,
+                isPausedByReceiver = when (mapped) {
+                    ReceiverTransferStatus.PAUSED -> if (!current.isPausedBySender) true else existing.isPausedByReceiver
+                    else -> false
+                },
                 isRetryableDisconnect = false
             )
             current.copy(receiverProgressMap = updatedMap)
         }
     }
 
+    fun onReceiverPauseOriginChanged(device: DeviceProfile, pausedBySender: Boolean, pausedByReceiver: Boolean) {
+        _uiState.update { current ->
+            val updatedMap = current.receiverProgressMap.toMutableMap()
+            val existing = updatedMap[device.fingerprint] ?: return@update current
+            if (existing.status == ReceiverTransferStatus.COMPLETED || existing.status == ReceiverTransferStatus.FAILED) {
+                return@update current
+            }
+            val anyPaused = pausedBySender || pausedByReceiver
+            updatedMap[device.fingerprint] = existing.copy(
+                status = if (anyPaused) ReceiverTransferStatus.PAUSED else ReceiverTransferStatus.TRANSFERRING,
+                speedBytesPerSec = if (anyPaused) 0L else existing.speedBytesPerSec,
+                isPausedBySender = pausedBySender,
+                isPausedByReceiver = pausedByReceiver
+            )
+            current.copy(receiverProgressMap = updatedMap)
+        }
+    }
+
     fun togglePauseResume() {
-        val hasPaused = _uiState.value.receiverProgressMap.values.any { it.status == ReceiverTransferStatus.PAUSED }
-        val hasTransferring = _uiState.value.receiverProgressMap.values.any { it.status == ReceiverTransferStatus.TRANSFERRING }
-        if (!hasPaused && !hasTransferring) return
-        val shouldResume = hasPaused && !hasTransferring
+        val currentState = _uiState.value
+        val hasPausedOrTransferring = currentState.receiverProgressMap.values.any {
+            it.status == ReceiverTransferStatus.PAUSED || it.status == ReceiverTransferStatus.TRANSFERRING
+        }
+        if (!hasPausedOrTransferring && !currentState.isPausedBySender) return
+        val shouldResume = currentState.isPausedBySender
         scope.launch(Dispatchers.IO) {
             if (shouldResume) {
                 lanEngine?.resume()
@@ -1324,18 +1392,33 @@ class SenderViewModel(
             }
         }
         _uiState.update { current ->
-            val targetStatus = if (shouldResume) ReceiverTransferStatus.TRANSFERRING else ReceiverTransferStatus.PAUSED
+            val nextSenderPaused = !shouldResume
             val updatedMap = current.receiverProgressMap.mapValues { (_, info) ->
                 if (info.status == ReceiverTransferStatus.TRANSFERRING || info.status == ReceiverTransferStatus.PAUSED) {
-                    info.copy(
-                        status = targetStatus,
-                        speedBytesPerSec = if (shouldResume) info.speedBytesPerSec else 0L
-                    )
+                    if (shouldResume) {
+                        // Khi người gửi mở khóa toàn phiên: máy nhận nào đã tự tạm dừng từ trước vẫn giữ trạng thái tạm dừng riêng
+                        val stillSelfPaused = info.isPausedByReceiver
+                        info.copy(
+                            status = if (stillSelfPaused) ReceiverTransferStatus.PAUSED else ReceiverTransferStatus.TRANSFERRING,
+                            isPausedBySender = false,
+                            isPausedByReceiver = stillSelfPaused,
+                            speedBytesPerSec = if (stillSelfPaused) 0L else info.speedBytesPerSec
+                        )
+                    } else {
+                        info.copy(
+                            status = ReceiverTransferStatus.PAUSED,
+                            isPausedBySender = true,
+                            speedBytesPerSec = 0L
+                        )
+                    }
                 } else {
                     info
                 }
             }
-            current.copy(receiverProgressMap = updatedMap)
+            current.copy(
+                isPausedBySender = nextSenderPaused,
+                receiverProgressMap = updatedMap
+            )
         }
     }
 
@@ -1489,6 +1572,7 @@ class SenderViewModel(
                 isPreparingSession = false,
                 preparingStatusText = null,
                 isSharing = false,
+                isPausedBySender = false,
                 isQrExpired = false,
                 sessionId = "",
                 qrBitmap = null,

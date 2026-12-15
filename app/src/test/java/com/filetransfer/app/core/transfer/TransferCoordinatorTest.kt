@@ -262,4 +262,31 @@ class TransferCoordinatorTest {
 
         assertNull(coordinator.getActiveSession("non_existent_session"))
     }
+
+    @Test
+    fun testCancelSession_wipesIncompleteTempFilesAndResetsCheckpoint() = runBlocking {
+        val tempRoot = kotlin.io.path.createTempDirectory("coord_cancel_wipe").toFile()
+        try {
+            val incompleteDir = java.io.File(tempRoot, "batch_sess_003").apply { mkdirs() }
+            val incompleteFile = java.io.File(incompleteDir, "vid.mp4").apply { writeText("partial") }
+            val session = TransferSession(
+                sessionId = "sess_003_cancel",
+                direction = TransferDirection.RECEIVER,
+                totalBytes = 4096L,
+                confirmedOffset = 2048L,
+                tempFilePath = incompleteDir.absolutePath,
+                status = SessionStatus.FAILED
+            )
+            transferRepository.createSession(session)
+
+            coordinator.cancelSession("sess_003_cancel")
+
+            val updated = transferRepository.getSessionById("sess_003_cancel")
+            assertEquals(SessionStatus.CANCELLED, updated?.status)
+            assertEquals(0L, updated?.confirmedOffset)
+            assertTrue("Hủy từ trạng thái FAILED phải xóa sạch tệp/thư mục tạm", !incompleteFile.exists() && !incompleteDir.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

@@ -186,12 +186,20 @@ fun AppNavHost(
                             errorCode = if (expired) com.filetransfer.app.domain.model.ErrorCode.ERR_SESSION_EXPIRED
                             else com.filetransfer.app.domain.model.ErrorCode.ERR_SYSTEM_EXCEPTION,
                             message = if (expired) {
-                                "Mã chia sẻ đã hết thời hạn hiệu lực. Vui lòng nhờ người gửi tạo mã mới."
+                                "Mã chia sẻ đã hết hạn. Nhờ người gửi tạo mã mới."
                             } else {
-                                "Phiên kết nối không còn khả dụng để nối lại. Hãy quét lại mã QR mới."
+                                "Không thể nối lại phiên này. Hãy quét lại mã QR mới."
                             }
                         )
                     }
+                },
+                onStopWaiting = {
+                    receiverViewModel.stopWaitingReconnect()
+                    transferViewModel.onWaitingStopped()
+                },
+                onCancelTransfer = {
+                    receiverViewModel.cancelDownload()
+                    transferViewModel.cancelSession(sessionId)
                 },
                 vaultCount = vaultUiState?.sessionCounts?.get(sessionId) ?: 0,
                 vaultSessionFiles = vaultSessionFiles

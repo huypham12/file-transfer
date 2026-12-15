@@ -67,7 +67,9 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
     val vaultViewModel by lazy { com.filetransfer.app.presentation.viewmodel.VaultViewModel(vaultRepository) }
 
     private val dirManager by lazy { StorageDirectoryManager(context) }
-    private val networkMonitor by lazy { AndroidNetworkMonitor(context) }
+    private val networkMonitor by lazy {
+        AndroidNetworkMonitor(context.applicationContext ?: context).apply { startMonitoring() }
+    }
 
     private val storageAuditor by lazy { StatFsStorageAuditor(context) }
     private val safStorageGateway by lazy { com.filetransfer.app.core.storage.saf.SafStorageGateway(context) }
@@ -163,7 +165,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             requestConnectionUseCase = requestConnUseCase,
             getDeviceIdentityUseCase = GetDeviceIdentityUseCase(deviceIdentityManager),
             lanEngine = lanEngine,
-            relayEngine = relayEngine
+            relayEngine = relayEngine,
+            networkMonitor = networkMonitor
         )
     }
 
@@ -177,7 +180,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
                 auditRepository = auditRepo
             ),
             biometricAuthManager = biometricAuthManager,
-            fileProviderGateway = fileProviderGateway
+            fileProviderGateway = fileProviderGateway,
+            networkMonitor = networkMonitor
         )
     }
 

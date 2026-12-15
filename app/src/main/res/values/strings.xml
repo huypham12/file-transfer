@@ -58,7 +58,8 @@
     <string name="title_transfer_progress">Tiến độ truyền tệp</string>
     <string name="title_audit_log">Nhật ký hoạt động</string>
     <string name="dialog_cancel_title">Hủy nhận tệp?</string>
-    <string name="dialog_cancel_message">Tệp chưa nhận xong sẽ không dùng được. Nếu hủy, bạn cần nhận lại để tiếp tục.</string>
+    <string name="dialog_cancel_message">Phần tệp đang tải dở sẽ bị xóa. Nếu muốn giữ lại để nhận tiếp sau, hãy chọn Tạm dừng.</string>
+    <string name="btn_stop_waiting">Dừng chờ</string>
     <string name="msg_select_file_required">Vui lòng chọn ít nhất một tệp tin để chia sẻ.</string>
     <string name="msg_qr_expired">Mã đã hết hạn. Tạo mã mới để chia sẻ tiếp.</string>
     <string name="msg_storage_insufficient">Không đủ dung lượng để nhận tệp. Giải phóng thêm bộ nhớ rồi thử lại.</string>
@@ -99,6 +100,13 @@
     <string name="receiver_status_failed">Không gửi được</string>
     <string name="sender_pause_all">Tạm dừng gửi</string>
     <string name="sender_resume_all">Tiếp tục gửi</string>
+    <string name="sender_paused_session_banner">Bạn đang tạm dừng toàn phiên truyền. Các máy nhận không thể tự tải tiếp cho tới khi bạn bấm Tiếp tục gửi.</string>
+    <string name="receiver_paused_by_sender_short">Người gửi đã tạm dừng</string>
+    <string name="receiver_paused_by_self_short">Bạn đã tạm dừng</string>
+    <string name="receiver_paused_by_sender_notice">Người gửi đã tạm dừng phiên truyền này. Quá trình sẽ tự tiếp tục khi người gửi bấm Tiếp tục gửi.</string>
+    <string name="receiver_offline_title">Đang mất kết nối mạng</string>
+    <string name="receiver_sender_disconnected_title">Mất kết nối với thiết bị gửi</string>
+    <string name="receiver_offline_auto_retry_hint">Hãy bật lại Wi-Fi hoặc 4G — ứng dụng sẽ tự tải tiếp ngay khi có mạng.</string>
     <string name="sender_share_code_copied">Đã sao chép mã</string>
     <string name="sender_share_sheet_title">Chia sẻ mã nhận tệp</string>
     <string name="btn_share_message">Gửi mã</string>
@@ -196,6 +204,8 @@
     <string name="history_detail_max_receivers">Số máy nhận tối đa: %1$d máy</string>
     <string name="history_detail_close_reason">Lý do đóng phiên: %1$s</string>
     <string name="history_detail_receivers_list">Danh sách thiết bị nhận</string>
+    <string name="history_detail_sender_device">Thiết bị gửi:</string>
+    <string name="history_detail_files_list">Danh sách tệp (%1$d tệp)</string>
     <string name="history_detail_no_receivers">Chưa có thiết bị nhận nào kết nối</string>
 
     <string name="transfer_status_waiting_approval">Đang chờ người gửi phê duyệt kết nối…</string>

@@ -1624,5 +1624,238 @@ class RelayClientEngineIntegrationTest {
             "Không được giật ngược về CONNECTING khi đang ở vòng retry tự động: $states",
             afterReconnect.contains(TransferEngineState.CONNECTING)
         )
+        val failedIdx = states.indexOf(TransferEngineState.FAILED)
+        assertTrue("Phải phát trạng thái FAILED sau khi hết retry", failedIdx > firstReconnectIdx)
+    }
+
+    @Test
+    fun testRelayRetry_transientBusyRetriesBeforeFailing_andEmitsFailedBeforeFinalError() = runBlocking {
+        mockWebServer.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"status":"BUSY","streamId":"busy-sid","role":"RECEIVER","message":"Kênh đang bận"}""")
+                    webSocket.close(1000, "Busy")
+                }
+            })
+        )
+        mockWebServer.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.send("""{"status":"ATTACHED","streamId":"busy-sid","role":"RECEIVER"}""")
+                    webSocket.close(1001, "Simulated drop after transient busy")
+                }
+            })
+        )
+
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val receiverEngine = RelayClientEngine()
+        val targetFile = File(tempFolder.root, "busy_retry_target.dat")
+        val senderCertFp = ByteArray(32) { 0x22 }
+        val session = TransferSession(
+            sessionId = "busy-sid",
+            sessionToken = "busy-token",
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = 1024L
+        )
+        val timeline = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val result = runCatching {
+            withTimeout(10_000L) {
+                receiverEngine.receiveFileViaRelayWithRetry(
+                    relayWsUrl = relayUrl,
+                    session = session,
+                    targetFile = targetFile,
+                    expectedSha256 = "abc",
+                    expectedSenderCertSha256 = senderCertFp,
+                    callback = object : TransferProgressCallback {
+                        override fun onStateChanged(newState: TransferEngineState) {
+                            timeline.add("STATE:${newState.name}")
+                        }
+                        override fun onError(errorCode: String, message: String) {
+                            timeline.add("ERROR:$errorCode")
+                        }
+                    },
+                    maxRetries = 1
+                )
+            }
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue("BUSY ở lần 0 phải được retry sang RECONNECTING: $timeline", timeline.contains("STATE:RECONNECTING"))
+        val finalFailedIdx = timeline.lastIndexOf("STATE:FAILED")
+        val finalErrorIdx = timeline.lastIndexOf("ERROR:${ErrorCode.ERR_RELAY_UNAVAILABLE}")
+        assertTrue("STATE:FAILED phải phát trước ERROR cuối cùng để giữ nút Tiếp tục nhận: $timeline", finalFailedIdx >= 0 && finalFailedIdx < finalErrorIdx)
+    }
+
+    @Test
+    fun testRelayPauseAndResume_senderPauseBlocksReceiverResume_untilSenderResumes() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val sourceFile = tempFolder.newFile("relay_sender_pause_lock.bin")
+        sourceFile.writeBytes(ByteArray(1024 * 1024) { (it % 251).toByte() })
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "relay_sender_pause_lock_target.bin")
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val pacedReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+
+            override fun openInputStream(
+                source: com.filetransfer.app.domain.model.OutgoingFileSource
+            ): java.io.InputStream? {
+                val file = source.localFile ?: return null
+                val raw = FileInputStream(file)
+                var readCalls = 0
+                return object : java.io.FilterInputStream(raw) {
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (readCalls == 1) midStreamReached.complete(Unit)
+                        if (readCalls >= 1) Thread.sleep(35L)
+                        readCalls++
+                        return super.read(b, off, len)
+                    }
+                }
+            }
+        }
+
+        val senderEngine = RelayClientEngine(sourceReader = pacedReader)
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        val senderSession = TransferSession(
+            sessionId = UUID.randomUUID().toString(),
+            sessionToken = "relay-sender-pause-lock-token",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            expectedSha256 = expectedSha
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+        val sources = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(sourceFile).copy(sha256 = expectedSha)
+        )
+
+        val receiverPaused = CompletableDeferred<Unit>()
+        val pauseOriginFlags = CopyOnWriteArrayList<Boolean>()
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.sendFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = senderSession,
+                expectedSha256 = expectedSha,
+                sources = sources
+            )
+        }
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.receiveFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetFile,
+                expectedSha256 = expectedSha,
+                expectedSenderCertSha256 = expectedSenderFp,
+                callback = object : TransferProgressCallback {
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        if (newState == TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        }
+                    }
+                    override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                        pauseOriginFlags.add(isPausedBySender)
+                    }
+                }
+            )
+        }
+
+        withTimeout(5_000L) { midStreamReached.await() }
+        senderEngine.pause()
+        withTimeout(5_000L) { receiverPaused.await() }
+        assertTrue("Receiver Relay phải nhận isPausedBySender = true", pauseOriginFlags.lastOrNull() == true)
+
+        // Receiver gọi resume() khi người gửi đang khóa -> phải giữ nguyên PAUSED
+        receiverEngine.resume()
+        kotlinx.coroutines.delay(400L)
+        assertEquals(TransferEngineState.PAUSED, senderEngine.getState())
+        assertEquals(TransferEngineState.PAUSED, receiverEngine.getState())
+
+        // Người gửi mở khóa -> cả hai hoàn tất
+        senderEngine.resume()
+        val sOk = withTimeout(10_000L) { senderJob.await() }
+        val rFile = withTimeout(10_000L) { receiverJob.await() }
+        assertTrue(sOk)
+        assertNotNull(rFile)
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(targetFile))
+    }
+
+    @Test
+    fun testSendFileViaRelay_whenBackpressureFullAndReceiverCloses_exitsDeadlockImmediately() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val sourceFile = tempFolder.newFile("relay_backpressure_deadlock.bin")
+        sourceFile.writeBytes(ByteArray(6 * 1024 * 1024) { (it % 251).toByte() })
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "relay_backpressure_target.bin")
+
+        val senderEngine = RelayClientEngine()
+        // Không gửi CHUNK_ACK để buộc Sender chạm ngưỡng MAX_INFLIGHT_BYTES (4 MB) và vào waitForBackpressure
+        val receiverEngine = RelayClientEngine(checkpointThresholdBytes = 100L * 1024L * 1024L)
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        val senderSession = TransferSession(
+            sessionId = UUID.randomUUID().toString(),
+            sessionToken = "relay-backpressure-token",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            expectedSha256 = expectedSha
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+        val sources = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(sourceFile).copy(sha256 = expectedSha)
+        )
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                senderEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    expectedSha256 = expectedSha,
+                    sources = sources
+                )
+            }
+        }
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                receiverEngine.receiveFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = receiverSession,
+                    targetFile = targetFile,
+                    expectedSha256 = expectedSha,
+                    expectedSenderCertSha256 = expectedSenderFp
+                )
+            }
+        }
+
+        withTimeout(8_000L) {
+            while (capturedBinaryFrames.size < 65) {
+                kotlinx.coroutines.delay(25L)
+            }
+        }
+        // Đợi ngắn để chắc chắn Sender đã rơi vào vòng chờ waitForBackpressure
+        kotlinx.coroutines.delay(250L)
+
+        // Ngắt cầu Relay mô phỏng Receiver rớt mạng
+        mockWebServer.shutdown()
+
+        val senderOutcome = withTimeout(4_000L) { senderJob.await() }
+        assertTrue(
+            "Sender phải thoát khỏi waitForBackpressure ngay bằng ngoại lệ mất kết nối thay vì treo vĩnh viễn",
+            senderOutcome.isFailure
+        )
+        runCatching { withTimeout(2_000L) { receiverJob.await() } }
+        Unit
     }
 }

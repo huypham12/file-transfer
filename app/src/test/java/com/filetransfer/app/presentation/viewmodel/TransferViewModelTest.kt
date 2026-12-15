@@ -347,4 +347,122 @@ class TransferViewModelTest {
         cb.onChannelChanged(TransferChannel.DIRECT_LAN)
         assertEquals(TransferChannel.DIRECT_LAN, viewModel.uiState.value.channel)
     }
+
+    @Test
+    fun testExhaustedRelayRetry_keepsCanRetryConnectionTrue_andInitTransferSessionResetsPriorCompletionState() {
+        val cb1 = viewModel.createTransferCallback("sess_p1", "5 tệp")
+        cb1.onStateChanged(TransferEngineState.RECONNECTING)
+        cb1.onStateChanged(TransferEngineState.FAILED)
+        cb1.onError(
+            com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_UNAVAILABLE,
+            "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau 5 lần thử lại"
+        )
+        assertEquals(TransferEngineState.FAILED, viewModel.uiState.value.state)
+        assertTrue("Hết retry vẫn phải hiện nút Tiếp tục nhận", viewModel.uiState.value.canRetryConnection)
+
+        // Kể cả trường hợp onError đến ngay khi vẫn đang ở RECONNECTING với thông báo kết thúc retry
+        cb1.onStateChanged(TransferEngineState.RECONNECTING)
+        cb1.onError(
+            com.filetransfer.app.domain.model.ErrorCode.ERR_RELAY_UNAVAILABLE,
+            "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau 5 lần thử lại"
+        )
+        assertEquals(TransferEngineState.FAILED, viewModel.uiState.value.state)
+        assertTrue(viewModel.uiState.value.canRetryConnection)
+
+        // Hoàn tất phiên 1 dạng batch + có trạng thái export
+        val batchDir = java.io.File.createTempFile("p1_batch", "").apply {
+            delete()
+            mkdirs()
+        }
+        java.io.File(batchDir, "photo.jpg").writeText("img")
+        viewModel.onTransferFinished(batchDir)
+        assertTrue(viewModel.uiState.value.isDirectoryOrBatch)
+        assertFalse(viewModel.uiState.value.receivedFileList.isEmpty())
+
+        // Bắt đầu Phiên 2 -> toàn bộ state kết thúc Phiên 1 phải được reset sạch
+        viewModel.initTransferSession(
+            sessionId = "sess_p2",
+            fileName = "single.jpg",
+            totalBytes = 1024L,
+            peerDeviceModel = "Pixel",
+            channel = TransferChannel.DIRECT_LAN
+        )
+        val p2 = viewModel.uiState.value
+        assertEquals("sess_p2", p2.sessionId)
+        assertFalse(p2.isDirectoryOrBatch)
+        assertTrue(p2.receivedFileList.isEmpty())
+        assertNull(p2.completedFilePath)
+        assertNull(p2.exportFeedbackMessage)
+        assertEquals(FileStorageState.SANDBOX_ONLY, p2.singleFileStorageState)
+        batchDir.deleteRecursively()
+    }
+
+    @Test
+    fun testPauseBySenderLocksResume_andLocalNetworkOfflineUpdatesState() {
+        val monitorState = kotlinx.coroutines.flow.MutableStateFlow(
+            com.filetransfer.app.core.platform.network.NetworkState(
+                type = NetworkType.WIFI_SAME_LAN,
+                isConnected = true
+            )
+        )
+        val testMonitor = object : INetworkMonitor {
+            override val networkState = monitorState
+            override fun startMonitoring() {}
+            override fun stopMonitoring() {}
+            override fun getCurrentNetworkState() = monitorState.value
+            override fun getCurrentNetworkType() = monitorState.value.type
+            override fun isOnline() = monitorState.value.isConnected
+        }
+        val coordinator = com.filetransfer.app.core.transfer.TransferCoordinator(
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            relayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine(),
+            networkMonitor = testMonitor,
+            transferRepository = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+                com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao(),
+                com.filetransfer.app.data.local.db.dao.InMemorySessionReceiverDao()
+            ),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val useCase = com.filetransfer.app.domain.usecase.transfer.ControlSessionUseCase(
+            coordinator,
+            com.filetransfer.app.data.repository.TransferRepositoryImpl(
+                com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao(),
+                com.filetransfer.app.data.local.db.dao.InMemorySessionReceiverDao()
+            )
+        )
+        val vm = TransferViewModel(
+            controlSessionUseCase = useCase,
+            transferCoordinator = coordinator,
+            customScope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
+            networkMonitor = testMonitor
+        )
+
+        val cb = vm.createTransferCallback("sess_lock", "demo.mp4")
+        cb.onStateChanged(TransferEngineState.PAUSED)
+        cb.onPauseOriginChanged(true)
+        assertTrue(vm.uiState.value.isPausedBySender)
+
+        // Khi người gửi khóa tạm dừng, resumeTransfer() phía nhận không được mở khóa sang TRANSFERRING
+        vm.resumeTransfer("sess_lock")
+        assertEquals(TransferEngineState.PAUSED, vm.uiState.value.state)
+        assertTrue(vm.uiState.value.isPausedBySender)
+
+        // Khi người gửi mở khóa, trạng thái trở lại hợp lệ
+        cb.onPauseOriginChanged(false)
+        cb.onStateChanged(TransferEngineState.TRANSFERRING)
+        assertFalse(vm.uiState.value.isPausedBySender)
+        assertEquals(TransferEngineState.TRANSFERRING, vm.uiState.value.state)
+
+        // Mạng máy nhận mất -> isLocalNetworkOffline = true -> có lại -> false
+        monitorState.value = com.filetransfer.app.core.platform.network.NetworkState(
+            type = NetworkType.DISCONNECTED,
+            isConnected = false
+        )
+        assertTrue(vm.uiState.value.isLocalNetworkOffline)
+        monitorState.value = com.filetransfer.app.core.platform.network.NetworkState(
+            type = NetworkType.WIFI_SAME_LAN,
+            isConnected = true
+        )
+        assertFalse(vm.uiState.value.isLocalNetworkOffline)
+    }
 }

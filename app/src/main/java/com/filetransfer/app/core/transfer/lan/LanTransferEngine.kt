@@ -104,7 +104,13 @@ class LanTransferEngine(
     @Volatile
     private var activeClientStateListener: ((DeviceProfile, TransferEngineState) -> Unit)? = null
     @Volatile
+    private var activeClientPauseOriginListener: ((DeviceProfile, Boolean, Boolean) -> Unit)? = null
+    @Volatile
     private var activeReceiverCallback: TransferProgressCallback? = null
+    private val isSenderRole = AtomicBoolean(false)
+    private val senderPaused = AtomicBoolean(false)
+    private val pausedBySender = AtomicBoolean(false)
+    private val pausedByLocalReceiver = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
     private val controlIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -134,44 +140,128 @@ class LanTransferEngine(
             ?: throw IllegalStateException("Không thể lấy SHA-256 chứng chỉ thiết bị")
     }
 
-    private fun applyRemotePause() {
-        isPaused.set(true)
-        currentState = TransferEngineState.PAUSED
+    private fun syncReceiverPauseState() {
+        val pausedByS = pausedBySender.get()
+        val pausedByR = pausedByLocalReceiver.get()
+        val nowPaused = pausedByS || pausedByR
+        isPaused.set(nowPaused)
+        if (nowPaused) {
+            currentState = TransferEngineState.PAUSED
+        } else if (currentState == TransferEngineState.PAUSED) {
+            currentState = TransferEngineState.TRANSFERRING
+        }
         activeReceiverCallback?.onStateChanged(currentState)
+        activeReceiverCallback?.onPauseOriginChanged(pausedByS)
     }
 
-    private fun applyRemoteResume() {
-        isPaused.set(false)
-        currentState = TransferEngineState.TRANSFERRING
-        activeReceiverCallback?.onStateChanged(currentState)
+    private fun applyRemotePause(reasonCode: Int = ControlSignalPayload.REASON_UNSPECIFIED) {
+        if (reasonCode == ControlSignalPayload.REASON_SENDER_PAUSE) {
+            pausedBySender.set(true)
+        } else {
+            pausedByLocalReceiver.set(true)
+        }
+        syncReceiverPauseState()
+    }
+
+    private fun applyRemoteResume(reasonCode: Int = ControlSignalPayload.REASON_UNSPECIFIED) {
+        if (reasonCode == ControlSignalPayload.REASON_SENDER_PAUSE) {
+            pausedBySender.set(false)
+        } else if (reasonCode == ControlSignalPayload.REASON_RECEIVER_PAUSE) {
+            pausedByLocalReceiver.set(false)
+        } else {
+            pausedBySender.set(false)
+            pausedByLocalReceiver.set(false)
+        }
+        syncReceiverPauseState()
     }
 
     fun pause() {
-        applyRemotePause()
-        activeClientStateListener?.let { listener ->
-            activeProfiles.values.forEach { listener(it, TransferEngineState.PAUSED) }
-        }
-        val recvChannel = activeReceiverChannel
-        val channelsSnapshot = activeChannels.values.toList()
-        runControlIo {
-            val frame = serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_PAUSE))
-            runCatching { recvChannel?.sendFrame(frame) }
-            channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+        val actingAsSender = isSenderRole.get() || activeChannels.isNotEmpty()
+        if (actingAsSender) {
+            senderPaused.set(true)
+            isPaused.set(true)
+            currentState = TransferEngineState.PAUSED
+            activeClientStateListener?.let { listener ->
+                activeProfiles.values.forEach { listener(it, TransferEngineState.PAUSED) }
+            }
+            activeClientPauseOriginListener?.let { listener ->
+                activeProfiles.forEach { (fp, prof) ->
+                    listener(prof, true, clientPauseFlags[fp]?.get() == true)
+                }
+            }
+            val channelsSnapshot = ArrayList(activeChannels.values)
+            runControlIo {
+                val frame = serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(
+                        command = ControlSignalPayload.CMD_PAUSE,
+                        reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                    )
+                )
+                channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+            }
+        } else {
+            pausedByLocalReceiver.set(true)
+            syncReceiverPauseState()
+            val recvChannel = activeReceiverChannel
+            runControlIo {
+                val frame = serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(
+                        command = ControlSignalPayload.CMD_PAUSE,
+                        reasonCode = ControlSignalPayload.REASON_RECEIVER_PAUSE
+                    )
+                )
+                runCatching { recvChannel?.sendFrame(frame) }
+            }
         }
     }
 
     fun resume() {
-        clientPauseFlags.values.forEach { it.set(false) }
-        applyRemoteResume()
-        activeClientStateListener?.let { listener ->
-            activeProfiles.values.forEach { listener(it, TransferEngineState.TRANSFERRING) }
-        }
-        val recvChannel = activeReceiverChannel
-        val channelsSnapshot = activeChannels.values.toList()
-        runControlIo {
-            val frame = serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_RESUME))
-            runCatching { recvChannel?.sendFrame(frame) }
-            channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+        val actingAsSender = isSenderRole.get() || activeChannels.isNotEmpty()
+        if (actingAsSender) {
+            senderPaused.set(false)
+            val anyClientSelfPaused = activeChannels.keys.any { fp -> clientPauseFlags[fp]?.get() == true }
+            isPaused.set(anyClientSelfPaused && activeChannels.keys.all { fp -> clientPauseFlags[fp]?.get() == true })
+            if (!isPaused.get()) {
+                currentState = TransferEngineState.TRANSFERRING
+            }
+            activeProfiles.forEach { (fp, prof) ->
+                val selfPaused = clientPauseFlags[fp]?.get() == true
+                val nextState = if (selfPaused) TransferEngineState.PAUSED else TransferEngineState.TRANSFERRING
+                activeClientStateListener?.invoke(prof, nextState)
+                activeClientPauseOriginListener?.invoke(prof, false, selfPaused)
+            }
+            val channelsSnapshot = ArrayList(activeChannels.values)
+            runControlIo {
+                val frame = serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(
+                        command = ControlSignalPayload.CMD_RESUME,
+                        reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                    )
+                )
+                channelsSnapshot.forEach { ch -> runCatching { ch.sendFrame(frame) } }
+            }
+        } else {
+            if (pausedBySender.get()) {
+                // Người gửi đang khóa tạm dừng toàn phiên: máy nhận không được phép tự mở khóa
+                syncReceiverPauseState()
+                return
+            }
+            pausedByLocalReceiver.set(false)
+            syncReceiverPauseState()
+            val recvChannel = activeReceiverChannel
+            runControlIo {
+                val frame = serializer.buildControlSignalFrame(
+                    1,
+                    ControlSignalPayload(
+                        command = ControlSignalPayload.CMD_RESUME,
+                        reasonCode = ControlSignalPayload.REASON_RECEIVER_PAUSE
+                    )
+                )
+                runCatching { recvChannel?.sendFrame(frame) }
+            }
         }
     }
 
@@ -181,9 +271,9 @@ class LanTransferEngine(
         val recvChannel = activeReceiverChannel
         activeReceiverChannel = null
         val singleSocket = activeSocket
-        val channelsSnapshot = activeChannels.values.toList()
+        val channelsSnapshot = ArrayList(activeChannels.values)
         activeChannels.clear()
-        val socketsSnapshot = activeSockets.values.toList()
+        val socketsSnapshot = ArrayList(activeSockets.values)
         activeSockets.clear()
         getReceiverRegistry().clearAll()
         val serverSock = activeServerSocket
@@ -201,6 +291,21 @@ class LanTransferEngine(
             }
             socketsSnapshot.forEach { runCatching { it.close() } }
             runCatching { serverSock?.close() }
+        }
+    }
+
+    /**
+     * Dừng nỗ lực kết nối LAN hiện tại của máy nhận mà KHÔNG bật `isCancelled`,
+     * giữ nguyên tệp tạm để có thể bấm "Tiếp tục nhận" lại sau.
+     */
+    fun abortReceiverAttemptKeepingTemp() {
+        val recvChannel = activeReceiverChannel
+        activeReceiverChannel = null
+        val sock = activeSocket
+        activeSocket = null
+        runControlIo {
+            runCatching { recvChannel?.close() }
+            runCatching { sock?.close() }
         }
     }
 
@@ -254,7 +359,8 @@ class LanTransferEngine(
         sources: List<OutgoingFileSource> = emptyList(),
         onClientStateChanged: ((DeviceProfile, TransferEngineState) -> Unit)? = null,
         inactivityTimeoutMs: Long = AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS,
-        keepAcceptingDisconnectedAfterTimeout: Boolean = (sharedRegistry != null)
+        keepAcceptingDisconnectedAfterTimeout: Boolean = (sharedRegistry != null),
+        onClientPauseOriginChanged: ((DeviceProfile, Boolean, Boolean) -> Unit)? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         require(
             sources.isNotEmpty() ||
@@ -285,8 +391,11 @@ class LanTransferEngine(
             return@withContext Result.failure(startupError)
         }
 
+        isSenderRole.set(true)
+        senderPaused.set(false)
         activeSessionRegistry = sharedRegistry
         activeClientStateListener = onClientStateChanged
+        activeClientPauseOriginListener = onClientPauseOriginChanged
         val registry = getReceiverRegistry()
         registry.reset(newCapacity = maxReceivers)
         isCancelled.set(false)
@@ -380,7 +489,15 @@ class LanTransferEngine(
                             lastError.set(java.net.SocketTimeoutException("Accept timed out"))
                             break
                         } catch (e: Exception) {
-                            if (isCancelled.get() || registry.getCompletedCount() > 0 || registry.getOccupiedCount() > 0) break
+                            if (isCancelled.get() || serverSocket.isClosed || registry.getCompletedCount() >= maxReceivers) break
+                            val canKeepAccepting = (keepAcceptingDisconnectedAfterTimeout && registry.getInFlightCount() > 0) ||
+                                (!registry.isLocked() && System.currentTimeMillis() < acceptDeadlineMs)
+                            if (canKeepAccepting) {
+                                SafeLogger.w("LanTransferEngine", "Lỗi tạm thời khi chờ kết nối LAN (${e.message}), tiếp tục lắng nghe...")
+                                delay(300L)
+                                continue
+                            }
+                            if (registry.getCompletedCount() > 0 || registry.getOccupiedCount() > 0) break
                             currentState = TransferEngineState.FAILED
                             callback?.onStateChanged(currentState)
                             lastError.set(e)
@@ -695,8 +812,26 @@ class LanTransferEngine(
             val executeTransfer: suspend () -> Result<String> = {
                 getReceiverRegistry().markActive(profile.fingerprint, socket, coroutineContext[Job], connectionGen)
 
-                currentState = TransferEngineState.TRANSFERRING
-                callback?.onStateChanged(currentState)
+                if (senderPaused.get()) {
+                    runCatching {
+                        channel.sendFrame(
+                            serializer.buildControlSignalFrame(
+                                streamId,
+                                ControlSignalPayload(
+                                    command = ControlSignalPayload.CMD_PAUSE,
+                                    reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                                )
+                            )
+                        )
+                    }
+                    currentState = TransferEngineState.PAUSED
+                    callback?.onStateChanged(currentState)
+                    onClientStateChanged?.invoke(profile, TransferEngineState.PAUSED)
+                    activeClientPauseOriginListener?.invoke(profile, true, clientPaused.get())
+                } else {
+                    currentState = TransferEngineState.TRANSFERRING
+                    callback?.onStateChanged(currentState)
+                }
 
                 val verifyResultDeferred = CompletableDeferred<VerifyResultPayload>()
 
@@ -706,7 +841,7 @@ class LanTransferEngine(
                             val ackOrVerifyFrame = try {
                                 channel.receiveFrame()
                             } catch (timeout: java.net.SocketTimeoutException) {
-                                if (isPaused.get() || clientPaused.get()) {
+                                if (senderPaused.get() || clientPaused.get()) {
                                     continue
                                 }
                                 throw timeout
@@ -728,12 +863,30 @@ class LanTransferEngine(
                                         ControlSignalPayload.CMD_PAUSE -> {
                                             clientPaused.set(true)
                                             onClientStateChanged?.invoke(profile, TransferEngineState.PAUSED)
+                                            activeClientPauseOriginListener?.invoke(profile, senderPaused.get(), true)
                                         }
                                         ControlSignalPayload.CMD_RESUME -> {
-                                            isPaused.set(false)
-                                            clientPaused.set(false)
-                                            currentState = TransferEngineState.TRANSFERRING
-                                            onClientStateChanged?.invoke(profile, TransferEngineState.TRANSFERRING)
+                                            if (senderPaused.get()) {
+                                                // Phiên đang bị người gửi khóa tạm dừng: giữ nguyên trạng thái và đồng bộ lại cho máy nhận
+                                                runCatching {
+                                                    channel.sendFrame(
+                                                        serializer.buildControlSignalFrame(
+                                                            streamId,
+                                                            ControlSignalPayload(
+                                                                command = ControlSignalPayload.CMD_PAUSE,
+                                                                reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                                                            )
+                                                        )
+                                                    )
+                                                }
+                                                onClientStateChanged?.invoke(profile, TransferEngineState.PAUSED)
+                                                activeClientPauseOriginListener?.invoke(profile, true, clientPaused.get())
+                                            } else {
+                                                clientPaused.set(false)
+                                                currentState = TransferEngineState.TRANSFERRING
+                                                onClientStateChanged?.invoke(profile, TransferEngineState.TRANSFERRING)
+                                                activeClientPauseOriginListener?.invoke(profile, false, false)
+                                            }
                                         }
                                         ControlSignalPayload.CMD_CANCEL, ControlSignalPayload.CMD_REVOKE -> {
                                             clientCancelled.set(true)
@@ -770,7 +923,7 @@ class LanTransferEngine(
                             totalBytes = totalFileSize,
                             initialChunkSeq = initialSeq,
                             isCancelled = { isCancelled.get() || clientCancelled.get() },
-                            isPaused = { isPaused.get() || clientPaused.get() },
+                            isPaused = { senderPaused.get() || clientPaused.get() },
                             onProgress = { sent, total, speed ->
                                 callback?.onProgress(sent, total, speed)
                                 peerProfile?.let { prof -> onClientProgress?.invoke(prof, sent, total, speed) }
@@ -878,7 +1031,10 @@ class LanTransferEngine(
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         tempDirectory: File? = null
     ): Result<File> = withContext(Dispatchers.IO) {
+        isSenderRole.set(false)
         isCancelled.set(false)
+        pausedBySender.set(false)
+        pausedByLocalReceiver.set(false)
         isPaused.set(false)
         clientPauseFlags.clear()
         activeReceiverCallback = callback
@@ -1080,6 +1236,7 @@ class LanTransferEngine(
 
                 currentState = TransferEngineState.TRANSFERRING
                 callback?.onStateChanged(currentState)
+                socket.soTimeout = AppConstants.Timeout.ACTIVE_TRANSFER_STALL_TIMEOUT_MS.toInt()
 
                 val checkpointTracker = CheckpointTracker(
                     sessionId = sessionId,
@@ -1099,8 +1256,8 @@ class LanTransferEngine(
                     resumePlan = resumePlan,
                     isCancelled = { isCancelled.get() },
                     isPaused = { isPaused.get() },
-                    onPauseSignal = { applyRemotePause() },
-                    onResumeSignal = { applyRemoteResume() },
+                    onPauseSignal = { reasonCode -> applyRemotePause(reasonCode) },
+                    onResumeSignal = { reasonCode -> applyRemoteResume(reasonCode) },
                     onRevokeSignal = {
                         isCancelled.set(true)
                         reportErrorOnce(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
@@ -1160,6 +1317,7 @@ class LanTransferEngine(
             // Bước 7: Nhận luồng DATA_CHUNK (0x04) trong TLS Record Layer
             currentState = TransferEngineState.TRANSFERRING
             callback?.onStateChanged(currentState)
+            socket.soTimeout = AppConstants.Timeout.ACTIVE_TRANSFER_STALL_TIMEOUT_MS.toInt()
 
             val checkpointTracker = CheckpointTracker(
                 sessionId = sessionId,
@@ -1225,8 +1383,8 @@ class LanTransferEngine(
                         ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                             val signal = ControlSignalPayload.fromBytes(frame.payload)
                             when (signal.command) {
-                                ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
-                                ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
+                                ControlSignalPayload.CMD_PAUSE -> applyRemotePause(signal.reasonCode)
+                                ControlSignalPayload.CMD_RESUME -> applyRemoteResume(signal.reasonCode)
                                 ControlSignalPayload.CMD_REVOKE -> {
                                     isCancelled.set(true)
                                     SafeFileDeleter.closeAndWipe(tempTargetFile, fileChannel, raf)
@@ -1329,7 +1487,7 @@ class LanTransferEngine(
         return when {
             e is DomainError -> e.code to e.technicalMessage
             e is java.net.SocketTimeoutException ->
-                ErrorCode.ERR_SERVER_TIMEOUT to (e.message?.takeIf { it.isNotBlank() } ?: "Hết thời gian chờ phản hồi từ thiết bị gửi")
+                ErrorCode.ERR_SERVER_TIMEOUT to "Không nhận được dữ liệu từ máy gửi (quá thời gian chờ). Kiểm tra kết nối mạng và bấm «Tiếp tục nhận»."
             e.cause is DomainError.InvalidCredential || e.message?.contains(ErrorCode.ERR_INVALID_CREDENTIAL) == true ->
                 ErrorCode.ERR_INVALID_CREDENTIAL to (e.message?.takeIf { it.isNotBlank() } ?: DomainError.InvalidCredential.technicalMessage)
             e.cause is DomainError.CryptoTampered || e.message?.contains(ErrorCode.ERR_CRYPTO_TAMPERED) == true ->

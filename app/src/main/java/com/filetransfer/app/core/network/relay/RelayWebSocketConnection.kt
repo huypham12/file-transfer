@@ -36,6 +36,13 @@ class RelayWebSocketConnection(
     private val textChannel = Channel<String>(Channel.UNLIMITED)
     private val binaryChannel = Channel<ByteArray>(Channel.UNLIMITED)
 
+    @Volatile
+    private var activeTransportReadTimeoutMs: Long = AppConstants.Timeout.WS_STREAM_TIMEOUT_MS
+
+    fun setTransportReadTimeout(timeoutMs: Long) {
+        activeTransportReadTimeoutMs = timeoutMs.coerceAtLeast(1000L)
+    }
+
     /**
      * Mở kết nối WebSocket tới [wsUrl].
      *
@@ -133,16 +140,18 @@ class RelayWebSocketConnection(
      * sau khi đã hoàn tất bản tin JSON `ATTACH_STREAM` với Go Relay.
      */
     fun asByteFrameTransport(readTimeoutMs: Long = AppConstants.Timeout.WS_STREAM_TIMEOUT_MS): IByteFrameTransport {
+        activeTransportReadTimeoutMs = readTimeoutMs.coerceAtLeast(1000L)
         return object : IByteFrameTransport {
             private val maxQueueBytes = 4L * 1024L * 1024L
 
             override fun sendPacket(bytes: ByteArray) {
                 if (bytes.isEmpty()) return
                 val ws = webSocket ?: throw IOException("Kết nối WebSocket chưa sẵn sàng")
+                val writeWaitLimitMs = activeTransportReadTimeoutMs.coerceAtLeast(AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong())
                 var waitedMs = 0L
                 while (ws.queueSize() > maxQueueBytes && isOpen()) {
-                    if (waitedMs >= readTimeoutMs) {
-                        throw SocketTimeoutException("Hàng đợi gửi WebSocket Relay bị nghẽn quá ${readTimeoutMs}ms")
+                    if (waitedMs >= writeWaitLimitMs) {
+                        throw SocketTimeoutException("Hàng đợi gửi WebSocket Relay bị nghẽn quá ${writeWaitLimitMs}ms")
                     }
                     Thread.sleep(10L)
                     waitedMs += 10L
@@ -153,10 +162,11 @@ class RelayWebSocketConnection(
             }
 
             override fun receivePacket(): ByteArray {
+                val effectiveTimeoutMs = activeTransportReadTimeoutMs
                 return try {
-                    runBlocking { receiveBinary(readTimeoutMs) }
+                    runBlocking { receiveBinary(effectiveTimeoutMs) }
                 } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                    throw SocketTimeoutException("Hết thời gian chờ gói TLS từ WebSocket Relay (${readTimeoutMs}ms)")
+                    throw SocketTimeoutException("Hết thời gian chờ gói TLS từ WebSocket Relay (${effectiveTimeoutMs}ms)")
                 } catch (e: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
                     throw EOFException("Kết nối WebSocket Relay đã đóng")
                 } catch (e: IOException) {

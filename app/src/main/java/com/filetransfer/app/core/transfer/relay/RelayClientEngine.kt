@@ -126,8 +126,14 @@ class RelayClientEngine(
     }
 
     private val serializer = FrameSerializer()
+    private val isSenderRole = AtomicBoolean(false)
+    private val senderPaused = AtomicBoolean(false)
+    private val receiverPaused = AtomicBoolean(false)
+    private val pausedBySender = AtomicBoolean(false)
+    private val pausedByLocalReceiver = AtomicBoolean(false)
     private val isCancelled = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
+    private val abortedWithoutWipe = AtomicBoolean(false)
     private val controlIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -166,35 +172,160 @@ class RelayClientEngine(
             ?: throw IllegalStateException("Không thể lấy SHA-256 chứng chỉ thiết bị")
     }
 
-    private fun applyRemotePause() {
-        isPaused.set(true)
-        currentState = TransferEngineState.PAUSED
-        activeCallback?.onStateChanged(currentState)
+    fun resetSenderPauseState() {
+        senderPaused.set(false)
+        receiverPaused.set(false)
+        isPaused.set(false)
     }
 
-    private fun applyRemoteResume() {
-        isPaused.set(false)
-        currentState = TransferEngineState.TRANSFERRING
+    private fun syncReceiverPauseState() {
+        val pausedByS = pausedBySender.get()
+        val pausedByR = pausedByLocalReceiver.get()
+        val nowPaused = pausedByS || pausedByR
+        isPaused.set(nowPaused)
+        if (nowPaused) {
+            currentState = TransferEngineState.PAUSED
+        } else if (currentState == TransferEngineState.PAUSED) {
+            currentState = TransferEngineState.TRANSFERRING
+        }
         activeCallback?.onStateChanged(currentState)
+        activeCallback?.onPauseOriginChanged(pausedByS)
+    }
+
+    private fun applyRemotePause(reasonCode: Int = ControlSignalPayload.REASON_UNSPECIFIED) {
+        if (reasonCode == ControlSignalPayload.REASON_SENDER_PAUSE) {
+            pausedBySender.set(true)
+        } else {
+            pausedByLocalReceiver.set(true)
+        }
+        syncReceiverPauseState()
+    }
+
+    private fun applyRemoteResume(reasonCode: Int = ControlSignalPayload.REASON_UNSPECIFIED) {
+        if (reasonCode == ControlSignalPayload.REASON_SENDER_PAUSE) {
+            pausedBySender.set(false)
+        } else if (reasonCode == ControlSignalPayload.REASON_RECEIVER_PAUSE) {
+            pausedByLocalReceiver.set(false)
+        } else {
+            pausedBySender.set(false)
+            pausedByLocalReceiver.set(false)
+        }
+        syncReceiverPauseState()
     }
 
     fun pause() {
-        applyRemotePause()
-        val ch = activeChannel
-        runControlIo {
-            ch?.sendFrame(
-                serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_PAUSE))
-            )
+        if (isSenderRole.get()) {
+            senderPaused.set(true)
+            isPaused.set(true)
+            currentState = TransferEngineState.PAUSED
+            activeCallback?.onStateChanged(currentState)
+            activeCallback?.onPauseOriginChanged(true)
+            val ch = activeChannel
+            runControlIo {
+                ch?.sendFrame(
+                    serializer.buildControlSignalFrame(
+                        1,
+                        ControlSignalPayload(
+                            command = ControlSignalPayload.CMD_PAUSE,
+                            reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                        )
+                    )
+                )
+            }
+        } else {
+            pausedByLocalReceiver.set(true)
+            syncReceiverPauseState()
+            val ch = activeChannel
+            runControlIo {
+                ch?.sendFrame(
+                    serializer.buildControlSignalFrame(
+                        1,
+                        ControlSignalPayload(
+                            command = ControlSignalPayload.CMD_PAUSE,
+                            reasonCode = ControlSignalPayload.REASON_RECEIVER_PAUSE
+                        )
+                    )
+                )
+            }
         }
     }
 
     fun resume() {
-        applyRemoteResume()
+        if (isSenderRole.get()) {
+            senderPaused.set(false)
+            val stillSelfPaused = receiverPaused.get()
+            isPaused.set(stillSelfPaused)
+            currentState = if (stillSelfPaused) TransferEngineState.PAUSED else TransferEngineState.TRANSFERRING
+            activeCallback?.onStateChanged(currentState)
+            activeCallback?.onPauseOriginChanged(false)
+            val ch = activeChannel
+            runControlIo {
+                ch?.sendFrame(
+                    serializer.buildControlSignalFrame(
+                        1,
+                        ControlSignalPayload(
+                            command = ControlSignalPayload.CMD_RESUME,
+                            reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                        )
+                    )
+                )
+            }
+        } else {
+            if (pausedBySender.get()) {
+                // Người gửi đang khóa tạm dừng toàn phiên: máy nhận không được phép tự mở khóa
+                syncReceiverPauseState()
+                return
+            }
+            pausedByLocalReceiver.set(false)
+            syncReceiverPauseState()
+            val ch = activeChannel
+            runControlIo {
+                ch?.sendFrame(
+                    serializer.buildControlSignalFrame(
+                        1,
+                        ControlSignalPayload(
+                            command = ControlSignalPayload.CMD_RESUME,
+                            reasonCode = ControlSignalPayload.REASON_RECEIVER_PAUSE
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Đóng kết nối WebSocket Relay đang chờ rảnh (hoặc cưỡng chế đóng nếu mạng vừa chuyển đổi/khôi phục hoàn toàn)
+     * để vòng lặp phía Sender tái gắn kết nối mới ngay trên giao diện mạng hiện tại.
+     */
+    fun closeIdleConnectionForNetworkChange() {
+        resetConnectionForNetworkChange(forceWhenActive = false)
+    }
+
+    fun resetConnectionForNetworkChange(forceWhenActive: Boolean = false) {
+        if (!forceWhenActive && activePeerFingerprint != null) return
         val ch = activeChannel
+        val conn = activeConnection ?: return
         runControlIo {
-            ch?.sendFrame(
-                serializer.buildControlSignalFrame(1, ControlSignalPayload(ControlSignalPayload.CMD_RESUME))
-            )
+            if (forceWhenActive) {
+                runCatching { ch?.close() }
+            }
+            runCatching { conn.close(1001, "Network changed") }
+        }
+    }
+
+    /**
+     * Dừng nỗ lực kết nối/chờ nhận hiện tại mà KHÔNG xóa tệp tạm đã tải dở,
+     * phục vụ nút "Dừng chờ" để người dùng có thể bấm "Tiếp tục nhận" lại sau.
+     */
+    fun abortAttemptKeepingTemp() {
+        abortedWithoutWipe.set(true)
+        val ch = activeChannel
+        val conn = activeConnection
+        activeChannel = null
+        activeConnection = null
+        runControlIo {
+            runCatching { ch?.close() }
+            runCatching { conn?.close(1000, "User stopped waiting") }
         }
     }
 
@@ -402,8 +533,10 @@ class RelayClientEngine(
         require(sources.isNotEmpty() || fileChannel != null) {
             "Phải cung cấp sources hoặc fileChannel để truyền qua Relay"
         }
+        isSenderRole.set(true)
         isCancelled.set(false)
-        isPaused.set(false)
+        receiverPaused.set(false)
+        isPaused.set(senderPaused.get())
         activeCallback = callback
         currentState = initialConnectState
         callback?.onStateChanged(currentState)
@@ -420,6 +553,7 @@ class RelayClientEngine(
 
         val initialOffset = sessionDao?.getSessionById(session.sessionId)?.confirmedOffset ?: session.confirmedOffset
         val confirmedOffset = AtomicLong(initialOffset)
+        val connectionLost = AtomicBoolean(false)
         val verifyResultDeferred = CompletableDeferred<VerifyResultPayload>()
         var readerJob: Job? = null
         var tlsChannel: TlsSecureChannel? = null
@@ -634,8 +768,38 @@ class RelayClientEngine(
                             ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                                 val sig = ControlSignalPayload.fromBytes(frame.payload)
                                 when (sig.command) {
-                                    ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
-                                    ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
+                                    ControlSignalPayload.CMD_PAUSE -> {
+                                        receiverPaused.set(true)
+                                        isPaused.set(true)
+                                        currentState = TransferEngineState.PAUSED
+                                        callback?.onStateChanged(currentState)
+                                        callback?.onPauseOriginChanged(senderPaused.get())
+                                    }
+                                    ControlSignalPayload.CMD_RESUME -> {
+                                        if (senderPaused.get()) {
+                                            // Phiên đang bị người gửi khóa tạm dừng: giữ nguyên khóa và đồng bộ lại cho máy nhận
+                                            runCatching {
+                                                channel.sendFrame(
+                                                    serializer.buildControlSignalFrame(
+                                                        streamIdInt,
+                                                        ControlSignalPayload(
+                                                            command = ControlSignalPayload.CMD_PAUSE,
+                                                            reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                                                        )
+                                                    )
+                                                )
+                                            }
+                                            currentState = TransferEngineState.PAUSED
+                                            callback?.onStateChanged(currentState)
+                                            callback?.onPauseOriginChanged(true)
+                                        } else {
+                                            receiverPaused.set(false)
+                                            isPaused.set(false)
+                                            currentState = TransferEngineState.TRANSFERRING
+                                            callback?.onStateChanged(currentState)
+                                            callback?.onPauseOriginChanged(false)
+                                        }
+                                    }
                                     ControlSignalPayload.CMD_CANCEL, ControlSignalPayload.CMD_REVOKE -> {
                                         isCancelled.set(true)
                                         verifyResultDeferred.completeExceptionally(CancellationException("Phía nhận hủy phiên"))
@@ -652,18 +816,38 @@ class RelayClientEngine(
                     }
                 } catch (e: Exception) {
                     if (!verifyResultDeferred.isCompleted) {
+                        connectionLost.set(true)
                         verifyResultDeferred.completeExceptionally(e)
                     }
                 } finally {
                     if (!verifyResultDeferred.isCompleted) {
+                        connectionLost.set(true)
                         verifyResultDeferred.completeExceptionally(EOFException("Kết nối Relay bị đóng trước khi nhận VERIFY_RESULT"))
                     }
                 }
             }
 
             // 8. Stream dữ liệu tệp tin bên trong TLS Record Layer với Sliding Window Backpressure
-            currentState = TransferEngineState.TRANSFERRING
-            callback?.onStateChanged(currentState)
+            connection.setTransportReadTimeout(AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong())
+            if (senderPaused.get()) {
+                runCatching {
+                    channel.sendFrame(
+                        serializer.buildControlSignalFrame(
+                            streamIdInt,
+                            ControlSignalPayload(
+                                command = ControlSignalPayload.CMD_PAUSE,
+                                reasonCode = ControlSignalPayload.REASON_SENDER_PAUSE
+                            )
+                        )
+                    )
+                }
+                currentState = TransferEngineState.PAUSED
+                callback?.onStateChanged(currentState)
+                callback?.onPauseOriginChanged(true)
+            } else {
+                currentState = TransferEngineState.TRANSFERRING
+                callback?.onStateChanged(currentState)
+            }
 
             if (sources.isNotEmpty()) {
                 val totalSourceBytes = sources.sumOf { it.sizeBytes }
@@ -679,13 +863,18 @@ class RelayClientEngine(
                         startOffset = startOffset,
                         totalBytes = totalSourceBytes,
                         initialChunkSeq = initialSeq,
-                        isCancelled = { isCancelled.get() },
-                        isPaused = { isPaused.get() },
+                        isCancelled = { isCancelled.get() || connectionLost.get() || !connection.isOpen() },
+                        isPaused = { senderPaused.get() || receiverPaused.get() },
                         waitForBackpressure = { offset ->
-                            while (offset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES && !isCancelled.get()) {
+                            while (
+                                offset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES &&
+                                !isCancelled.get() &&
+                                !connectionLost.get() &&
+                                connection.isOpen()
+                            ) {
                                 delay(AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS)
                             }
-                            !isCancelled.get()
+                            !isCancelled.get() && !connectionLost.get() && connection.isOpen()
                         },
                         onProgress = { transferred, total, speed ->
                             callback?.onProgress(transferred, total, speed)
@@ -711,17 +900,22 @@ class RelayClientEngine(
                 var lastProgressTime = System.currentTimeMillis()
                 var bytesSinceLastProgress = 0L
 
-                while (currentOffset < totalBytes && !isCancelled.get()) {
-                    while (isPaused.get() && !isCancelled.get()) {
+                while (currentOffset < totalBytes && !isCancelled.get() && !connectionLost.get() && connection.isOpen()) {
+                    while ((senderPaused.get() || receiverPaused.get()) && !isCancelled.get() && !connectionLost.get() && connection.isOpen()) {
                         delay(AppConstants.Timeout.PAUSE_POLL_INTERVAL_MS)
                     }
-                    if (isCancelled.get()) break
+                    if (isCancelled.get() || connectionLost.get() || !connection.isOpen()) break
 
                     // Sliding Window Flow Control (MAX_INFLIGHT_BYTES = 4 MB)
-                    while (currentOffset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES && !isCancelled.get()) {
+                    while (
+                        currentOffset - confirmedOffset.get() >= AppConstants.FlowControl.MAX_INFLIGHT_BYTES &&
+                        !isCancelled.get() &&
+                        !connectionLost.get() &&
+                        connection.isOpen()
+                    ) {
                         delay(AppConstants.Timeout.BACKPRESSURE_POLL_INTERVAL_MS)
                     }
-                    if (isCancelled.get()) break
+                    if (isCancelled.get() || connectionLost.get() || !connection.isOpen()) break
 
                     val buffer = bufferPool.acquire()
                     val chunkData = try {
@@ -757,6 +951,12 @@ class RelayClientEngine(
                 return@withContext false
             }
 
+            if (connectionLost.get() || !connection.isOpen()) {
+                // Nếu luồng đọc đã đứt (EOF/timeout), chờ trực tiếp ngoại lệ từ readerJob mà không hiện VERIFYING giả
+                verifyResultDeferred.await()
+            }
+
+            connection.setTransportReadTimeout(AppConstants.Timeout.WS_STREAM_TIMEOUT_MS)
             currentState = TransferEngineState.VERIFYING
             callback?.onStateChanged(currentState)
 
@@ -799,13 +999,24 @@ class RelayClientEngine(
         callback: TransferProgressCallback? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         tempDirectory: File? = null,
-        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES
+        maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
+        handshakeTimeoutMs: Long = AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
+        backoffDelays: List<Long> = AppConstants.Retry.BACKOFF_DELAYS_MS,
+        initialConnectState: TransferEngineState = TransferEngineState.CONNECTING,
+        beforeRetryAttempt: (suspend (attempt: Int) -> File?)? = null
     ): File? {
+        abortedWithoutWipe.set(false)
         var attempt = 0
-        val backoffDelays = AppConstants.Retry.BACKOFF_DELAYS_MS
 
-        while (attempt <= maxRetries && !isCancelled.get()) {
+        while (attempt <= maxRetries && !isCancelled.get() && !abortedWithoutWipe.get()) {
             try {
+                if (attempt > 0 && beforeRetryAttempt != null) {
+                    val lanRecoveredFile = beforeRetryAttempt.invoke(attempt)
+                    if (lanRecoveredFile != null) {
+                        return lanRecoveredFile
+                    }
+                }
+                if (isCancelled.get() || abortedWithoutWipe.get()) return null
                 return receiveFileViaRelay(
                     relayWsUrl = relayWsUrl,
                     session = session,
@@ -818,14 +1029,16 @@ class RelayClientEngine(
                     callback = callback,
                     onManifestRiskCheck = onManifestRiskCheck,
                     tempDirectory = tempDirectory,
-                    initialConnectState = if (attempt > 0) TransferEngineState.RECONNECTING else TransferEngineState.CONNECTING
+                    initialConnectState = if (attempt > 0) TransferEngineState.RECONNECTING else initialConnectState,
+                    handshakeTimeoutMs = handshakeTimeoutMs
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (isCancelled.get()) return null
-                if (e.message?.contains(ErrorCode.ERR_RELAY_CHANNEL_BUSY) == true) {
+                if (isCancelled.get() || abortedWithoutWipe.get()) return null
+                if (e.message?.contains(ErrorCode.ERR_RELAY_CHANNEL_BUSY) == true && attempt >= 2) {
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
+                    callback?.onError(ErrorCode.ERR_RELAY_CHANNEL_BUSY, e.message ?: DomainError.RelayUnavailable.technicalMessage)
                     throw e
                 }
                 if (isNonRetryableSecurityRejection(e)) {
@@ -836,14 +1049,14 @@ class RelayClientEngine(
                 attempt++
                 if (attempt > maxRetries) {
                     currentState = TransferEngineState.FAILED
-                    callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau $maxRetries lần thử lại")
                     callback?.onStateChanged(currentState)
+                    callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau $maxRetries lần thử lại")
                     throw e
                 }
                 val delayMs = backoffDelays.getOrElse(attempt - 1) { 4000L }
                 currentState = TransferEngineState.RECONNECTING
                 callback?.onStateChanged(currentState)
-                callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "Mất kết nối tới Relay. Thử lại sau ${delayMs / 1000} giây (Lần $attempt/$maxRetries)...")
+                callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "Chưa thấy máy gửi. Thử lại sau ${delayMs / 1000} giây (Lần $attempt/$maxRetries)...")
                 delay(delayMs)
             }
         }
@@ -862,9 +1075,13 @@ class RelayClientEngine(
         callback: TransferProgressCallback? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         tempDirectory: File? = null,
-        initialConnectState: TransferEngineState = TransferEngineState.CONNECTING
+        initialConnectState: TransferEngineState = TransferEngineState.CONNECTING,
+        handshakeTimeoutMs: Long = AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS
     ): File? = withContext(Dispatchers.IO) {
+        isSenderRole.set(false)
         isCancelled.set(false)
+        pausedBySender.set(false)
+        pausedByLocalReceiver.set(false)
         isPaused.set(false)
         activeCallback = callback
         currentState = initialConnectState
@@ -910,7 +1127,9 @@ class RelayClientEngine(
             )
             connection.sendText(attachReq.toJson())
 
-            val attachResp = AttachStreamResponse.fromJson(connection.receiveText())
+            val attachResp = AttachStreamResponse.fromJson(
+                connection.receiveText(AppConstants.Timeout.RELAY_ATTACH_RESPONSE_TIMEOUT_MS)
+            )
             if (attachResp.isBusy) {
                 val busyMsg = attachResp.message ?: "Kênh chuyển tiếp Relay đang bận phục vụ thiết bị khác. Vui lòng chờ lượt hoặc kết nối cùng Wi-Fi."
                 throw IOException("${ErrorCode.ERR_RELAY_CHANNEL_BUSY}: $busyMsg")
@@ -920,11 +1139,13 @@ class RelayClientEngine(
             }
 
             // 2. Nâng cấp luồng binary WebSocket lên TLS mTLS + Certificate Pinning (`fp` từ QR v2)
-            currentState = TransferEngineState.HANDSHAKING
-            callback?.onStateChanged(currentState)
+            if (initialConnectState != TransferEngineState.RECONNECTING) {
+                currentState = TransferEngineState.HANDSHAKING
+                callback?.onStateChanged(currentState)
+            }
 
             val channel = TlsSecureChannel.openAsClient(
-                transport = connection.asByteFrameTransport(AppConstants.Timeout.WS_STREAM_TIMEOUT_MS),
+                transport = connection.asByteFrameTransport(handshakeTimeoutMs),
                 clientSslContext = clientSslContext
             )
             tlsChannel = channel
@@ -952,6 +1173,9 @@ class RelayClientEngine(
             if (nextFrame.msgType == ChunkFrame.TYPE_CONNECT_PENDING) {
                 currentState = TransferEngineState.WAITING_APPROVAL
                 callback?.onStateChanged(currentState)
+                connection.setTransportReadTimeout(
+                    AppConstants.Timeout.APPROVAL_WAIT_TIMEOUT_MS.toLong() + AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS
+                )
                 nextFrame = channel.receiveFrame()
             }
             if (nextFrame.msgType == ChunkFrame.TYPE_ERROR_ALERT) {
@@ -1076,6 +1300,7 @@ class RelayClientEngine(
 
                 currentState = TransferEngineState.TRANSFERRING
                 callback?.onStateChanged(currentState)
+                connection.setTransportReadTimeout(AppConstants.Timeout.ACTIVE_TRANSFER_STALL_TIMEOUT_MS)
 
                 val checkpointTracker = CheckpointTracker(
                     sessionId = session.sessionId,
@@ -1095,8 +1320,8 @@ class RelayClientEngine(
                     resumePlan = resumePlan,
                     isCancelled = { isCancelled.get() },
                     isPaused = { isPaused.get() },
-                    onPauseSignal = { applyRemotePause() },
-                    onResumeSignal = { applyRemoteResume() },
+                    onPauseSignal = { reasonCode -> applyRemotePause(reasonCode) },
+                    onResumeSignal = { reasonCode -> applyRemoteResume(reasonCode) },
                     onRevokeSignal = {
                         isCancelled.set(true)
                         callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
@@ -1158,6 +1383,7 @@ class RelayClientEngine(
 
             currentState = TransferEngineState.TRANSFERRING
             callback?.onStateChanged(currentState)
+            connection.setTransportReadTimeout(AppConstants.Timeout.ACTIVE_TRANSFER_STALL_TIMEOUT_MS)
             var totalBytesReceived = startOffset
             var expectedChunkSeq = (startOffset / bufferPool.bufferSize).toInt()
             var lastSpeedTimestamp = System.currentTimeMillis()
@@ -1205,8 +1431,8 @@ class RelayClientEngine(
                                 isCancelled.set(true)
                                 break
                             }
-                            ControlSignalPayload.CMD_PAUSE -> applyRemotePause()
-                            ControlSignalPayload.CMD_RESUME -> applyRemoteResume()
+                            ControlSignalPayload.CMD_PAUSE -> applyRemotePause(sig.reasonCode)
+                            ControlSignalPayload.CMD_RESUME -> applyRemoteResume(sig.reasonCode)
                         }
                         continue
                     }
@@ -1256,6 +1482,11 @@ class RelayClientEngine(
                 raf = null
                 currentState = TransferEngineState.CANCELLED
                 callback?.onStateChanged(currentState)
+                return@withContext null
+            }
+
+            if (abortedWithoutWipe.get()) {
+                checkpointTracker.flushFinal(openChannel)
                 return@withContext null
             }
 

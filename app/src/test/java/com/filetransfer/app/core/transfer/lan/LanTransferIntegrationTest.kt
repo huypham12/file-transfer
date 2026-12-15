@@ -1042,13 +1042,243 @@ class LanTransferIntegrationTest {
     }
 
     @Test
-    fun testLanPauseAndResume_receiverPauseSenderResume_unblocksBothSides() {
-        runLanPauseResumeScenario(pauseFromSender = false, resumeFromSender = true)
+    fun testLanPauseAndResume_receiverPauseSenderResume_keepsReceiverPausedUntilSelfResume() = runBlocking {
+        val port = TlsSocketFactory.findAvailablePort()
+        val sourceFile = createDummyFile(1024 * 1024, "pause_recv_keeps_pause.bin")
+        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetDir = tempFolder.newFolder("pause_recv_keeps_pause_target")
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val senderEngine = LanTransferEngine(sourceReader = buildPacedSourceReader(midStreamReached))
+        val receiverEngine = LanTransferEngine()
+        val sessionId = java.util.UUID.randomUUID().toString()
+        val token = "pause-recv-keeps-token"
+
+        val serverReady = CompletableDeferred<Unit>()
+        val receiverPaused = CompletableDeferred<Unit>()
+        val senderSawReceiverPaused = CompletableDeferred<Unit>()
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                expectedSha256 = sourceSha256,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 10_000,
+                maxReceivers = 1,
+                onReady = { serverReady.complete(Unit) },
+                onClientStateChanged = { _, state ->
+                    if (state == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                        senderSawReceiverPaused.complete(Unit)
+                    }
+                }
+            )
+        }
+        serverReady.await()
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.connectReceiver(
+                host = "127.0.0.1",
+                port = port,
+                sessionToken = token,
+                sessionId = sessionId,
+                targetDirectory = targetDir,
+                expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                        if (newState == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        }
+                    }
+                }
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5_000L) { midStreamReached.await() }
+        receiverEngine.pause()
+        kotlinx.coroutines.withTimeout(5_000L) {
+            receiverPaused.await()
+            senderSawReceiverPaused.await()
+        }
+
+        // Sender gọi resume() toàn phiên -> máy nhận đã tự pause vẫn phải giữ PAUSED cho tới khi tự bấm resume()
+        senderEngine.resume()
+        kotlinx.coroutines.delay(350L)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED, receiverEngine.getState())
+
+        receiverEngine.resume()
+        val recvResult = kotlinx.coroutines.withTimeout(10_000L) { receiverJob.await() }
+        senderEngine.cancel()
+        runCatching { kotlinx.coroutines.withTimeout(3_000L) { senderJob.join() } }
+        assertTrue(recvResult.isSuccess)
+        assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(recvResult.getOrNull()!!))
     }
 
     @Test
-    fun testLanPauseAndResume_senderPauseReceiverResume_unblocksSender() {
-        runLanPauseResumeScenario(pauseFromSender = true, resumeFromSender = false)
+    fun testLanPauseAndResume_senderPauseReceiverResume_doesNotOverrideSenderPause() = runBlocking {
+        val port = TlsSocketFactory.findAvailablePort()
+        val sourceFile = createDummyFile(1024 * 1024, "pause_sender_lock.bin")
+        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetDir = tempFolder.newFolder("pause_sender_lock_target")
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val senderEngine = LanTransferEngine(sourceReader = buildPacedSourceReader(midStreamReached))
+        val receiverEngine = LanTransferEngine()
+        val sessionId = java.util.UUID.randomUUID().toString()
+        val token = "pause-sender-lock-token"
+
+        val serverReady = CompletableDeferred<Unit>()
+        val receiverPaused = CompletableDeferred<Unit>()
+        val pauseOriginFlags = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+        val receiverCompleted = CompletableDeferred<Unit>()
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                expectedSha256 = sourceSha256,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 10_000,
+                maxReceivers = 1,
+                onReady = { serverReady.complete(Unit) }
+            )
+        }
+        serverReady.await()
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.connectReceiver(
+                host = "127.0.0.1",
+                port = port,
+                sessionToken = token,
+                sessionId = sessionId,
+                targetDirectory = targetDir,
+                expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                        if (newState == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        }
+                    }
+                    override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                        pauseOriginFlags.add(isPausedBySender)
+                    }
+                    override fun onCompleted(transferId: String, finalSha256: String) {
+                        receiverCompleted.complete(Unit)
+                    }
+                }
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5_000L) { midStreamReached.await() }
+        senderEngine.pause()
+        kotlinx.coroutines.withTimeout(5_000L) { receiverPaused.await() }
+        assertTrue("Máy nhận phải biết lệnh Pause đến từ người gửi", pauseOriginFlags.lastOrNull() == true)
+
+        // Máy nhận thử bấm Tiếp tục -> KHÔNG được mở khóa luồng của người gửi
+        receiverEngine.resume()
+        kotlinx.coroutines.delay(400L)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED, receiverEngine.getState())
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED, senderEngine.getState())
+        assertFalse("Không được hoàn tất trước khi người gửi bấm Tiếp tục", receiverCompleted.isCompleted)
+
+        // Chỉ khi người gửi bấm Tiếp tục mới hoàn tất
+        senderEngine.resume()
+        val recvResult = kotlinx.coroutines.withTimeout(10_000L) { receiverJob.await() }
+        senderEngine.cancel()
+        runCatching { kotlinx.coroutines.withTimeout(3_000L) { senderJob.join() } }
+        assertTrue(recvResult.isSuccess)
+        assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(recvResult.getOrNull()!!))
+    }
+
+    @Test
+    fun testLanPauseAndResume_receiverSelfPauseSurvivesSenderGlobalPauseResume() = runBlocking {
+        val port = TlsSocketFactory.findAvailablePort()
+        val sourceFile = createDummyFile(1024 * 1024, "pause_self_survives.bin")
+        val sourceSha256 = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetDir = tempFolder.newFolder("pause_self_survives_target")
+
+        val midStreamReached = CompletableDeferred<Unit>()
+        val senderEngine = LanTransferEngine(sourceReader = buildPacedSourceReader(midStreamReached))
+        val receiverEngine = LanTransferEngine()
+        val sessionId = java.util.UUID.randomUUID().toString()
+        val token = "pause-self-survives-token"
+
+        val serverReady = CompletableDeferred<Unit>()
+        val receiverPaused = CompletableDeferred<Unit>()
+        val senderSawReceiverPaused = CompletableDeferred<Unit>()
+        val pauseOriginFlags = java.util.Collections.synchronizedList(mutableListOf<Boolean>())
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = token,
+                file = sourceFile,
+                sessionId = sessionId,
+                expectedSha256 = sourceSha256,
+                approvalMode = ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 10_000,
+                maxReceivers = 1,
+                onReady = { serverReady.complete(Unit) },
+                onClientStateChanged = { _, st ->
+                    if (st == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                        senderSawReceiverPaused.complete(Unit)
+                    }
+                }
+            )
+        }
+        serverReady.await()
+
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.connectReceiver(
+                host = "127.0.0.1",
+                port = port,
+                sessionToken = token,
+                sessionId = sessionId,
+                targetDirectory = targetDir,
+                expectedSenderCertSha256 = senderEngine.getLocalCertSha256(),
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                        if (newState == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED) {
+                            receiverPaused.complete(Unit)
+                        }
+                    }
+                    override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                        pauseOriginFlags.add(isPausedBySender)
+                    }
+                }
+            )
+        }
+
+        kotlinx.coroutines.withTimeout(5_000L) { midStreamReached.await() }
+        // 1. Máy nhận chủ động tạm dừng trước
+        receiverEngine.pause()
+        kotlinx.coroutines.withTimeout(5_000L) {
+            receiverPaused.await()
+            senderSawReceiverPaused.await()
+        }
+
+        // 2. Máy gửi tạm dừng toàn phiên rồi mở lại toàn phiên
+        senderEngine.pause()
+        kotlinx.coroutines.delay(300L)
+        assertTrue("Khi người gửi Pause toàn phiên, isPausedBySender phải thành true", pauseOriginFlags.lastOrNull() == true)
+        senderEngine.resume()
+        kotlinx.coroutines.delay(400L)
+
+        // Máy nhận A phải vẫn giữ trạng thái tự tạm dừng (nhưng không còn bị khóa bởi người gửi)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED, receiverEngine.getState())
+        assertTrue("Máy nhận phải được mở khóa isPausedBySender = false", pauseOriginFlags.lastOrNull() == false)
+
+        // 3. Máy nhận A tự bấm Tiếp tục -> hoàn tất
+        receiverEngine.resume()
+        val recvResult = kotlinx.coroutines.withTimeout(10_000L) { receiverJob.await() }
+        senderEngine.cancel()
+        runCatching { kotlinx.coroutines.withTimeout(3_000L) { senderJob.join() } }
+        assertTrue(recvResult.isSuccess)
+        assertEquals(sourceSha256, Sha256StreamCalculator.calculateFileSha256(recvResult.getOrNull()!!))
     }
 
     @Test

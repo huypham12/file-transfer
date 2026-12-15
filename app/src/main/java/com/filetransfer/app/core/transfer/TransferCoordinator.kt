@@ -8,7 +8,9 @@ import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLaun
 import com.filetransfer.app.core.platform.service.ITransferServiceController
 import com.filetransfer.app.core.platform.service.TransferServiceController
 import com.filetransfer.app.core.security.keystore.IKeyManager
+import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.storage.saf.StorageDirectoryManager
+import java.io.File
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
 import com.filetransfer.app.core.transfer.relay.RelayClientEngine
 import com.filetransfer.app.domain.model.SessionStatus
@@ -100,7 +102,7 @@ class TransferCoordinator(
     }
 
     /**
-     * Hủy phiên truyền tải và dọn dẹp tài nguyên.
+     * Hủy phiên truyền tải và dọn dẹp toàn bộ dữ liệu tạm (cả khi đang truyền lẫn khi đang dừng/lỗi).
      */
     suspend fun cancelSession(sessionId: String) = withContext(ioDispatcher) {
         lanEngine.cancel()
@@ -108,7 +110,46 @@ class TransferCoordinator(
         serviceController.requestCancel()
         activeSessions.remove(sessionId)
         isPausedMap.remove(sessionId)
+        wipeIncompleteSessionFiles(sessionId)
+        runCatching { transferRepository.updateCheckpoint(sessionId, 0L) }
         transferRepository.updateSessionStatus(sessionId, SessionStatus.CANCELLED)
+    }
+
+    private suspend fun wipeIncompleteSessionFiles(sessionId: String) {
+        val session = runCatching { transferRepository.getSessionById(sessionId) }.getOrNull()
+        val isCompletedSession = session?.status == SessionStatus.COMPLETED
+        val shortPrefix = "${sessionId.take(8)}_"
+        val partPrefixFull = "${AppConstants.StorageDirectory.PART_FILE_PREFIX}$sessionId"
+        val partPrefixShort = "${AppConstants.StorageDirectory.PART_FILE_PREFIX}${sessionId.take(8)}"
+
+        directoryManager?.tempRootDir?.listFiles()?.forEach { candidate ->
+            val name = candidate.name
+            if (name.startsWith(shortPrefix) || name.startsWith(partPrefixFull) || name.startsWith(partPrefixShort)) {
+                runCatching {
+                    if (candidate.isDirectory) SafeFileDeleter.wipeDirectory(candidate)
+                    else SafeFileDeleter.wipeAndSanitizeFile(candidate)
+                }
+            }
+        }
+
+        if (!isCompletedSession) {
+            directoryManager?.completedRootDir?.let { completedRoot ->
+                val batchDir = File(completedRoot, "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${sessionId.take(8)}")
+                if (batchDir.exists() && batchDir.isDirectory) {
+                    runCatching { SafeFileDeleter.wipeDirectory(batchDir) }
+                }
+            }
+            val tempPath = session?.tempFilePath?.trim().orEmpty()
+            if (tempPath.isNotBlank()) {
+                val target = File(tempPath)
+                if (target.exists()) {
+                    runCatching {
+                        if (target.isDirectory) SafeFileDeleter.wipeDirectory(target)
+                        else SafeFileDeleter.wipeAndSanitizeFile(target)
+                    }
+                }
+            }
+        }
     }
 
     /**
