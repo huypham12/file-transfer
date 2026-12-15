@@ -265,8 +265,8 @@ object SequentialBatchStreamer {
         resumePlan: BatchResumePlan,
         isCancelled: () -> Boolean,
         isPaused: () -> Boolean,
-        onPauseSignal: () -> Unit,
-        onResumeSignal: () -> Unit,
+        onPauseSignal: (Int) -> Unit,
+        onResumeSignal: (Int) -> Unit,
         onRevokeSignal: () -> Nothing,
         onCancelSignal: () -> Unit,
         onProgress: (bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
@@ -368,8 +368,8 @@ object SequentialBatchStreamer {
                         ChunkFrame.TYPE_CONTROL_SIGNAL -> {
                             val sig = ControlSignalPayload.fromBytes(frame.payload)
                             when (sig.command) {
-                                ControlSignalPayload.CMD_PAUSE -> onPauseSignal()
-                                ControlSignalPayload.CMD_RESUME -> onResumeSignal()
+                                ControlSignalPayload.CMD_PAUSE -> onPauseSignal(sig.reasonCode)
+                                ControlSignalPayload.CMD_RESUME -> onResumeSignal(sig.reasonCode)
                                 ControlSignalPayload.CMD_REVOKE -> {
                                     SafeFileDeleter.closeAndWipe(partFile, openChannel, openRaf)
                                     fileChannel = null

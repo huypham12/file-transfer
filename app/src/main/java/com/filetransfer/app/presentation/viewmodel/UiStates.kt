@@ -33,6 +33,8 @@ data class ReceiverProgressInfo(
     val totalBytes: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val status: ReceiverTransferStatus = ReceiverTransferStatus.CONNECTING,
+    val isPausedBySender: Boolean = false,
+    val isPausedByReceiver: Boolean = false,
     val errorMessage: String? = null,
     val isRetryableDisconnect: Boolean = false
 ) {
@@ -57,6 +59,7 @@ data class SenderSessionUiState(
     val isPreparingSession: Boolean = false,
     val preparingStatusText: String? = null,
     val isSharing: Boolean = false,
+    val isPausedBySender: Boolean = false,
     val isRelayAvailable: Boolean = true,
     val sessionId: String = "",
     val qrBitmap: Bitmap? = null,
@@ -137,6 +140,8 @@ data class TransferUiState(
     val peerDeviceModel: String = "",
     val channel: TransferChannel = TransferChannel.DIRECT_LAN,
     val state: TransferEngineState = TransferEngineState.IDLE,
+    val isPausedBySender: Boolean = false,
+    val isLocalNetworkOffline: Boolean = false,
     val pendingRiskyManifestFiles: List<String> = emptyList(),
     val isWaitingManifestRiskConfirm: Boolean = false,
     val errorCode: String? = null,

@@ -14,6 +14,7 @@ data class TransferProgress(
     val progressPercent: Float = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f,
     val channel: TransferChannel = TransferChannel.DIRECT_LAN,
     val state: TransferEngineState = TransferEngineState.IDLE,
+    val isPausedBySender: Boolean = false,
     val errorCode: String? = null,
     val errorMessage: String? = null
 ) {

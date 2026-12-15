@@ -288,6 +288,10 @@ data class ControlSignalPayload(
         const val CMD_CANCEL = "CANCEL"
         const val CMD_REVOKE = "REVOKE"
 
+        const val REASON_UNSPECIFIED = 0
+        const val REASON_SENDER_PAUSE = 1
+        const val REASON_RECEIVER_PAUSE = 2
+
         fun fromBytes(bytes: ByteArray): ControlSignalPayload {
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             return ControlSignalPayload(

@@ -34,6 +34,11 @@ interface TransferProgressCallback {
     fun onStateChanged(newState: TransferEngineState) {}
 
     /**
+     * Thông báo nguồn gốc lệnh tạm dừng (true nếu người gửi tạm dừng toàn phiên, false nếu do máy nhận hoặc đã mở khóa).
+     */
+    fun onPauseOriginChanged(isPausedBySender: Boolean) {}
+
+    /**
      * Thông báo tệp thứ mấy đang được truyền trong gói nhiều tệp (`BATCH_FILES`).
      */
     fun onItemProgress(itemIndex: Int, totalItems: Int, itemName: String) {}

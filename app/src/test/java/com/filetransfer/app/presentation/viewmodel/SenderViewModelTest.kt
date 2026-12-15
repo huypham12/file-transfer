@@ -690,8 +690,28 @@ class SenderViewModelTest {
         vm.onReceiverStateChanged(p1, com.filetransfer.app.core.transfer.TransferEngineState.PAUSED)
         assertEquals(ReceiverTransferStatus.PAUSED, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
         assertEquals(0L, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.speedBytesPerSec)
+        assertFalse("Máy nhận tự pause không được đánh dấu isPausedBySender = true", vm.uiState.value.isPausedBySender)
+        assertTrue("Máy nhận tự pause phải đánh dấu isPausedByReceiver = true", vm.uiState.value.receiverProgressMap[p1.fingerprint]?.isPausedByReceiver == true)
 
+        // Máy gửi bấm Tạm dừng toàn phiên -> khóa toàn bộ, giữ cờ tự pause của p1
         vm.togglePauseResume()
+        assertTrue(vm.uiState.value.isPausedBySender)
+        assertEquals(ReceiverTransferStatus.PAUSED, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+
+        // Máy gửi bấm Tiếp tục toàn phiên -> p1 vẫn giữ PAUSED vì tự pause trước đó
+        vm.togglePauseResume()
+        assertFalse(vm.uiState.value.isPausedBySender)
+        assertEquals(ReceiverTransferStatus.PAUSED, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+        assertTrue(vm.uiState.value.receiverProgressMap[p1.fingerprint]?.isPausedByReceiver == true)
+
+        // Khi p1 tự chạy lại rồi máy gửi mới pause/resume -> p1 chuyển PAUSED rồi TRANSFERRING đúng chuẩn
+        vm.onReceiverStateChanged(p1, com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING)
+        assertEquals(ReceiverTransferStatus.TRANSFERRING, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+        vm.togglePauseResume()
+        assertTrue(vm.uiState.value.isPausedBySender)
+        assertEquals(ReceiverTransferStatus.PAUSED, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
+        vm.togglePauseResume()
+        assertFalse(vm.uiState.value.isPausedBySender)
         assertEquals(ReceiverTransferStatus.TRANSFERRING, vm.uiState.value.receiverProgressMap[p1.fingerprint]?.status)
 
         vm.onReceiverStateChanged(p1, com.filetransfer.app.core.transfer.TransferEngineState.VERIFYING)

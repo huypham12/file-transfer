@@ -223,15 +223,11 @@ fun QrDisplayScreen(
                             st == ReceiverTransferStatus.VERIFYING ||
                             (st == ReceiverTransferStatus.FAILED && info.isRetryableDisconnect)
                     }
-                    val canPauseOrResume = uiState.connectedDevices.any { dev ->
+                    val canPauseOrResume = uiState.isPausedBySender || uiState.connectedDevices.any { dev ->
                         val st = uiState.receiverProgressMap[dev.fingerprint]?.status
                         st == ReceiverTransferStatus.TRANSFERRING || st == ReceiverTransferStatus.PAUSED
                     }
-                    val isAllPaused = uiState.connectedDevices.any { dev ->
-                        uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.PAUSED
-                    } && uiState.connectedDevices.none { dev ->
-                        uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.TRANSFERRING
-                    }
+                    val isSenderPaused = uiState.isPausedBySender
                     val completedCount = uiState.connectedDevices.count { dev ->
                         uiState.receiverProgressMap[dev.fingerprint]?.status == ReceiverTransferStatus.COMPLETED
                     }
@@ -300,14 +296,14 @@ fun QrDisplayScreen(
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isAllPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    imageVector = if (isSenderPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                     contentDescription = null,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = stringResource(
-                                        if (isAllPaused) R.string.sender_resume_all else R.string.sender_pause_all
+                                        if (isSenderPaused) R.string.sender_resume_all else R.string.sender_pause_all
                                     ),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
@@ -752,6 +748,27 @@ fun QrDisplayScreen(
                             )
                         }
                     }
+
+                    val hasRelayBackup = uiState.isRelayAvailable && payload?.relayUrl?.isNotBlank() == true
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Kênh dự phòng Internet:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (hasRelayBackup) "Sẵn sàng" else "Chưa kết nối",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasRelayBackup) Color(0xFF2E7D32) else SecurityWarningColor,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    }
                 }
             }
 
@@ -786,6 +803,22 @@ fun QrDisplayScreen(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    if (uiState.isPausedBySender) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SecurityWarningColor.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sender_paused_session_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SecurityWarningColor,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
                     }
 
                     if (uiState.connectedDevices.isEmpty()) {
@@ -906,6 +939,16 @@ fun QrDisplayScreen(
                                         }
                                         ReceiverTransferStatus.PAUSED -> {
                                             val percent = ((progressInfo?.progressPercent ?: 0f) * 100).toInt()
+                                            val pauseLabel = when {
+                                                progressInfo?.isPausedBySender == true && progressInfo.isPausedByReceiver ->
+                                                    "Cả 2 tạm dừng • $percent%"
+                                                progressInfo?.isPausedBySender == true ->
+                                                    "Tạm dừng bởi bạn • $percent%"
+                                                progressInfo?.isPausedByReceiver == true ->
+                                                    "Máy nhận tạm dừng • $percent%"
+                                                else ->
+                                                    "${stringResource(R.string.receiver_status_paused)} • $percent%"
+                                            }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(
                                                     imageVector = Icons.Default.Pause,
@@ -915,7 +958,7 @@ fun QrDisplayScreen(
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = "${stringResource(R.string.receiver_status_paused)} • $percent%",
+                                                    text = pauseLabel,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = SecurityWarningColor,
                                                     fontWeight = FontWeight.Bold
