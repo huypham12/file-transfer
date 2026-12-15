@@ -152,6 +152,8 @@ class RelayClientEngine(
 
     fun getState(): TransferEngineState = currentState
 
+    internal fun activeTransportReadTimeoutMsForTest(): Long? = activeConnection?.getTransportReadTimeout()
+
     private fun runControlIo(block: () -> Unit) {
         val isAndroidMainThread = runCatching {
             android.os.Looper.getMainLooper()?.thread === Thread.currentThread()
@@ -598,6 +600,7 @@ class RelayClientEngine(
             activeChannel = channel
             val verifiedReceiverFp = channel.peerFingerprintHex
             activePeerFingerprint = verifiedReceiverFp
+            connection.setTransportReadTimeout(AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS)
 
             // 3. Nhận 0x01 CONNECT_REQUEST bên trong kênh TLS
             val peerAuthFrame = channel.receiveFrame()
@@ -719,6 +722,8 @@ class RelayClientEngine(
                 transferType = effectiveTransferType,
                 manifest = manifestItems
             )
+            // Giữ timeout 90s cho bước chờ 0x03 REQUEST_STREAM (máy nhận có thể mở cảnh báo tệp rủi ro)
+            connection.setTransportReadTimeout(AppConstants.Timeout.WS_STREAM_TIMEOUT_MS)
             channel.sendFrame(serializer.buildConnectAcceptedFrame(streamIdInt, acceptPayload))
 
             // 6. Chờ 0x03 REQUEST_STREAM mang startOffset (sau khi Receiver kiểm tra TOCTOU/StatFs/FileRisk)
@@ -742,6 +747,9 @@ class RelayClientEngine(
             if (startOffset > confirmedOffset.get()) {
                 confirmedOffset.set(startOffset)
             }
+
+            // Hạ timeout đọc về SOCKET_READ_TIMEOUT_MS (15s) TRƯỚC khi launch readerJob để lượt đọc ACK đầu tiên không bị kẹt 300s
+            connection.setTransportReadTimeout(AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong())
 
             // 7. Coroutine đọc ACK / CONTROL_SIGNAL / VERIFY_RESULT song song trên TLS channel
             readerJob = launch(Dispatchers.IO) {
@@ -828,7 +836,6 @@ class RelayClientEngine(
             }
 
             // 8. Stream dữ liệu tệp tin bên trong TLS Record Layer với Sliding Window Backpressure
-            connection.setTransportReadTimeout(AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong())
             if (senderPaused.get()) {
                 runCatching {
                     channel.sendFrame(

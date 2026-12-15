@@ -751,6 +751,7 @@ class SenderViewModel(
                         break
                     }
                     var currentRelayPeer: DeviceProfile? = null
+                    var peerFailureReported = false
                     try {
                         val remainingTtl = _uiState.value.remainingTtlSeconds.toInt()
                         val ttl = if (remainingTtl > 0) {
@@ -777,6 +778,7 @@ class SenderViewModel(
                                 }
                                 override fun onError(errorCode: String, message: String) {
                                     val peer = currentRelayPeer ?: return
+                                    peerFailureReported = true
                                     val isCancelByPeer = message.contains("CMD_CANCEL", ignoreCase = true) ||
                                         message.contains("hủy", ignoreCase = true)
                                     val isSecurityOrReject = errorCode == ErrorCode.ERR_DEVICE_REJECTED ||
@@ -798,7 +800,7 @@ class SenderViewModel(
                                         }
                                         onReceiverFailed(peer, err)
                                     } else {
-                                        activeSessionRegistry?.markDisconnected(peer.fingerprint, 1L)
+                                        activeSessionRegistry?.markDisconnected(peer.fingerprint, null)
                                         onReceiverFailed(peer, IOException(message.ifBlank { "Mất kết nối Relay tạm thời" }))
                                     }
                                 }
@@ -862,7 +864,13 @@ class SenderViewModel(
                     } catch (e: java.util.concurrent.CancellationException) {
                         break
                     } catch (e: Exception) {
+                        val peer = currentRelayPeer
                         if (RelayClientEngine.isCryptoOrManifestTamperError(e)) {
+                            if (peer != null && !peerFailureReported) {
+                                peerFailureReported = true
+                                activeSessionRegistry?.markFailed(peer.fingerprint)
+                                onReceiverFailed(peer, e)
+                            }
                             _uiState.update {
                                 it.copy(
                                     isRelayAvailable = false,
@@ -877,7 +885,22 @@ class SenderViewModel(
                         val isSessionFull = e.message?.contains(ErrorCode.ERR_SESSION_FULL) == true ||
                                 e.message?.contains("0x105") == true ||
                                 e.message?.contains("đã đầy", ignoreCase = true) == true
-                        if (!isRejection && !isSessionFull && _uiState.value.isSharing) {
+                        if (peer != null) {
+                            if (!peerFailureReported) {
+                                peerFailureReported = true
+                                if (isRejection || isSessionFull) {
+                                    activeSessionRegistry?.markFailed(peer.fingerprint)
+                                    onReceiverFailed(peer, e)
+                                } else {
+                                    activeSessionRegistry?.markDisconnected(peer.fingerprint, null)
+                                    onReceiverFailed(
+                                        peer,
+                                        IOException(e.message?.takeIf { it.isNotBlank() } ?: "Mất kết nối Relay tạm thời", e)
+                                    )
+                                }
+                            }
+                            consecutiveRelayErrors = 0
+                        } else if (!isRejection && !isSessionFull && _uiState.value.isSharing) {
                             consecutiveRelayErrors++
                             _uiState.update {
                                 it.copy(isRelayAvailable = false, relayDiagnosticNote = e.message)

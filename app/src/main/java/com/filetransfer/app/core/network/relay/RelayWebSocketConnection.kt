@@ -43,6 +43,8 @@ class RelayWebSocketConnection(
         activeTransportReadTimeoutMs = timeoutMs.coerceAtLeast(1000L)
     }
 
+    internal fun getTransportReadTimeout(): Long = activeTransportReadTimeoutMs
+
     /**
      * Mở kết nối WebSocket tới [wsUrl].
      *

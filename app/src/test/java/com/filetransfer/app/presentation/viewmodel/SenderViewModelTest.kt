@@ -840,4 +840,196 @@ class SenderViewModelTest {
         recvJob3.join()
         vm.stopSharingSession().join()
     }
+
+    @Test
+    fun testStartSenderRelayJob_whenOnePeerDropsAfterConnecting_marksOnlyThatPeerAndKeepsRelayAvailable() = runBlocking {
+        val relayServer = okhttp3.mockwebserver.MockWebServer()
+        val bridges = java.util.concurrent.ConcurrentHashMap<String, Pair<okhttp3.WebSocket?, okhttp3.WebSocket?>>()
+        val pendingSender = java.util.concurrent.CopyOnWriteArrayList<Any>()
+        val pendingReceiver = java.util.concurrent.CopyOnWriteArrayList<Any>()
+        val bridgeLock = Any()
+
+        relayServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.path != "/v1/stream") return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                return okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+                    var sid = ""
+                    var role = ""
+                    override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                        val req = com.filetransfer.app.core.network.relay.AttachStreamRequest.fromJson(text)
+                        sid = req.streamId
+                        role = req.role
+                        val isProbe = sid.startsWith("probe-")
+                        webSocket.send(com.filetransfer.app.core.network.relay.AttachStreamResponse("ATTACHED", sid, role).toJson())
+                        if (isProbe) return
+                        synchronized(bridgeLock) {
+                            val cur = bridges[sid] ?: (null to null)
+                            if (role == "SENDER") {
+                                bridges[sid] = webSocket to cur.second
+                                pendingReceiver.forEach { msg ->
+                                    when (msg) {
+                                        is okio.ByteString -> webSocket.send(msg)
+                                        is String -> webSocket.send(msg)
+                                    }
+                                }
+                                pendingReceiver.clear()
+                            } else {
+                                bridges[sid] = cur.first to webSocket
+                                pendingSender.forEach { msg ->
+                                    when (msg) {
+                                        is okio.ByteString -> webSocket.send(msg)
+                                        is String -> webSocket.send(msg)
+                                    }
+                                }
+                                pendingSender.clear()
+                            }
+                        }
+                    }
+
+                    override fun onMessage(webSocket: okhttp3.WebSocket, bytes: okio.ByteString) {
+                        if (sid.startsWith("probe-")) return
+                        synchronized(bridgeLock) {
+                            val cur = bridges[sid]
+                            val target = if (role == "SENDER") cur?.second else cur?.first
+                            if (target != null) {
+                                target.send(bytes)
+                            } else if (role == "SENDER") {
+                                pendingSender.add(bytes)
+                            } else {
+                                pendingReceiver.add(bytes)
+                            }
+                        }
+                    }
+
+                    override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                        if (sid.startsWith("probe-")) return
+                        synchronized(bridgeLock) {
+                            val cur = bridges.remove(sid)
+                            val other = if (role == "SENDER") cur?.second else cur?.first
+                            other?.close(1000, "Peer closed")
+                        }
+                    }
+                })
+            }
+        }
+        relayServer.start()
+        val relayWsUrl = relayServer.url("/v1/stream").toString()
+        com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = relayWsUrl
+        try {
+            val senderLanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine()
+            val senderRelayEngine = com.filetransfer.app.core.transfer.relay.RelayClientEngine()
+            val vm = SenderViewModel(
+                createSenderSessionUseCase = createSenderSessionUseCase,
+                manageApprovalModeUseCase = manageApprovalModeUseCase,
+                cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+                lanEngine = senderLanEngine,
+                relayEngine = senderRelayEngine,
+                customScope = CoroutineScope(Dispatchers.IO)
+            )
+            val sample = createSampleFile("one_n_relay_isolation.bin", 512 * 1024)
+            vm.onFilesSelected(listOf(sample))
+            vm.setApprovalMode(ApprovalMode.AUTO_ACCEPT)
+
+            val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+            vm.startSharingSession(senderIp = "127.0.0.1", senderPort = port).join()
+            val qr = vm.uiState.value.qrPayload!!
+            val expectedSenderFp = senderLanEngine.getLocalCertSha256()
+
+            // Máy 1 nhận qua LAN hoàn tất thành công
+            val lanReceiver = com.filetransfer.app.core.transfer.lan.LanTransferEngine()
+            val lanDir = tempFolder.newFolder("lan_peer_1")
+            val lanRes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                lanReceiver.connectReceiver(
+                    host = "127.0.0.1",
+                    port = port,
+                    sessionToken = qr.sessionToken,
+                    sessionId = qr.sessionId,
+                    targetDirectory = lanDir,
+                    expectedSenderCertSha256 = expectedSenderFp,
+                    deviceModel = "LAN Peer 1",
+                    deviceManufacturer = "Google"
+                )
+            }
+            assertTrue(lanRes.isSuccess)
+            kotlinx.coroutines.withTimeout(3_000L) {
+                while (vm.uiState.value.receiverProgressMap.values.none { it.status == ReceiverTransferStatus.COMPLETED }) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+            val lanPeerEntry = vm.uiState.value.receiverProgressMap.entries.first { it.value.status == ReceiverTransferStatus.COMPLETED }
+
+            // Máy 2 nhận qua Relay với fingerprint riêng, vừa vào TRANSFERRING thì bị ngắt đột ngột
+            val relayKeyManager = com.filetransfer.app.core.security.keystore.SoftwareKeyManager()
+            val relayReceiver = com.filetransfer.app.core.transfer.relay.RelayClientEngine(keyManager = relayKeyManager)
+            val relayTarget = File(tempFolder.root, "relay_peer_2.bin")
+            val relayStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val relayJob = launch(Dispatchers.IO) {
+                runCatching {
+                    relayReceiver.receiveFileViaRelay(
+                        relayWsUrl = relayWsUrl,
+                        session = com.filetransfer.app.domain.model.TransferSession(
+                            sessionId = qr.sessionId,
+                            sessionToken = qr.sessionToken,
+                            direction = com.filetransfer.app.domain.model.TransferDirection.RECEIVER,
+                            channel = com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE,
+                            totalBytes = sample.length()
+                        ),
+                        targetFile = relayTarget,
+                        expectedSha256 = com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(sample),
+                        relayAuthTicket = qr.relayTicketReceiver,
+                        expectedSenderCertSha256 = senderRelayEngine.getLocalCertSha256(),
+                        localProfile = DeviceProfile("Samsung", "Galaxy Relay Peer", "fp_relay_peer_2"),
+                        callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                            override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                                if (newState == com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING && !relayStarted.isCompleted) {
+                                    relayStarted.complete(Unit)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            kotlinx.coroutines.withTimeout(8_000L) { relayStarted.await() }
+            // Ngắt máy 2 đột ngột (mô phỏng mất mạng giữa chừng)
+            synchronized(bridgeLock) {
+                bridges[qr.sessionId]?.second?.close(1001, "Simulated Relay Peer 2 drop")
+            }
+            relayJob.join()
+
+            // Chờ SenderViewModel xử lý rớt kết nối cho riêng Máy 2
+            kotlinx.coroutines.withTimeout(5_000L) {
+                while (vm.uiState.value.receiverProgressMap.entries.none {
+                        it.key != lanPeerEntry.key && it.value.status == ReceiverTransferStatus.FAILED
+                    }
+                ) {
+                    kotlinx.coroutines.delay(25)
+                }
+            }
+
+            val relayPeerEntry = vm.uiState.value.receiverProgressMap.entries.first { it.key != lanPeerEntry.key }
+            assertEquals(ReceiverTransferStatus.FAILED, relayPeerEntry.value.status)
+            assertTrue("Thẻ Máy 2 rớt Relay phải có isRetryableDisconnect = true", relayPeerEntry.value.isRetryableDisconnect)
+            assertEquals(
+                "Thẻ Máy 1 qua LAN phải giữ nguyên COMPLETED, không bị ảnh hưởng bởi Máy 2",
+                ReceiverTransferStatus.COMPLETED,
+                vm.uiState.value.receiverProgressMap[lanPeerEntry.key]?.status
+            )
+            assertTrue(
+                "isRelayAvailable của phiên phải giữ nguyên true khi chỉ 1 máy nhận bị rớt",
+                vm.uiState.value.isRelayAvailable
+            )
+
+            vm.stopSharingSession().join()
+        } finally {
+            com.filetransfer.app.core.platform.network.NetworkConfig.configuredRelayHost = ""
+            synchronized(bridgeLock) {
+                bridges.values.forEach { (s, r) ->
+                    runCatching { s?.close(1000, "Test end") }
+                    runCatching { r?.close(1000, "Test end") }
+                }
+                bridges.clear()
+            }
+            runCatching { relayServer.shutdown() }
+        }
+    }
 }

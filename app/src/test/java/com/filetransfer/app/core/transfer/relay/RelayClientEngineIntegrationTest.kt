@@ -1858,4 +1858,77 @@ class RelayClientEngineIntegrationTest {
         runCatching { withTimeout(2_000L) { receiverJob.await() } }
         Unit
     }
+
+    @Test
+    fun testSendFileViaRelay_with300sTtl_appliesSocketReadTimeoutBeforeReaderJobStarts() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+        val sourceFile = tempFolder.newFile("relay_timeout_phase.bin")
+        sourceFile.writeBytes(ByteArray(64 * 1024) { (it % 199).toByte() })
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val targetFile = File(tempFolder.root, "relay_timeout_phase_target.bin")
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        var timeoutDuringPeerValidator: Long? = null
+        var timeoutAtTransferringStart: Long? = null
+
+        val senderSession = TransferSession(
+            sessionId = UUID.randomUUID().toString(),
+            sessionToken = "relay-phase-timeout-token",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length(),
+            expectedSha256 = expectedSha
+        )
+        val receiverSession = senderSession.copy(direction = TransferDirection.RECEIVER)
+        val sources = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(sourceFile).copy(sha256 = expectedSha)
+        )
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.sendFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = senderSession,
+                expectedSha256 = expectedSha,
+                ttlSeconds = 300,
+                sources = sources,
+                peerValidator = {
+                    timeoutDuringPeerValidator = senderEngine.activeTransportReadTimeoutMsForTest()
+                    true
+                },
+                callback = object : TransferProgressCallback {
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        if (newState == TransferEngineState.TRANSFERRING && timeoutAtTransferringStart == null) {
+                            timeoutAtTransferringStart = senderEngine.activeTransportReadTimeoutMsForTest()
+                        }
+                    }
+                }
+            )
+        }
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.receiveFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetFile,
+                expectedSha256 = expectedSha,
+                expectedSenderCertSha256 = expectedSenderFp
+            )
+        }
+
+        assertTrue(withTimeout(8_000L) { senderJob.await() })
+        assertNotNull(withTimeout(8_000L) { receiverJob.await() })
+        assertEquals(
+            "Khi kiểm duyệt CONNECT_REQUEST phải dùng RELAY_HANDSHAKE_TIMEOUT_MS thay vì 300s",
+            com.filetransfer.app.core.constant.AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
+            timeoutDuringPeerValidator
+        )
+        assertEquals(
+            "Ngay khi bước vào TRANSFERRING (đồng thời lúc launch readerJob) phải hạ về SOCKET_READ_TIMEOUT_MS (15s)",
+            com.filetransfer.app.core.constant.AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong(),
+            timeoutAtTransferringStart
+        )
+    }
 }
