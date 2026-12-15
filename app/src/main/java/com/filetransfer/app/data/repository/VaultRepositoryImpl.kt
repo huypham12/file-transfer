@@ -58,8 +58,14 @@ class VaultRepositoryImpl(
     private var pickerExemptionExpiresAt = 0L
     private val _status = MutableStateFlow(VaultStatus())
     override val status = _status.asStateFlow()
+    private val _vaultRevision = MutableStateFlow(0L)
+    override val vaultRevision = _vaultRevision.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var initialized = false
+
+    private fun bumpRevision() {
+        _vaultRevision.value = _vaultRevision.value + 1L
+    }
 
     private fun cipherFile(id: String) = File(root, "$id.enc")
     private fun pendingFile(id: String) = File(root, "$id.pending")
@@ -86,9 +92,11 @@ class VaultRepositoryImpl(
                 check(!cleanupFile(row.id).exists()) { "Journal kho bảo mật không nhất quán" }
                 deleteChecked(pendingFile(row.id)); deleteChecked(cipherFile(row.id))
                 dao.delete(row.id)
+                bumpRevision()
             }
             for (row in dao.files().filter { it.state == VaultFileState.DELETING.name }) {
                 deleteChecked(cipherFile(row.id)); deleteChecked(pendingFile(row.id)); dao.delete(row.id)
+                bumpRevision()
             }
         }
     }
@@ -493,6 +501,7 @@ class VaultRepositoryImpl(
                     verify(row, key, generation)
                     checkpoint(generation)
                     dao.update(row.copy(state = VaultFileState.READY.name))
+                    bumpRevision()
                     VaultExternalImportResult(sanitizedName, true, "Đã mã hóa vào Kho bảo mật")
                 } finally {
                     raw.fill(0)
@@ -540,6 +549,7 @@ class VaultRepositoryImpl(
                 }
             }
             dao.update(row.copy(state = VaultFileState.READY.name))
+            bumpRevision()
         }
         var parent = source.parentFile
         while (parent != null && parent != completed && parent.canonicalPath.startsWith(completed.canonicalPath + File.separator)) {
@@ -638,6 +648,7 @@ class VaultRepositoryImpl(
                 deleteChecked(cipherFile(id)); deleteChecked(pendingFile(id))
                 dao.delete(id)
                 clearPreviews()
+                bumpRevision()
             } finally { key.fill(0) }
         }
     }
@@ -657,6 +668,7 @@ class VaultRepositoryImpl(
             deviceKey.delete()
             dao.clearConfig()
             _status.value = VaultStatus()
+            bumpRevision()
         }
     }
 

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -270,6 +271,11 @@ fun VaultScreen(
         !focusSessionId.isNullOrBlank() &&
         state.sources.none { it.sessionId == focusSessionId } &&
         !state.isErrorFeedback
+
+    BackHandler {
+        viewModel.lock()
+        onBack()
+    }
 
     Scaffold(
         topBar = {

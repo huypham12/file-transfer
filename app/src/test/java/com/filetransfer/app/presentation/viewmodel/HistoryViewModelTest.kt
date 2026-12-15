@@ -422,5 +422,130 @@ class HistoryViewModelTest {
         assertNotNull(updated)
         assertEquals(updatedManifest, updated?.manifestJson)
     }
+
+    @Test
+    fun resolveDisplaySummary_fiveFileBatch3Images2Videos_returnsMultiFileSummaryAndAllItems() {
+        val fiveFileManifest = """
+            [
+              {"relativePath":"IMG_01.jpg","fileSize":1048576,"mimeType":"image/jpeg"},
+              {"relativePath":"IMG_02.png","fileSize":2097152,"mimeType":"image/png"},
+              {"relativePath":"IMG_03.webp","fileSize":524288,"mimeType":"image/webp"},
+              {"relativePath":"clip_50mb.mp4","fileSize":52428800,"mimeType":"video/mp4"},
+              {"relativePath":"clip_200mb.mp4","fileSize":209715200,"mimeType":"video/mp4"}
+            ]
+        """.trimIndent()
+        val total = 1048576L + 2097152L + 524288L + 52428800L + 209715200L
+
+        val senderSession = TransferSession(
+            sessionId = "batch_sender_5",
+            sessionToken = "tok_s5",
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.DIRECT_LAN,
+            peerDeviceModel = "Pixel 8",
+            peerFingerprint = "fp_p8",
+            transferType = TransferType.BATCH_FILES,
+            totalBytes = total,
+            manifestJson = fiveFileManifest,
+            status = SessionStatus.COMPLETED
+        )
+        val receiverSession = senderSession.copy(
+            sessionId = "batch_recv_5",
+            direction = TransferDirection.RECEIVER,
+            tempFilePath = "/data/user/0/com.filetransfer.app/files/transfers/completed/batch_123456"
+        )
+
+        listOf(senderSession, receiverSession).forEach { session ->
+            val summary = HistoryViewModel.resolveDisplaySummary(session)
+            assertTrue(summary.isMultiFile)
+            assertEquals(5, summary.fileCount)
+            assertEquals("5 tệp tin (IMG_01.jpg và 4 tệp khác)", summary.title)
+            assertEquals("3 ảnh, 2 video", summary.subtitleDetail)
+            assertEquals(5, summary.items.size)
+            assertEquals(listOf("IMG_01.jpg", "IMG_02.png", "IMG_03.webp", "clip_50mb.mp4", "clip_200mb.mp4"), summary.items.map { it.name })
+            assertEquals("5 tệp tin (IMG_01.jpg và 4 tệp khác)", HistoryViewModel.resolveDisplayFileName(session))
+        }
+
+        // Bảo toàn tương thích cho phiên BATCH_FILES chỉ có 1 tệp
+        val singleBatch = senderSession.copy(
+            manifestJson = """[{"fileName":"source_code.zip","fileSize":10485760}]"""
+        )
+        assertEquals("source_code.zip", HistoryViewModel.resolveDisplayFileName(singleBatch))
+    }
+
+    @Test
+    fun vaultRevisionChange_updatesHistoryFromDownloadsToInVaultImmediately() = runBlocking {
+        val tempDir = kotlin.io.path.createTempDirectory("history_vault_sync").toFile()
+        try {
+            val localFile = java.io.File(tempDir, "secret_photo.jpg").apply { writeText("photo-bytes") }
+            val session = TransferSession(
+                sessionId = "sess_vault_sync_1",
+                sessionToken = "tok_vs1",
+                direction = TransferDirection.RECEIVER,
+                channel = TransferChannel.DIRECT_LAN,
+                peerDeviceModel = "Xiaomi",
+                peerFingerprint = "fp_xiaomi",
+                transferType = TransferType.SINGLE_FILE,
+                totalBytes = localFile.length(),
+                manifestJson = """[{"relativePath":"secret_photo.jpg","fileSize":${localFile.length()}}]""",
+                tempFilePath = localFile.absolutePath,
+                status = SessionStatus.COMPLETED
+            )
+            transferRepository.createSession(session)
+
+            val revisionFlow = kotlinx.coroutines.flow.MutableStateFlow(0L)
+            var inVault = false
+            val fakeVault = object : com.filetransfer.app.domain.repository.IVaultRepository {
+                override val status = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.domain.model.VaultStatus())
+                override val vaultRevision = revisionFlow
+                override suspend fun initialize() {}
+                override suspend fun setup(password: CharArray) {}
+                override suspend fun unlock(password: CharArray) {}
+                override fun lock() {}
+                override suspend fun changePassword(current: CharArray, replacement: CharArray) {}
+                override suspend fun sources() = emptyList<com.filetransfer.app.domain.model.VaultSource>()
+                override suspend fun files() = emptyList<com.filetransfer.app.domain.model.VaultFile>()
+                override suspend fun fileSummaries(): List<com.filetransfer.app.domain.model.VaultFileSummary> {
+                    return if (inVault) {
+                        listOf(
+                            com.filetransfer.app.domain.model.VaultFileSummary(
+                                id = "vf_1",
+                                sessionId = session.sessionId,
+                                relativePath = "secret_photo.jpg",
+                                sourcePath = localFile.absolutePath,
+                                size = localFile.length(),
+                                state = com.filetransfer.app.domain.model.VaultFileState.READY,
+                                isExternal = false
+                            )
+                        )
+                    } else emptyList()
+                }
+                override suspend fun sessionCounts(): Map<String, Int> = if (inVault) mapOf(session.sessionId to 1) else emptyMap()
+                override suspend fun importFile(source: com.filetransfer.app.domain.model.VaultSource) = error("unused")
+                override suspend fun importExternalFile(input: com.filetransfer.app.domain.model.ExternalVaultInput) = error("unused")
+                override suspend fun retryCleanup(id: String) {}
+                override suspend fun preparePreview(id: String) = ""
+                override suspend fun export(id: String, output: java.io.OutputStream) {}
+                override suspend fun delete(id: String) {}
+                override suspend fun reset() {}
+            }
+
+            val vm = HistoryViewModel(
+                transferRepository = transferRepository,
+                openFileSecurelyUseCase = null,
+                customScope = CoroutineScope(Dispatchers.Unconfined),
+                vaultRepository = fakeVault
+            )
+            assertEquals(HistoryLocationState.IN_APP, vm.resolveSessionLocationState(null, session))
+
+            // Giả lập tệp đã được đưa vào Kho bảo mật (xóa bản sandbox, nâng revision)
+            assertTrue(localFile.delete())
+            inVault = true
+            revisionFlow.value = 1L
+
+            assertEquals(HistoryLocationState.IN_VAULT, vm.resolveSessionLocationState(null, session))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 

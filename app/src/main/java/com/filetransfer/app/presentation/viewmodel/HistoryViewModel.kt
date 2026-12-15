@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.domain.model.TransferSession
+import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.domain.model.VaultFileState
 import com.filetransfer.app.domain.model.VaultFileSummary
 import com.filetransfer.app.domain.repository.ITransferRepository
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +46,20 @@ data class HistoryFileChildItem(
     val sizeBytes: Long,
     val localFile: File? = null,
     val vaultFile: VaultFileSummary? = null
+)
+
+data class HistoryManifestItem(
+    val name: String,
+    val sizeBytes: Long,
+    val mimeType: String = ""
+)
+
+data class HistorySessionDisplaySummary(
+    val title: String,
+    val subtitleDetail: String? = null,
+    val fileCount: Int = 1,
+    val isMultiFile: Boolean = false,
+    val items: List<HistoryManifestItem> = emptyList()
 )
 
 data class HistoryUiState(
@@ -87,24 +103,12 @@ class HistoryViewModel(
         loadJob = scope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                transferRepository.getAllSessions().collect { sessions ->
-                    val vaultCounts = try {
-                        vaultRepository?.sessionCounts() ?: emptyMap()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        emptyMap()
-                    }
-                    val vaultFilesBySession = try {
-                        vaultRepository?.fileSummaries()
-                            ?.filter { !it.isExternal }
-                            ?.groupBy { it.sessionId }
-                            ?: emptyMap()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        emptyMap()
-                    }
+                val sessionsFlow = transferRepository.getAllSessions()
+                val sourceFlow = vaultRepository?.vaultRevision?.let { revFlow ->
+                    combine(sessionsFlow, revFlow) { sessions, _ -> sessions }
+                } ?: sessionsFlow
+                sourceFlow.collect { sessions ->
+                    val (vaultCounts, vaultFilesBySession) = fetchVaultSnapshot()
                     val received = sessions.filter { it.direction.isReceiver }
                     val sent = sessions.filter { it.direction.isSender }
                     _uiState.update { current ->
@@ -124,6 +128,42 @@ class HistoryViewModel(
                 _uiState.update { it.copy(isLoading = false, errorMessage = e.message ?: "Chưa tải được lịch sử.") }
             }
         }
+    }
+
+    fun refreshVaultState() {
+        val repo = vaultRepository ?: return
+        scope.launch(Dispatchers.IO) {
+            val (vaultCounts, vaultFilesBySession) = fetchVaultSnapshot(repo)
+            _uiState.update { current ->
+                current.copy(
+                    vaultCounts = vaultCounts,
+                    vaultFilesBySession = vaultFilesBySession
+                )
+            }
+        }
+    }
+
+    private suspend fun fetchVaultSnapshot(
+        repo: com.filetransfer.app.domain.repository.IVaultRepository? = vaultRepository
+    ): Pair<Map<String, Int>, Map<String, List<VaultFileSummary>>> {
+        val vaultCounts = try {
+            repo?.sessionCounts() ?: emptyMap()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        val vaultFilesBySession = try {
+            repo?.fileSummaries()
+                ?.filter { !it.isExternal }
+                ?.groupBy { it.sessionId }
+                ?: emptyMap()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return vaultCounts to vaultFilesBySession
     }
 
     fun selectTab(tab: HistoryTab) {
@@ -147,14 +187,7 @@ class HistoryViewModel(
         }
 
         if (context != null) {
-            val manifestName = runCatching {
-                val array = org.json.JSONArray(session.manifestJson)
-                if (array.length() > 0) {
-                    val obj = array.getJSONObject(0)
-                    val relPath = obj.optString("relativePath")
-                    if (relPath.isNotBlank()) relPath else obj.optString("fileName")
-                } else null
-            }.getOrNull()
+            val manifestName = parseManifestItems(session).firstOrNull()?.name
 
             if (!manifestName.isNullOrBlank()) {
                 val completedDir = File(context.filesDir, "${AppConstants.StorageDirectory.TRANSFERS}/${AppConstants.StorageDirectory.COMPLETED}")
@@ -256,14 +289,9 @@ class HistoryViewModel(
             val base = File(session.tempFilePath).name
             if (base.isNotBlank()) names.add(base)
         }
-        runCatching {
-            val array = org.json.JSONArray(session.manifestJson)
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val rel = obj.optString("relativePath")
-                val raw = if (rel.isNotBlank()) File(rel).name else obj.optString("fileName")
-                if (raw.isNotBlank()) names.add(raw)
-            }
+        parseManifestItems(session).forEach { item ->
+            val clean = File(item.name).name
+            if (clean.isNotBlank()) names.add(clean)
         }
         return names.distinct()
     }
@@ -479,31 +507,113 @@ class HistoryViewModel(
             AppConstants.StorageDirectory.FOLDER_PREFIX
         )
 
-        /** Trích xuất tên tệp hiển thị từ manifestJson, fallback về basename của tempFilePath thật. */
-        fun resolveDisplayFileName(session: TransferSession): String? {
-            val fromManifest = runCatching {
-                val trimmed = session.manifestJson.trim()
-                when {
-                    trimmed.startsWith("[") -> {
-                        val array = org.json.JSONArray(trimmed)
-                        if (array.length() > 0) {
-                            val obj = array.getJSONObject(0)
-                            val rel = obj.optString("relativePath")
-                            if (rel.isNotBlank()) rel else obj.optString("fileName")
-                        } else null
-                    }
-                    trimmed.isNotBlank() && trimmed != "[]" -> trimmed
-                    else -> null
-                }
-            }.getOrNull()
-            if (!fromManifest.isNullOrBlank()) return fromManifest
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "mov", "avi", "webm", "3gp", "m4v")
+        private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "aac", "flac", "ogg", "m4a")
 
+        fun parseManifestItems(session: TransferSession): List<HistoryManifestItem> {
+            val trimmed = session.manifestJson.trim()
+            if (trimmed.isBlank() || trimmed == "[]") return emptyList()
+            if (trimmed.startsWith("[")) {
+                return runCatching {
+                    val array = org.json.JSONArray(trimmed)
+                    buildList {
+                        for (i in 0 until array.length()) {
+                            val obj = array.optJSONObject(i) ?: continue
+                            val rel = obj.optString("relativePath").trim()
+                            val fallbackName = obj.optString("fileName").trim()
+                            val rawName = rel.ifBlank { fallbackName }
+                            if (rawName.isBlank()) continue
+                            val baseName = File(rawName.replace('\\', '/')).name.ifBlank { rawName }
+                            add(
+                                HistoryManifestItem(
+                                    name = baseName,
+                                    sizeBytes = obj.optLong("fileSize", 0L).coerceAtLeast(0L),
+                                    mimeType = obj.optString("mimeType", "").trim()
+                                )
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+            return listOf(
+                HistoryManifestItem(
+                    name = trimmed,
+                    sizeBytes = session.totalBytes.coerceAtLeast(0L),
+                    mimeType = ""
+                )
+            )
+        }
+
+        private fun resolveNonPlaceholderTempFileName(session: TransferSession): String? {
             val rawPath = session.tempFilePath.trim()
             if (rawPath.isBlank()) return null
             val baseName = File(rawPath).name.trim()
             if (baseName.isBlank()) return null
             val isPlaceholder = PLACEHOLDER_PREFIXES.any { baseName.startsWith(it, ignoreCase = true) }
             return baseName.takeUnless { isPlaceholder }
+        }
+
+        private fun buildMediaCompositionSummary(items: List<HistoryManifestItem>): String {
+            var images = 0
+            var videos = 0
+            var audios = 0
+            var others = 0
+            for (item in items) {
+                val mime = item.mimeType.lowercase()
+                val ext = item.name.substringAfterLast('.', "").lowercase()
+                when {
+                    mime.startsWith("image/") || ext in IMAGE_EXTENSIONS -> images++
+                    mime.startsWith("video/") || ext in VIDEO_EXTENSIONS -> videos++
+                    mime.startsWith("audio/") || ext in AUDIO_EXTENSIONS -> audios++
+                    else -> others++
+                }
+            }
+            val parts = mutableListOf<String>()
+            if (images > 0) parts.add("$images ảnh")
+            if (videos > 0) parts.add("$videos video")
+            if (audios > 0) parts.add("$audios âm thanh")
+            if (others > 0) parts.add(if (parts.isEmpty()) "$others tệp" else "$others tệp khác")
+            return parts.joinToString(", ")
+        }
+
+        fun resolveDisplaySummary(session: TransferSession): HistorySessionDisplaySummary {
+            val items = parseManifestItems(session)
+            if (items.size > 1) {
+                val firstName = items.first().name
+                val remaining = items.size - 1
+                return HistorySessionDisplaySummary(
+                    title = "${items.size} tệp tin ($firstName và $remaining tệp khác)",
+                    subtitleDetail = buildMediaCompositionSummary(items),
+                    fileCount = items.size,
+                    isMultiFile = true,
+                    items = items
+                )
+            }
+            if (items.size == 1) {
+                val single = items.first()
+                return HistorySessionDisplaySummary(
+                    title = single.name,
+                    subtitleDetail = null,
+                    fileCount = 1,
+                    isMultiFile = session.transferType == TransferType.BATCH_FILES,
+                    items = items
+                )
+            }
+            val tempName = resolveNonPlaceholderTempFileName(session)
+            return HistorySessionDisplaySummary(
+                title = tempName.orEmpty(),
+                subtitleDetail = null,
+                fileCount = if (session.transferType == TransferType.BATCH_FILES) 0 else 1,
+                isMultiFile = session.transferType == TransferType.BATCH_FILES,
+                items = emptyList()
+            )
+        }
+
+        /** Trích xuất tiêu đề tệp hiển thị từ manifestJson, fallback về basename của tempFilePath thật. */
+        fun resolveDisplayFileName(session: TransferSession): String? {
+            val summary = resolveDisplaySummary(session)
+            return summary.title.takeIf { it.isNotBlank() }
         }
     }
 }

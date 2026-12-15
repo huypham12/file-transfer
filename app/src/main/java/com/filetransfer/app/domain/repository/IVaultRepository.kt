@@ -1,12 +1,17 @@
 package com.filetransfer.app.domain.repository
 
 import com.filetransfer.app.domain.model.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.OutputStream
+
+private val DefaultVaultRevisionFlow: StateFlow<Long> = MutableStateFlow(0L)
 
 /** Local storage contract. Passwords and plaintext keys must never be persisted. */
 interface IVaultRepository {
     val status: StateFlow<VaultStatus>
+    val vaultRevision: StateFlow<Long>
+        get() = DefaultVaultRevisionFlow
     suspend fun initialize()
     suspend fun setup(password: CharArray)
     suspend fun unlock(password: CharArray)
