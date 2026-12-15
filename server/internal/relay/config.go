@@ -29,6 +29,8 @@ type ServerConfig struct {
 	TrustLoopbackProxy   bool
 	PreSenderWaitTimeout time.Duration
 	MaxBridgeTTL         time.Duration
+	PingInterval         time.Duration
+	PongWait             time.Duration
 	DiscoveryEnabled     bool
 	DiscoveryPort        int
 }
@@ -72,6 +74,8 @@ func DefaultConfig() *ServerConfig {
 		TrustLoopbackProxy:   trustLoopback,
 		PreSenderWaitTimeout: time.Duration(preSenderWaitSec) * time.Second,
 		MaxBridgeTTL:         time.Duration(maxBridgeTtlSec) * time.Second,
+		PingInterval:         15 * time.Second,
+		PongWait:             35 * time.Second,
 		DiscoveryEnabled:     discoveryEnabled,
 		DiscoveryPort:        discoveryPort,
 	}

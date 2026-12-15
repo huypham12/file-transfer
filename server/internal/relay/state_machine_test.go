@@ -450,3 +450,89 @@ func TestStateMachine_WaitingSenderOnlyClosesOnTTLExpiry(t *testing.T) {
 	}
 	t.Fatalf("Hub chưa dọn bridge StateSenderOnly sau TTL, còn: %d", hub.CountActiveBridges())
 }
+
+// Kịch bản 9: Khi bridge đang StateActive (half-open/kẹt handshake), Sender chính chủ tái kết nối phải đóng bridge cũ và mở bridge mới sạch cho Receiver ghép cặp lại.
+func TestStateMachine_ActiveBridge_SenderReconnectResetsCleanly(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PingInterval = 5 * time.Second
+	cfg.PongWait = 15 * time.Second
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+	defer hub.CloseAll()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	sid := "sm_active_sender_reconnect_001"
+	ticketS := "owner_sender_ticket_123456"
+	ticketR := "owner_receiver_ticket_654321"
+	peerHash := sha256Hex(ticketR)
+
+	sOld, respS1 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:         "ATTACH_STREAM",
+		StreamId:       sid,
+		Role:           "SENDER",
+		AuthTicket:     ticketS,
+		PeerTicketHash: peerHash,
+		TtlSeconds:     120,
+	})
+	defer sOld.Close()
+	if respS1.Status != "ATTACHED" {
+		t.Fatalf("Sender cũ ATTACH thất bại: %+v", respS1)
+	}
+
+	rOld, respR1 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+	})
+	defer rOld.Close()
+	if respR1.Status != "ATTACHED" {
+		t.Fatalf("Receiver cũ ATTACH thất bại: %+v", respR1)
+	}
+
+	// Sender mới tái kết nối trong khi bridge cũ đang StateActive
+	sNew, respS2 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:         "ATTACH_STREAM",
+		StreamId:       sid,
+		Role:           "SENDER",
+		AuthTicket:     ticketS,
+		PeerTicketHash: peerHash,
+		TtlSeconds:     120,
+	})
+	defer sNew.Close()
+	if respS2.Status != "ATTACHED" {
+		t.Fatalf("Sender mới ATTACH thất bại: %+v", respS2)
+	}
+
+	// Receiver cũ phải bị đóng kết nối ngay để thoát trạng thái chờ handshake treo
+	_ = rOld.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := rOld.ReadMessage(); err == nil {
+		t.Fatalf("Receiver cũ trên bridge kẹt phải bị đóng kết nối ngay")
+	}
+
+	// Receiver mới gắn vào phải ghép cặp với Sender mới và truyền dữ liệu thành công
+	rNew, respR2 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+	})
+	defer rNew.Close()
+	if respR2.Status != "ATTACHED" {
+		t.Fatalf("Receiver mới ATTACH thất bại: %+v", respR2)
+	}
+
+	msg := []byte("clean-new-tls-client-hello")
+	if err := rNew.WriteMessage(websocket.BinaryMessage, msg); err != nil {
+		t.Fatalf("Receiver mới gửi thất bại: %v", err)
+	}
+	_ = sNew.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, got, err := sNew.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || string(got) != string(msg) {
+		t.Fatalf("Sender mới đọc sai dữ liệu: err=%v mt=%d got=%q", err, mt, string(got))
+	}
+}

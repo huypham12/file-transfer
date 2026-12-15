@@ -22,6 +22,9 @@ const (
 	DefaultPreSenderWaitTimeout = 30 * time.Second
 	// DefaultMaxBridgeTTL là trần TTL tối đa bảo vệ tài nguyên máy chủ
 	DefaultMaxBridgeTTL = 3600 * time.Second
+	// DefaultPingInterval / DefaultPongWait phát hiện socket half-open khi mất mạng đột ngột
+	DefaultPingInterval = 15 * time.Second
+	DefaultPongWait     = 35 * time.Second
 	// DefaultQueueCapacity là dung lượng hàng đợi đệm RAM mặc định
 	DefaultQueueCapacity = 80
 )
@@ -71,6 +74,13 @@ func (sc *SafeConn) WriteJSON(v interface{}) error {
 	return sc.Conn.WriteJSON(v)
 }
 
+func (sc *SafeConn) WritePing() error {
+	sc.writeMu.Lock()
+	defer sc.writeMu.Unlock()
+	deadline := time.Now().Add(DefaultWriteDeadline)
+	return sc.Conn.WriteControl(websocket.PingMessage, nil, deadline)
+}
+
 type StreamPayload struct {
 	MsgType int
 	Data    []byte
@@ -94,6 +104,8 @@ type ChannelBridge struct {
 	TtlDuration               time.Duration
 	preSenderWaitTimeout      time.Duration
 	maxBridgeTTL              time.Duration
+	pingInterval              time.Duration
+	pongWait                  time.Duration
 	requireAuthTicket         bool
 	state                     BridgeState
 	senderTicketHash          []byte
@@ -114,6 +126,8 @@ func NewChannelBridge(streamId string, config *ServerConfig, onClosed func(strea
 	queueSize := DefaultQueueCapacity
 	preWait := DefaultPreSenderWaitTimeout
 	maxTTL := DefaultMaxBridgeTTL
+	pingInterval := DefaultPingInterval
+	pongWait := DefaultPongWait
 	requireAuth := true
 	if config != nil {
 		if config.ChannelQueueSize > 0 {
@@ -124,6 +138,12 @@ func NewChannelBridge(streamId string, config *ServerConfig, onClosed func(strea
 		}
 		if config.MaxBridgeTTL > 0 {
 			maxTTL = config.MaxBridgeTTL
+		}
+		if config.PingInterval > 0 {
+			pingInterval = config.PingInterval
+		}
+		if config.PongWait > 0 {
+			pongWait = config.PongWait
 		}
 		requireAuth = config.RequireAuthTicket
 	}
@@ -136,6 +156,8 @@ func NewChannelBridge(streamId string, config *ServerConfig, onClosed func(strea
 		TtlDuration:          DefaultBridgeTTL,
 		preSenderWaitTimeout: preWait,
 		maxBridgeTTL:         maxTTL,
+		pingInterval:         pingInterval,
+		pongWait:             pongWait,
 		requireAuthTicket:    requireAuth,
 		state:                StateEmpty,
 		onClosed:             onClosed,
@@ -297,6 +319,14 @@ func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, pee
 		}
 	}
 
+	// Nếu cầu nối đang StateActive và chính chủ Sender vừa mở kết nối mới -> đóng bridge cũ trước khi chạm vào newSender
+	if b.state == StateActive {
+		b.mu.Unlock()
+		log.Printf("[Bridge %s] Đóng bridge Active cũ khi Sender tái kết nối để tránh kẹt handshake", b.StreamId)
+		b.Close()
+		return AttachClosed
+	}
+
 	// Ràng buộc vé Sender & expectedReceiverHash từ Sender chính chủ
 	if len(b.senderTicketHash) == 0 {
 		b.senderTicketHash = make([]byte, len(senderHash))
@@ -341,8 +371,8 @@ func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, pee
 			b.pendingReceiverTicketHash = nil
 			b.state = StateSenderOnly
 		}
-	case StateSenderOnly, StateActive:
-		// Sender chính chủ reconnect -> giữ nguyên trạng thái hiện tại với TTL đã reset
+	case StateSenderOnly:
+		// Sender chính chủ reconnect khi chưa có Receiver -> giữ trạng thái SENDER_ONLY với TTL đã reset
 	}
 	b.mu.Unlock()
 
@@ -452,7 +482,9 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 }
 
 func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role string) {
+	stopPing := make(chan struct{})
 	defer func() {
+		close(stopPing)
 		b.mu.Lock()
 		isCurrent := false
 		if role == "Sender" && b.SenderConn == conn {
@@ -467,6 +499,32 @@ func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role 
 		}
 	}()
 
+	if b.pingInterval > 0 && b.pongWait > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(b.pongWait))
+		conn.SetPongHandler(func(string) error {
+			_ = conn.SetReadDeadline(time.Now().Add(b.pongWait))
+			return nil
+		})
+		go func() {
+			ticker := time.NewTicker(b.pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopPing:
+					return
+				case <-b.done:
+					return
+				case <-ticker.C:
+					if err := conn.WritePing(); err != nil {
+						log.Printf("[Bridge %s] Ping tới %s thất bại (%v), đóng kết nối chết.", b.StreamId, role, err)
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	for {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
@@ -477,6 +535,9 @@ func (b *ChannelBridge) readLoop(conn *SafeConn, out chan<- StreamPayload, role 
 				log.Printf("[Bridge %s] Kết nối %s bị ngắt: %v", b.StreamId, role, err)
 			}
 			return
+		}
+		if b.pongWait > 0 {
+			_ = conn.SetReadDeadline(time.Now().Add(b.pongWait))
 		}
 
 		select {

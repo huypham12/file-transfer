@@ -121,9 +121,9 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 		// Bọc SafeConn một lần duy nhất để mọi WriteJSON / WriteMessage đều đồng bộ qua writeMu
 		safeConn := NewSafeConn(conn)
 
-		// Thử tối đa 2 lần phòng trường hợp bridge cũ vừa chuyển StateClosed ngay khoảnh khắc tra cứu
+		// Thử tối đa 3 lần phòng trường hợp bridge cũ vừa chuyển StateClosed ngay khoảnh khắc tra cứu
 		var outcome AttachOutcome
-		for attempt := 0; attempt < 2; attempt++ {
+		for attempt := 0; attempt < 3; attempt++ {
 			bridge, isNew := hub.GetOrCreateBridge(attachMsg.StreamId)
 			if bridge == nil {
 				_ = safeConn.WriteJSON(AttachResponse{
