@@ -165,6 +165,36 @@ class RequestConnectionUseCase(
         var maxAttempts = if (inReconnectLanMode) reconnectPolicy.maxLanReconnectAttempts.coerceAtLeast(1) else 1
         var lanAttemptIndex = 0
         var lastLanException: Throwable? = null
+        var hasEnteredTransfer = session.confirmedOffset > 0L
+        val lanTrackedCallback = object : TransferProgressCallback {
+            override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
+                if (bytesTransferred > 0L) hasEnteredTransfer = true
+                callback?.onProgress(bytesTransferred, totalBytes, speedBytesPerSec)
+            }
+            override fun onStateChanged(newState: TransferEngineState) {
+                if (newState == TransferEngineState.TRANSFERRING || newState == TransferEngineState.PAUSED) {
+                    hasEnteredTransfer = true
+                }
+                callback?.onStateChanged(newState)
+            }
+            override fun onPauseOriginChanged(isPausedBySender: Boolean) {
+                callback?.onPauseOriginChanged(isPausedBySender)
+            }
+            override fun onItemProgress(itemIndex: Int, totalItems: Int, itemName: String) {
+                hasEnteredTransfer = true
+                callback?.onItemProgress(itemIndex, totalItems, itemName)
+            }
+            override fun onCompleted(transferId: String, finalSha256: String) {
+                hasEnteredTransfer = true
+                callback?.onCompleted(transferId, finalSha256)
+            }
+            override fun onError(errorCode: String, message: String) {
+                callback?.onError(errorCode, message)
+            }
+            override fun onChannelChanged(channel: TransferChannel) {
+                callback?.onChannelChanged(channel)
+            }
+        }
 
         while (lanAttemptIndex < maxAttempts) {
             if (isAborted?.invoke() == true) {
@@ -202,7 +232,7 @@ class RequestConnectionUseCase(
                 deviceManufacturer = myProfile.manufacturer,
                 deviceFingerprint = myProfile.fingerprint,
                 timeoutMs = probeTimeoutMs,
-                callback = callback,
+                callback = lanTrackedCallback,
                 onManifestRiskCheck = onManifestRiskCheck,
                 tempDirectory = tempDirectory
             )
@@ -235,10 +265,18 @@ class RequestConnectionUseCase(
                 continue
             }
 
+            if (!inReconnectLanMode && hasEnteredTransfer) {
+                // Đã từng truyền dữ liệu trên LAN (vd: bên gửi tắt Wi-Fi gây SocketTimeoutException) -> thử nối lại LAN ngắn & cho phép fallback Relay
+                inReconnectLanMode = true
+                maxAttempts = reconnectPolicy.maxLanReconnectAttempts.coerceAtLeast(1)
+            }
+
             lanAttemptIndex++
-            if (lanAttemptIndex < maxAttempts && reconnectPolicy.lanReconnectDelayMs > 0L) {
+            if (lanAttemptIndex < maxAttempts) {
                 callback?.onStateChanged(TransferEngineState.RECONNECTING)
-                delay(reconnectPolicy.lanReconnectDelayMs)
+                if (reconnectPolicy.lanReconnectDelayMs > 0L) {
+                    delay(reconnectPolicy.lanReconnectDelayMs)
+                }
             }
         }
 
