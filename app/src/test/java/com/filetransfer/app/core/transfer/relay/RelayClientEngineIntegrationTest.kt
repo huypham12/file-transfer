@@ -175,11 +175,20 @@ class RelayClientEngineIntegrationTest {
                         }
                     }
 
-                    private fun closePeer(code: Int, reason: String) {
+                    private fun closePeerIfCurrent(code: Int, reason: String) {
                         currentStreamId?.let { sId ->
                             val pair = bridges[sId] ?: return@let
                             val peer = synchronized(pair) {
-                                if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                                val isCurrent = if (currentRole == "SENDER") {
+                                    pair.senderSocket === currentSocket
+                                } else {
+                                    pair.receiverSocket === currentSocket
+                                }
+                                if (!isCurrent) return@synchronized null
+                                if (currentRole == "SENDER") pair.senderSocket = null else pair.receiverSocket = null
+                                val target = if (currentRole == "SENDER") pair.receiverSocket else pair.senderSocket
+                                if (currentRole == "SENDER") pair.receiverSocket = null else pair.senderSocket = null
+                                target
                             }
                             runCatching { peer?.close(code, reason) }
                         }
@@ -187,15 +196,15 @@ class RelayClientEngineIntegrationTest {
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                         runCatching { webSocket.close(code, reason) }
-                        closePeer(1000, "Peer closing")
+                        closePeerIfCurrent(1000, "Peer closing")
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        closePeer(1000, "Peer closed")
+                        closePeerIfCurrent(1000, "Peer closed")
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        closePeer(1011, "Peer failure")
+                        closePeerIfCurrent(1011, "Peer failure")
                     }
                 }
 
@@ -2003,5 +2012,211 @@ class RelayClientEngineIntegrationTest {
         val received = withTimeout(8_000L) { receiverJob.await() }
         assertNotNull(received)
         assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(received!!))
+    }
+
+    @Test
+    fun testRelayBatch5Files_senderDisconnectMidThirdFile_autoReconnectsAndResumesWithoutDroppingToZero() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val srcDir = tempFolder.newFolder("relay_batch5_src")
+        fun writeDeterministic(name: String, sizeBytes: Int, seed: Int): File {
+            val f = File(srcDir, name)
+            FileOutputStream(f).use { fos ->
+                val buf = ByteArray(8192)
+                var rem = sizeBytes
+                var idx = seed
+                while (rem > 0) {
+                    for (i in buf.indices) buf[i] = ((idx + i) and 0xFF).toByte()
+                    val n = minOf(buf.size, rem)
+                    fos.write(buf, 0, n)
+                    rem -= n
+                    idx += n
+                }
+            }
+            return f
+        }
+
+        val files = listOf(
+            writeDeterministic("anh-phong-canh-66-1.jpg", 179 * 1024, 1),
+            writeDeterministic("images.jpeg", 11 * 1024 + 100, 7),
+            writeDeterministic("VID_20261114_205636.mp4", 2600 * 1024, 19),
+            writeDeterministic("VID_20261114_205701.mp4", 900 * 1024, 53),
+            writeDeterministic("images (1).jpeg", 25 * 1024 + 800, 91)
+        )
+        val expectedShas = files.map { Sha256StreamCalculator.calculateFileSha256(it) }
+        val sources = files.mapIndexed { idx, f ->
+            com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(f).copy(sha256 = expectedShas[idx])
+        }
+        val totalBytes = sources.sumOf { it.sizeBytes }
+
+        val sessionId = UUID.randomUUID().toString()
+        val token = "batch5-relay-resume-token"
+        val senderDao = com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        val receiverDao = com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        receiverDao.insertSession(
+            com.filetransfer.app.data.local.db.entity.TransferSessionEntity(
+                sessionId = sessionId,
+                sessionToken = "",
+                direction = "RECEIVER",
+                channel = "RELAY_E2EE",
+                transferType = "BATCH_FILES",
+                totalBytes = totalBytes,
+                confirmedOffset = 0L,
+                status = "HANDSHAKING",
+                startedAt = System.currentTimeMillis()
+            )
+        )
+
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
+            totalBytes = totalBytes,
+            confirmedOffset = 0L
+        )
+        val receiverSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = com.filetransfer.app.domain.model.TransferType.BATCH_FILES,
+            totalBytes = totalBytes,
+            confirmedOffset = 0L
+        )
+
+        val completedRoot = tempFolder.newFolder("relay_batch5_completed")
+        val tempRoot = tempFolder.newFolder("relay_batch5_temp")
+        val targetBatchDir = File(completedRoot, "batch_${sessionId.take(8)}")
+
+        val disconnectedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val senderDisconnectTriggered = CompletableDeferred<Unit>()
+        val receiverMidThirdReady = CompletableDeferred<Unit>()
+        lateinit var senderEngine: RelayClientEngine
+        val gatingSourceReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openInputStream(source: com.filetransfer.app.domain.model.OutgoingFileSource): java.io.InputStream? {
+                val base = com.filetransfer.app.domain.model.LocalFileSourceContentReader.openInputStream(source) ?: return null
+                if (disconnectedOnce.get() || source.fileName != "VID_20261114_205636.mp4") return base
+                return object : java.io.FilterInputStream(base) {
+                    private var readBytes = 0L
+                    private var pausedForThrottle = false
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!pausedForThrottle && readBytes >= 600 * 1024L) {
+                            pausedForThrottle = true
+                            // Đợi Receiver thực sự nhận và báo tiến trình vượt 500KB vào tệp #3
+                            runCatching {
+                                kotlinx.coroutines.runBlocking {
+                                    withTimeout(3_000L) { receiverMidThirdReady.await() }
+                                }
+                            }
+                        }
+                        if (!disconnectedOnce.get() && readBytes >= 1_100_000L) {
+                            if (disconnectedOnce.compareAndSet(false, true)) {
+                                Thread.sleep(150)
+                                senderEngine.resetConnectionForNetworkChange(forceWhenActive = true)
+                                senderDisconnectTriggered.complete(Unit)
+                                Thread.sleep(500)
+                            }
+                        }
+                        val n = super.read(b, off, len)
+                        if (n > 0) readBytes += n
+                        return n
+                    }
+                }
+            }
+
+            override fun openSeekableChannel(source: com.filetransfer.app.domain.model.OutgoingFileSource): com.filetransfer.app.domain.model.SeekableSourceChannel? {
+                return if (!disconnectedOnce.get() && source.fileName == "VID_20261114_205636.mp4") null
+                else com.filetransfer.app.domain.model.LocalFileSourceContentReader.openSeekableChannel(source)
+            }
+        }
+        senderEngine = RelayClientEngine(sessionDao = senderDao, sourceReader = gatingSourceReader)
+        val receiverEngine = RelayClientEngine(sessionDao = receiverDao)
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        val progressEventsBeforeDisconnect = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val progressEventsAfterDisconnect = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val reconnectingObserved = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val rJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.receiveFileViaRelayWithRetry(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetBatchDir,
+                expectedSha256 = "",
+                relayClientId = "batch5-client-id",
+                expectedSenderCertSha256 = expectedSenderFp,
+                expectedTotalBytes = totalBytes,
+                tempDirectory = tempRoot,
+                maxRetries = 5,
+                handshakeTimeoutMs = 3_000L,
+                backoffDelays = listOf(150L, 150L, 150L, 150L, 150L),
+                callback = object : TransferProgressCallback {
+                    override fun onStateChanged(newState: TransferEngineState) {
+                        if (disconnectedOnce.get() && newState == TransferEngineState.RECONNECTING) {
+                            reconnectingObserved.set(true)
+                        }
+                    }
+
+                    override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
+                        if (!disconnectedOnce.get()) {
+                            progressEventsBeforeDisconnect.add(bytesTransferred)
+                            if (bytesTransferred >= 500_000L && !receiverMidThirdReady.isCompleted) {
+                                receiverMidThirdReady.complete(Unit)
+                            }
+                        } else {
+                            progressEventsAfterDisconnect.add(bytesTransferred)
+                        }
+                    }
+                }
+            )
+        }
+
+        // Lần 1 phía gửi: chạy cho tới khi bị ngắt giữa tệp #3
+        val sJob1 = async(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                senderEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    expectedSha256 = "",
+                    sources = sources
+                )
+            }
+        }
+        withTimeout(15_000L) {
+            senderDisconnectTriggered.await()
+            sJob1.await()
+        }
+
+        // Lần 2 phía gửi: mô phỏng máy ảo bật lại Wi-Fi và nối lại Relay với confirmedOffset = 0L ban đầu
+        val sJob2 = async(kotlinx.coroutines.Dispatchers.IO) {
+            senderEngine.sendFileViaRelay(
+                relayWsUrl = relayUrl,
+                session = senderSession,
+                expectedSha256 = "",
+                sources = sources,
+                initialConnectState = TransferEngineState.RECONNECTING
+            )
+        }
+
+        val downloadedDir = withTimeout(20_000L) { rJob.await() }
+        assertTrue("Phiên gửi lần 2 phải hoàn tất", withTimeout(10_000L) { sJob2.await() })
+        assertNotNull(downloadedDir)
+        assertTrue(reconnectingObserved.get())
+
+        val minProgressAfterReconnect = progressEventsAfterDisconnect.minOrNull() ?: 0L
+        val firstFilesSum = files[0].length() + files[1].length()
+        assertTrue(
+            "Thanh tiến trình sau khi tự nối lại phải tiếp tục từ giữa tệp #3 (>= 500KB, > 2 ảnh đầu $firstFilesSum), thực tế minAfter=$minProgressAfterReconnect",
+            minProgressAfterReconnect >= 500_000L && minProgressAfterReconnect > firstFilesSum
+        )
+
+        files.forEachIndexed { idx, src ->
+            val outFile = File(downloadedDir!!, src.name)
+            assertTrue("Thiếu tệp ${src.name}", outFile.exists())
+            assertEquals("SHA-256 tệp ${src.name} phải khớp 100%", expectedShas[idx], Sha256StreamCalculator.calculateFileSha256(outFile))
+        }
     }
 }

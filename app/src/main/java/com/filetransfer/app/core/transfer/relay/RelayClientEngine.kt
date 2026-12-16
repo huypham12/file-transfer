@@ -905,13 +905,15 @@ class RelayClientEngine(
                         }
                     )
                 } catch (ioe: IOException) {
-                    runCatching {
-                        channel.sendFrame(
-                            serializer.buildErrorAlertFrame(
-                                streamIdInt,
-                                ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                    if (ioe is SequentialBatchStreamer.SourceReadException) {
+                        runCatching {
+                            channel.sendFrame(
+                                serializer.buildErrorAlertFrame(
+                                    streamIdInt,
+                                    ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                                )
                             )
-                        )
+                        }
                     }
                     throw ioe
                 }
@@ -1154,12 +1156,7 @@ class RelayClientEngine(
 
         val effectiveTempDir = (tempDirectory ?: targetFile.parentFile)?.apply { mkdirs() }
         val directFallbackPart = File(effectiveTempDir, "${targetFile.name}.part")
-        var partFile = SharedTransferTempFiles.resolveSingleTempFile(
-            sessionId = session.sessionId,
-            tempDirectory = tempDirectory,
-            directFallbackFile = directFallbackPart,
-            totalFileSize = expectedTotalBytes.coerceAtLeast(session.totalBytes)
-        ).also { activePartFile = it }
+        lateinit var partFile: File
 
         var raf: RandomAccessFile? = null
         var fileChannel: FileChannel? = null
@@ -1342,6 +1339,10 @@ class RelayClientEngine(
                     throw sec
                 }
 
+                SafeLogger.i(
+                    "RelayClientEngine",
+                    "Batch resume sid=${session.sessionId.take(8)} dbOffset=$dbOffset startOffset=${resumePlan.startOffset} fileIdx=${resumePlan.startFileIndex}/${accepted.manifest.size} total=$totalFileSize"
+                )
                 channel.sendFrame(
                     serializer.buildRequestStreamFrame(
                         streamIdInt,

@@ -52,6 +52,12 @@ data class BatchResumePlan(
 object SequentialBatchStreamer {
 
     /**
+     * Lỗi I/O phát sinh trực tiếp khi mở hoặc đọc dữ liệu từ tệp nguồn cục bộ/SAF,
+     * dùng để phân biệt với lỗi I/O mạng khi gửi frame qua socket/WebSocket.
+     */
+    class SourceReadException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+    /**
      * Thu thập danh sách [OutgoingFileSource] từ một thư mục cục bộ theo thứ tự từ điển xác định.
      */
     fun collectSourcesFromDirectory(sourceDir: File): List<OutgoingFileSource> {
@@ -113,19 +119,33 @@ object SequentialBatchStreamer {
             val localOffset = (currentOffset - cumulativeStart).coerceAtLeast(0L)
             var fileRemaining = source.sizeBytes - localOffset
 
-            val seekable = reader.openSeekableChannel(source)
+            val seekable = try {
+                reader.openSeekableChannel(source)
+            } catch (ioe: IOException) {
+                throw SourceReadException("Không thể mở kênh đọc tệp: ${source.fileName}", ioe)
+            }
             val fallbackStream = if (seekable == null) {
-                reader.openInputStream(source)
-                    ?: throw IOException("Không thể mở luồng đọc tệp: ${source.fileName}")
+                try {
+                    reader.openInputStream(source)
+                        ?: throw SourceReadException("Không thể mở luồng đọc tệp: ${source.fileName}")
+                } catch (sre: SourceReadException) {
+                    throw sre
+                } catch (ioe: IOException) {
+                    throw SourceReadException("Không thể mở luồng đọc tệp: ${source.fileName}", ioe)
+                }
             } else {
                 null
             }
 
             try {
-                if (seekable != null) {
-                    seekable.channel.position(localOffset)
-                } else if (fallbackStream != null && localOffset > 0L) {
-                    skipExactly(fallbackStream, localOffset)
+                try {
+                    if (seekable != null) {
+                        seekable.channel.position(localOffset)
+                    } else if (fallbackStream != null && localOffset > 0L) {
+                        skipExactly(fallbackStream, localOffset)
+                    }
+                } catch (ioe: IOException) {
+                    throw SourceReadException("Không thể tua tới vị trí resume của tệp: ${source.fileName}", ioe)
                 }
 
                 while (fileRemaining > 0L && !isCancelled()) {
@@ -142,13 +162,17 @@ object SequentialBatchStreamer {
                     val buffer = bufferPool.acquire()
                     val chunkData = try {
                         val maxToRead = minOf(buffer.size.toLong(), fileRemaining).toInt()
-                        val bytesRead = if (seekable != null) {
-                            seekable.channel.read(ByteBuffer.wrap(buffer, 0, maxToRead))
-                        } else {
-                            fallbackStream!!.read(buffer, 0, maxToRead)
+                        val bytesRead = try {
+                            if (seekable != null) {
+                                seekable.channel.read(ByteBuffer.wrap(buffer, 0, maxToRead))
+                            } else {
+                                fallbackStream!!.read(buffer, 0, maxToRead)
+                            }
+                        } catch (ioe: IOException) {
+                            throw SourceReadException("Lỗi đọc dữ liệu từ tệp nguồn ${source.fileName}", ioe)
                         }
                         if (bytesRead <= 0) {
-                            throw IOException("Tệp nguồn ${source.fileName} bị rút ngắn hoặc không đọc đủ dữ liệu khi đang truyền")
+                            throw SourceReadException("Tệp nguồn ${source.fileName} bị rút ngắn hoặc không đọc đủ dữ liệu khi đang truyền")
                         }
                         if (bytesRead == buffer.size) buffer.copyOf() else buffer.copyOfRange(0, bytesRead)
                     } finally {
@@ -233,20 +257,30 @@ object SequentialBatchStreamer {
             } else {
                 validLen
             }
-            return BatchResumePlan(
+            val plan = BatchResumePlan(
                 startOffset = cumulativeBase + resumeLocal,
                 startFileIndex = index,
                 startFileLocalOffset = resumeLocal,
                 totalBytes = totalBytes
             )
+            SafeLogger.i(
+                "SequentialBatchStreamer",
+                "resolveBatchResumePlan sid=${sessionId.take(8)} idx=$index/${manifest.size} validLen=$validLen dbLocal=$dbLocal dbOffset=$confirmedDbOffset startOffset=${plan.startOffset} total=$totalBytes"
+            )
+            return plan
         }
 
-        return BatchResumePlan(
+        val completedPlan = BatchResumePlan(
             startOffset = totalBytes,
             startFileIndex = manifest.size,
             startFileLocalOffset = 0L,
             totalBytes = totalBytes
         )
+        SafeLogger.i(
+            "SequentialBatchStreamer",
+            "resolveBatchResumePlan sid=${sessionId.take(8)} allCompleted idx=${manifest.size}/${manifest.size} dbOffset=$confirmedDbOffset total=$totalBytes"
+        )
+        return completedPlan
     }
 
     /**
@@ -433,9 +467,21 @@ object SequentialBatchStreamer {
                     SafeFileDeleter.wipeAndSanitizeFile(partFile)
                 }
             } catch (e: Throwable) {
+                val shouldWipe = e is CancellationException ||
+                    e is SecurityException ||
+                    e is DomainError.CryptoTampered ||
+                    e is DomainError.ManifestMismatch ||
+                    isCancelled()
+                if (!shouldWipe) {
+                    fileChannel?.let { ch ->
+                        if (ch.isOpen) {
+                            runCatching { checkpointTracker.flushFinal(ch) }
+                        }
+                    }
+                }
                 try { fileChannel?.close() } catch (_: Throwable) {}
                 try { raf?.close() } catch (_: Throwable) {}
-                if (e is CancellationException || e is SecurityException || e is DomainError.CryptoTampered || e is DomainError.ManifestMismatch || isCancelled()) {
+                if (shouldWipe) {
                     sessionPartFiles.forEach { runCatching { SafeFileDeleter.wipeAndSanitizeFile(it) } }
                     runCatching { SafeFileDeleter.wipeDirectory(completedBatchDir) }
                 }

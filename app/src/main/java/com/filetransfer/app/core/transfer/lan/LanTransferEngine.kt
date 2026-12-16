@@ -931,13 +931,15 @@ class LanTransferEngine(
                             }
                         )
                     } catch (ioe: IOException) {
-                        runCatching {
-                            channel.sendFrame(
-                                serializer.buildErrorAlertFrame(
-                                    streamId,
-                                    ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                        if (ioe is SequentialBatchStreamer.SourceReadException) {
+                            runCatching {
+                                channel.sendFrame(
+                                    serializer.buildErrorAlertFrame(
+                                        streamId,
+                                        ErrorAlertPayload(ErrorCode.ERR_MANIFEST_MISMATCH, ioe.message ?: "Lỗi đọc tệp nguồn")
+                                    )
                                 )
-                            )
+                            }
                         }
                         throw ioe
                     }
@@ -1462,6 +1464,16 @@ class LanTransferEngine(
                     reportErrorOnce(ErrorCode.ERR_CHECKSUM_MISMATCH, err)
                     Result.failure(SecurityException(err))
                 }
+            } catch (streamErr: Exception) {
+                if (!isCancelled.get() &&
+                    streamErr !is SecurityException &&
+                    streamErr !is DomainError &&
+                    streamErr !is CancellationException &&
+                    fileChannel.isOpen
+                ) {
+                    runCatching { checkpointTracker.flushFinal(fileChannel) }
+                }
+                throw streamErr
             } finally {
                 runCatching { fileChannel.close() }
                 runCatching { raf.close() }

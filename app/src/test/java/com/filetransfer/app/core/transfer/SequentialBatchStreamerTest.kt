@@ -335,4 +335,230 @@ class SequentialBatchStreamerTest {
         assertFalse("Không được đưa tệp sai SHA-256 vào thư mục đích", finalTampered.exists())
         assertNotNull(rResult.exceptionOrNull())
     }
+
+    @Test
+    fun testLanBatchStream_disconnectMidSecondFile_flushesFinalCheckpointWithoutWiping(): Unit = runBlocking {
+        val srcDir = tempFolder.newFolder("src_flush_final")
+        val f1 = createDeterministicFile(srcDir, "img1.jpg", 180 * 1024, 11)
+        val f2 = createDeterministicFile(srcDir, "video_big.mp4", 1200 * 1024, 29)
+        val sha1 = Sha256StreamCalculator.calculateFileSha256(f1)
+        val sha2 = Sha256StreamCalculator.calculateFileSha256(f2)
+        val sources = listOf(
+            OutgoingFileSource.fromFile(f1).copy(sha256 = sha1),
+            OutgoingFileSource.fromFile(f2).copy(sha256 = sha2)
+        )
+        val totalBytes = sources.sumOf { it.sizeBytes }
+
+        val senderEngine = LanTransferEngine()
+        val port = TlsSocketFactory.findAvailablePort()
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val (qrPayload, derived) = SessionQrPayload.createV2(
+            oobSecretBytes = kOob,
+            senderCertSha256 = senderEngine.getLocalCertSha256(),
+            senderIp = "127.0.0.1",
+            senderPort = port,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.BATCH_FILES,
+            totalBytes = totalBytes,
+            itemCount = 2
+        )
+
+        lateinit var gatingSenderEngine: LanTransferEngine
+        val interruptReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openInputStream(source: OutgoingFileSource): java.io.InputStream? {
+                val base = com.filetransfer.app.domain.model.LocalFileSourceContentReader.openInputStream(source) ?: return null
+                if (source.fileName != "video_big.mp4") return base
+                return object : java.io.FilterInputStream(base) {
+                    private var totalRead = 0L
+                    private var triggered = false
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!triggered && totalRead >= 512 * 1024L) {
+                            triggered = true
+                            // Chờ ngắn để các chunk đầu tiên ghi xong xuống đĩa máy nhận, rồi ngắt phía gửi
+                            Thread.sleep(250)
+                            gatingSenderEngine.cancel()
+                            Thread.sleep(500)
+                        }
+                        val n = super.read(b, off, len)
+                        if (n > 0) totalRead += n
+                        return n
+                    }
+                }
+            }
+            override fun openSeekableChannel(source: OutgoingFileSource): com.filetransfer.app.domain.model.SeekableSourceChannel? {
+                return if (source.fileName == "video_big.mp4") null
+                else com.filetransfer.app.domain.model.LocalFileSourceContentReader.openSeekableChannel(source)
+            }
+        }
+        gatingSenderEngine = LanTransferEngine(sourceReader = interruptReader)
+        val gatingQr = SessionQrPayload.createV2(
+            oobSecretBytes = kOob,
+            senderCertSha256 = gatingSenderEngine.getLocalCertSha256(),
+            senderIp = "127.0.0.1",
+            senderPort = port,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.BATCH_FILES,
+            totalBytes = totalBytes,
+            itemCount = 2
+        )
+
+        val targetDir = tempFolder.newFolder("flush_completed")
+        val tempDir = tempFolder.newFolder("flush_temp")
+        val receiverDao = InMemoryTransferSessionDao()
+        val receiverRepo = TransferRepositoryImpl(receiverDao)
+        receiverRepo.createSession(
+            TransferSession(
+                sessionId = gatingQr.first.sessionId,
+                direction = TransferDirection.RECEIVER,
+                channel = TransferChannel.DIRECT_LAN,
+                transferType = TransferType.BATCH_FILES,
+                totalBytes = totalBytes,
+                confirmedOffset = 0L,
+                status = SessionStatus.HANDSHAKING
+            )
+        )
+
+        val sJob = async(Dispatchers.IO) {
+            runCatching {
+                gatingSenderEngine.startSenderServer(
+                    port = port,
+                    sessionToken = gatingQr.second.sessionToken,
+                    sources = sources,
+                    sessionId = gatingQr.first.sessionId,
+                    approvalMode = ApprovalMode.AUTO_ACCEPT
+                )
+            }
+        }
+        delay(120)
+
+        val cancelBridge = java.util.concurrent.atomic.AtomicBoolean(false)
+        val receiverEngine = LanTransferEngine(sessionDao = receiverDao)
+        val rResult = receiverEngine.connectReceiver(
+            host = "127.0.0.1",
+            port = port,
+            sessionToken = gatingQr.first.sessionToken,
+            sessionId = gatingQr.first.sessionId,
+            targetDirectory = targetDir,
+            expectedSenderCertSha256 = gatingQr.first.senderCertFingerprintBytes(),
+            expectedTotalBytes = totalBytes,
+            tempDirectory = tempDir,
+            callback = object : TransferProgressCallback {
+                override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
+                    if (bytesTransferred > f1.length() + 256 * 1024L && cancelBridge.compareAndSet(false, true)) {
+                        gatingSenderEngine.cancel()
+                    }
+                }
+            }
+        )
+        gatingSenderEngine.cancel()
+        sJob.await()
+
+        assertTrue("Phiên bị ngắt giữa chừng phải thất bại", rResult.isFailure)
+        val dbSession = receiverRepo.getSessionById(gatingQr.first.sessionId)
+        assertNotNull(dbSession)
+        assertTrue(
+            "flushFinal phải cập nhật confirmedOffset lớn hơn kích thước tệp đầu (${f1.length()}), thực tế=${dbSession!!.confirmedOffset}",
+            dbSession.confirmedOffset > f1.length()
+        )
+        val batchDir = File(targetDir, "batch_${gatingQr.first.sessionId.take(8)}")
+        assertTrue("Tệp 1 đã hoàn tất không được bị xóa", File(batchDir, "img1.jpg").exists())
+        val part2 = SequentialBatchStreamer.buildBatchPartFile(tempDir, gatingQr.first.sessionId, 1, "video_big.mp4")
+        assertTrue("Tệp .part 2 đang tải dở không được bị xóa", part2.exists() && part2.length() > 0L)
+    }
+
+    @Test
+    fun testStreamSourcesToChannel_missingSourceThrowsSourceReadException_andSendFailureThrowsPlainIOException(): Unit = runBlocking {
+        val km = com.filetransfer.app.core.security.keystore.SoftwareKeyManager().apply { generateDeviceKeyPair() }
+        val serverCtx = com.filetransfer.app.core.network.tls.TlsContextFactory.createMtlsServerSslContext(
+            km.getTlsKeyManager(com.filetransfer.app.core.security.keystore.IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)
+        )
+        val clientCtx = com.filetransfer.app.core.network.tls.TlsContextFactory.createPinnedMtlsClientSslContext(
+            km.getTlsKeyManager(com.filetransfer.app.core.security.keystore.IKeyManager.DEVICE_IDENTITY_KEY_ALIAS),
+            km.getDeviceCertificateSha256(com.filetransfer.app.core.security.keystore.IKeyManager.DEVICE_IDENTITY_KEY_ALIAS)!!
+        )
+        val port = TlsSocketFactory.findAvailablePort()
+        val ss = java.net.ServerSocket(port)
+        val serverChDeferred = async(Dispatchers.IO) {
+            val s = ss.accept()
+            com.filetransfer.app.core.network.tls.TlsSecureChannel.openAsServer(
+                com.filetransfer.app.core.network.transport.TcpByteTransport(s),
+                serverCtx
+            )
+        }
+        val clientSock = java.net.Socket("127.0.0.1", port)
+        val clientCh = async(Dispatchers.IO) {
+            com.filetransfer.app.core.network.tls.TlsSecureChannel.openAsClient(
+                com.filetransfer.app.core.network.transport.TcpByteTransport(clientSock),
+                clientCtx
+            )
+        }
+        val serverCh = serverChDeferred.await()
+        val recvCh = clientCh.await()
+        runCatching { ss.close() }
+
+        // 1. Lỗi thiếu tệp nguồn -> SourceReadException
+        val missing = OutgoingFileSource(
+            id = "missing_id",
+            fileName = "missing.bin",
+            sizeBytes = 1024L,
+            mimeType = "application/octet-stream",
+            sha256 = "0".repeat(64),
+            localFile = File(tempFolder.root, "does_not_exist.bin")
+        )
+        var missingErr: Throwable? = null
+        try {
+            SequentialBatchStreamer.streamSourcesToChannel(
+                sources = listOf(missing),
+                sourceReader = com.filetransfer.app.domain.model.LocalFileSourceContentReader,
+                channel = serverCh,
+                streamId = 1,
+                serializer = com.filetransfer.app.core.protocol.FrameSerializer(),
+                bufferPool = com.filetransfer.app.core.transfer.buffer.BufferPoolManager(),
+                startOffset = 0L,
+                totalBytes = 1024L,
+                initialChunkSeq = 0,
+                isCancelled = { false },
+                isPaused = { false },
+                onProgress = { _, _, _ -> }
+            )
+        } catch (t: Throwable) {
+            missingErr = t
+        }
+        assertTrue(
+            "Thiếu tệp nguồn phải ném SourceReadException, thực tế=$missingErr",
+            missingErr is SequentialBatchStreamer.SourceReadException
+        )
+
+        // 2. Kênh gửi đóng trước khi stream tệp hợp lệ -> IOException thường, KHÔNG phải SourceReadException
+        val validFile = createDeterministicFile(tempFolder.newFolder("valid_src_err"), "valid.bin", 32 * 1024, 5)
+        val validSrc = OutgoingFileSource.fromFile(validFile).copy(
+            sha256 = Sha256StreamCalculator.calculateFileSha256(validFile)
+        )
+        serverCh.close()
+        recvCh.close()
+        var sendErr: Throwable? = null
+        try {
+            SequentialBatchStreamer.streamSourcesToChannel(
+                sources = listOf(validSrc),
+                sourceReader = com.filetransfer.app.domain.model.LocalFileSourceContentReader,
+                channel = serverCh,
+                streamId = 1,
+                serializer = com.filetransfer.app.core.protocol.FrameSerializer(),
+                bufferPool = com.filetransfer.app.core.transfer.buffer.BufferPoolManager(),
+                startOffset = 0L,
+                totalBytes = validFile.length(),
+                initialChunkSeq = 0,
+                isCancelled = { false },
+                isPaused = { false },
+                onProgress = { _, _, _ -> }
+            )
+        } catch (t: Throwable) {
+            sendErr = t
+        }
+        assertTrue("Lỗi gửi mạng phải là IOException", sendErr is java.io.IOException)
+        assertFalse(
+            "Lỗi gửi mạng KHÔNG được bọc thành SourceReadException",
+            sendErr is SequentialBatchStreamer.SourceReadException
+        )
+    }
 }

@@ -13,6 +13,14 @@ import java.io.File
  */
 object SharedTransferTempFiles {
 
+    private val batchIndexedPartRegex = Regex("^\\d+_.*\\.part$", RegexOption.IGNORE_CASE)
+
+    private fun isBatchIndexedPartFile(sessionId: String, fileName: String): Boolean {
+        val prefix = "${sessionId.take(8)}_"
+        if (!fileName.startsWith(prefix)) return false
+        return batchIndexedPartRegex.matches(fileName.removePrefix(prefix))
+    }
+
     fun canonicalSingleTempName(sessionId: String): String {
         return "${sessionId.take(8)}_stream.part"
     }
@@ -36,6 +44,7 @@ object SharedTransferTempFiles {
         val candidates = tempDirectory.listFiles()?.filter { candidate ->
             candidate.isFile &&
                 candidate.name.startsWith(prefix) &&
+                !isBatchIndexedPartFile(sessionId, candidate.name) &&
                 (candidate.name.endsWith(".tmp", ignoreCase = true) ||
                     candidate.name.endsWith(".part", ignoreCase = true)) &&
                 candidate.name != canonical.name
@@ -84,6 +93,7 @@ object SharedTransferTempFiles {
         tempDirectory.listFiles()?.forEach { candidate ->
             if (candidate.isFile &&
                 candidate.name.startsWith(prefix) &&
+                !isBatchIndexedPartFile(sessionId, candidate.name) &&
                 (candidate.name.endsWith(".tmp", ignoreCase = true) ||
                     candidate.name.endsWith(".part", ignoreCase = true)) &&
                 candidate.absolutePath != keepFile?.absolutePath
