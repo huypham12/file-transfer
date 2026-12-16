@@ -228,7 +228,12 @@ class VaultViewModel(
     fun cancel() { task?.cancel() }
     fun retry(id: String) = runAction { repository.retryCleanup(id) }
     fun delete(id: String) = runAction { repository.delete(id) }
-    fun reset() = runAction { repository.reset() }
+    fun reset() = runAction {
+        if (!status.value.unlocked) {
+            throw SecurityException("Cần mở khóa Kho bảo mật trước khi đặt lại")
+        }
+        repository.reset()
+    }
     fun preview(id: String, onReady: (String) -> Unit) = runAction {
         val path = repository.preparePreview(id)
         check(status.value.unlocked) { "Kho bảo mật đã khóa" }

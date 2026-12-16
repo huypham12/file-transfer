@@ -131,6 +131,9 @@ class VaultViewModelTest {
         }
 
         override suspend fun reset() {
+            if (!status.value.unlocked) {
+                throw SecurityException("Cần mở khóa Kho bảo mật trước khi đặt lại")
+            }
             configuredPin = null
             storedFiles.clear()
             status.value = VaultStatus(configured = false, unlocked = false, lockReason = VaultLockReason.NONE)
@@ -241,5 +244,47 @@ class VaultViewModelTest {
         assertTrue(vm.ui.value.isErrorFeedback)
         assertEquals("Không đọc được nguồn tệp hoàn tất", vm.ui.value.feedback)
         assertFalse(vm.ui.value.busy)
+    }
+
+    @Test
+    fun reset_whenVaultLocked_isRejectedAndPreservesVaultData() = runBlocking {
+        val repo = FakeVaultRepository()
+        val source = VaultSource("sess_locked_reset", "/data/completed/private.pdf", "private.pdf", 1024L)
+        repo.availableSources.add(source)
+        val vm = VaultViewModel(repo, customScope = CoroutineScope(Dispatchers.Unconfined))
+
+        vm.setup("123456".toCharArray())
+        vm.importFiles(listOf(source))
+        vm.lock()
+        assertFalse(vm.status.value.unlocked)
+        assertEquals(1, repo.storedFiles.size)
+
+        vm.reset()
+
+        assertTrue("Đặt lại khi đang khóa phải bị từ chối", vm.ui.value.isErrorFeedback)
+        assertTrue(vm.status.value.configured)
+        assertFalse(vm.status.value.unlocked)
+        assertEquals("Dữ liệu trong kho phải còn nguyên vẹn khi chưa mở khóa", 1, repo.storedFiles.size)
+    }
+
+    @Test
+    fun reset_whenVaultUnlocked_clearsVaultSuccessfully() = runBlocking {
+        val repo = FakeVaultRepository()
+        val source = VaultSource("sess_unlocked_reset", "/data/completed/private.pdf", "private.pdf", 1024L)
+        repo.availableSources.add(source)
+        val vm = VaultViewModel(repo, customScope = CoroutineScope(Dispatchers.Unconfined))
+
+        vm.setup("123456".toCharArray())
+        vm.importFiles(listOf(source))
+        vm.lock()
+        vm.unlock("123456".toCharArray())
+        assertTrue(vm.status.value.unlocked)
+
+        vm.reset()
+
+        assertFalse(vm.ui.value.isErrorFeedback)
+        assertFalse(vm.status.value.configured)
+        assertFalse(vm.status.value.unlocked)
+        assertTrue(repo.storedFiles.isEmpty())
     }
 }

@@ -232,6 +232,13 @@ fun VaultScreen(
         confirmError = null
         selected = emptySet()
         showTopMenu = false
+        if (!status.unlocked) {
+            resetConfirm = false
+            resetText = ""
+            pendingDelete = null
+            pendingExport = null
+            showChangePinDialog = false
+        }
     }
 
     LaunchedEffect(state.isErrorFeedback) {
@@ -632,22 +639,17 @@ fun VaultScreen(
                     }
                 }
 
-                if (status.configured) {
+                if (status.configured && !useLegacyPassword) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            if (!useLegacyPassword) {
-                                TextButton(
-                                    enabled = !state.busy,
-                                    onClick = { useLegacyPassword = true; password = "" }
-                                ) {
-                                    Text("Mật khẩu cũ", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            TextButton(enabled = !state.busy, onClick = { resetConfirm = true }) {
-                                Text(stringResource(R.string.vault_reset), color = MaterialTheme.colorScheme.error)
+                            TextButton(
+                                enabled = !state.busy,
+                                onClick = { useLegacyPassword = true; password = "" }
+                            ) {
+                                Text("Mật khẩu cũ", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -1168,7 +1170,7 @@ fun VaultScreen(
         )
     }
 
-    if (resetConfirm) {
+    if (resetConfirm && status.unlocked) {
         AlertDialog(
             onDismissRequest = { resetConfirm = false; resetText = "" },
             icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
@@ -1187,7 +1189,7 @@ fun VaultScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = resetText.trim() == "DELETE",
+                    enabled = status.unlocked && resetText.trim() == "DELETE",
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = { resetConfirm = false; resetText = ""; viewModel.reset() }
                 ) { Text(stringResource(R.string.vault_reset)) }

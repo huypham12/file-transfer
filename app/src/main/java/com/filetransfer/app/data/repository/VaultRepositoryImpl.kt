@@ -655,6 +655,10 @@ class VaultRepositoryImpl(
 
     override suspend fun reset() = withContext(Dispatchers.IO) {
         gate.withLock {
+            val canReset = synchronized(keyLock) { master != null } || dao.config()?.version == 0
+            if (!canReset) {
+                throw SecurityException("Cần mở khóa Kho bảo mật trước khi đặt lại")
+            }
             lock()
             clearPreviews()
             dao.config()?.let { dao.saveConfig(it.copy(version = 0)) }
