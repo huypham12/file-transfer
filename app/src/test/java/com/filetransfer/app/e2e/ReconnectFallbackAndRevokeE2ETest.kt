@@ -881,4 +881,230 @@ class ReconnectFallbackAndRevokeE2ETest {
         assertEquals(TransferChannel.RELAY_E2EE, channelHistory.lastOrNull())
         assertTrue(withTimeout(5_000L) { senderRelayJob.await() })
     }
+
+    @Test
+    fun testManualRetryFromRelay_whenLanIsReachable_reprobesAndSwitchesBackToDirectLan() = runBlocking {
+        val srcDir = tempFolder.newFolder("reprobe_lan_src")
+        val completedDir = tempFolder.newFolder("reprobe_lan_completed")
+        val tempDir = tempFolder.newFolder("reprobe_lan_temp")
+        val totalSize = 64 * 1024
+        val sourceFile = createTestFile(srcDir, "reprobe_lan.bin", totalSize)
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        val relayUrl = mockRelayServer.url("/v1/stream").toString()
+        val senderLanEngine = LanTransferEngine(keyManager = SoftwareKeyManager())
+        val receiverRelayEngine = RelayClientEngine()
+
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
+        val port = TlsSocketFactory.findAvailablePort()
+        val senderCertSha = senderLanEngine.getLocalCertSha256()
+
+        val qrPayload = SessionQrPayload(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            oobSecret = SessionSecretDeriver.encodeBase64Url(kOob),
+            senderCertFingerprint = SessionSecretDeriver.encodeBase64Url(senderCertSha),
+            senderIp = "127.0.0.1",
+            senderPort = port,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = totalSize.toLong(),
+            senderDeviceModel = "Sender-LAN-Back",
+            relayUrl = relayUrl,
+            relayTicketSender = derived.relayTicketSender,
+            relayTicketReceiver = derived.relayTicketReceiver,
+            peerTicketHash = derived.peerTicketHash
+        )
+
+        val transferRepo = TransferRepositoryImpl(InMemoryTransferSessionDao())
+        // Giả lập phiên trước đó đã fallback sang Relay và rớt giữa chừng
+        transferRepo.createSession(
+            TransferSession(
+                sessionId = derived.sessionId,
+                sessionToken = "",
+                direction = TransferDirection.RECEIVER,
+                channel = TransferChannel.RELAY_E2EE,
+                transferType = TransferType.SINGLE_FILE,
+                totalBytes = totalSize.toLong(),
+                confirmedOffset = 0L,
+                status = SessionStatus.FAILED
+            )
+        )
+        val auditRepo = AuditRepositoryImpl(InMemoryAuditLogDao())
+        val useCase = RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = CheckReceiverStorageUseCase(createAuditor(), auditRepo),
+            auditRepository = auditRepo,
+            relayEngine = receiverRelayEngine,
+            reconnectPolicy = com.filetransfer.app.domain.usecase.transfer.ReconnectPolicy(
+                maxLanReconnectAttempts = 2,
+                lanReconnectProbeTimeoutMs = 500,
+                lanReconnectDelayMs = 10L,
+                lanFastReprobeTimeoutMs = 1500
+            )
+        )
+
+        val ready = CompletableDeferred<Unit>()
+        val lanServerJob = async(Dispatchers.IO) {
+            runCatching {
+                senderLanEngine.startSenderServer(
+                    port = port,
+                    sessionToken = derived.sessionToken,
+                    file = sourceFile,
+                    sessionId = derived.sessionId,
+                    expectedSha256 = expectedSha,
+                    approvalMode = ApprovalMode.AUTO_ACCEPT,
+                    onReady = { ready.complete(Unit) }
+                )
+            }
+        }
+        ready.await()
+
+        val channelHistory = java.util.Collections.synchronizedList(mutableListOf<TransferChannel>())
+        val res = withTimeout(10_000L) {
+            useCase.execute(
+                payload = qrPayload,
+                myProfile = DeviceProfile("Google", "Pixel 8", "recv_fp_reprobe"),
+                targetDirectory = completedDir,
+                lanEngine = LanTransferEngine(),
+                tempDirectory = tempDir,
+                isLanReconnect = false,
+                isManualRetry = true,
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onChannelChanged(channel: TransferChannel) {
+                        channelHistory.add(channel)
+                    }
+                }
+            )
+        }
+
+        assertTrue("Phải dò nhanh LAN thành công và chuyển về DIRECT_LAN", res.isSuccess)
+        assertEquals(TransferChannel.DIRECT_LAN, channelHistory.lastOrNull())
+        assertEquals("Không được chạm lại Relay khi LAN reprobe đã thông", 0, relayAttachCounter.get())
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(res.getOrThrow()))
+        senderLanEngine.cancel()
+        runCatching { lanServerJob.cancel() }
+        Unit
+    }
+
+    @Test
+    fun testSenderCancelsDuringRelayTransfer_propagatesCancelledStateAndSessionStatus() = runBlocking {
+        val srcDir = tempFolder.newFolder("relay_cancel_src")
+        val completedDir = tempFolder.newFolder("relay_cancel_completed")
+        val tempDir = tempFolder.newFolder("relay_cancel_temp")
+        val totalSize = 512 * 1024
+        val sourceFile = createTestFile(srcDir, "relay_cancel.bin", totalSize)
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        val relayUrl = mockRelayServer.url("/v1/stream").toString()
+        val sharedSenderKm = SoftwareKeyManager()
+        lateinit var senderRelayEngine: RelayClientEngine
+        val throttledReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openInputStream(source: com.filetransfer.app.domain.model.OutgoingFileSource): java.io.InputStream? {
+                val base = com.filetransfer.app.domain.model.LocalFileSourceContentReader.openInputStream(source) ?: return null
+                return object : java.io.FilterInputStream(base) {
+                    private var bytesRead = 0L
+                    private var revoked = false
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        if (!revoked && bytesRead >= 64 * 1024L) {
+                            revoked = true
+                            Thread.sleep(150)
+                            senderRelayEngine.cancel()
+                            Thread.sleep(300)
+                        }
+                        val n = super.read(b, off, len)
+                        if (n > 0) bytesRead += n
+                        return n
+                    }
+                }
+            }
+            override fun openSeekableChannel(source: com.filetransfer.app.domain.model.OutgoingFileSource): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+        }
+        senderRelayEngine = RelayClientEngine(keyManager = sharedSenderKm, sourceReader = throttledReader)
+        val receiverRelayEngine = RelayClientEngine()
+
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
+        val senderCertSha = senderRelayEngine.getLocalCertSha256()
+
+        val qrPayload = SessionQrPayload(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            oobSecret = SessionSecretDeriver.encodeBase64Url(kOob),
+            senderCertFingerprint = SessionSecretDeriver.encodeBase64Url(senderCertSha),
+            senderIp = "",
+            senderPort = 0,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = totalSize.toLong(),
+            senderDeviceModel = "Sender-Relay-Cancel",
+            relayUrl = relayUrl,
+            relayTicketSender = derived.relayTicketSender,
+            relayTicketReceiver = derived.relayTicketReceiver,
+            peerTicketHash = derived.peerTicketHash
+        )
+
+        val transferRepo = TransferRepositoryImpl(InMemoryTransferSessionDao())
+        val auditRepo = AuditRepositoryImpl(InMemoryAuditLogDao())
+        val useCase = RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = CheckReceiverStorageUseCase(createAuditor(), auditRepo),
+            auditRepository = auditRepo,
+            relayEngine = receiverRelayEngine
+        )
+
+        val senderRelayJob = async(Dispatchers.IO) {
+            runCatching {
+                senderRelayEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = TransferSession(
+                        sessionId = derived.sessionId,
+                        sessionToken = derived.sessionToken,
+                        direction = TransferDirection.SENDER,
+                        channel = TransferChannel.RELAY_E2EE,
+                        transferType = TransferType.SINGLE_FILE,
+                        totalBytes = totalSize.toLong()
+                    ),
+                    expectedSha256 = expectedSha,
+                    sources = listOf(com.filetransfer.app.domain.model.OutgoingFileSource.fromFile(sourceFile)),
+                    relayAuthTicket = derived.relayTicketSender,
+                    peerTicketHash = derived.peerTicketHash
+                )
+            }
+        }
+
+        val stateHistory = java.util.Collections.synchronizedList(mutableListOf<com.filetransfer.app.core.transfer.TransferEngineState>())
+        val rResult = withTimeout(12_000L) {
+            useCase.execute(
+                payload = qrPayload,
+                myProfile = DeviceProfile("Google", "Pixel 8", "recv_fp_cancel"),
+                targetDirectory = completedDir,
+                lanEngine = LanTransferEngine(),
+                tempDirectory = tempDir,
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onStateChanged(newState: com.filetransfer.app.core.transfer.TransferEngineState) {
+                        stateHistory.add(newState)
+                    }
+                }
+            )
+        }
+
+        senderRelayJob.await()
+        assertTrue("Receiver phải kết thúc với lỗi hủy phiên", rResult.isFailure)
+        assertTrue(
+            "Lỗi trả về phải là CancellationException để UI không hiện màn hình Retry",
+            rResult.exceptionOrNull() is kotlinx.coroutines.CancellationException
+        )
+        assertEquals(
+            "Trạng thái cuối cùng báo lên UI phải là CANCELLED",
+            com.filetransfer.app.core.transfer.TransferEngineState.CANCELLED,
+            stateHistory.lastOrNull()
+        )
+        assertEquals(
+            "DB phải ghi nhận SessionStatus.CANCELLED thay vì FAILED",
+            SessionStatus.CANCELLED,
+            transferRepo.getSessionById(derived.sessionId)?.status
+        )
+    }
 }

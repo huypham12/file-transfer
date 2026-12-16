@@ -153,6 +153,8 @@ class RelayClientEngine(
 
     fun getState(): TransferEngineState = currentState
 
+    fun wasCancelled(): Boolean = isCancelled.get()
+
     internal fun activeTransportReadTimeoutMsForTest(): Long? = activeConnection?.getTransportReadTimeout()
 
     private fun runControlIo(block: () -> Unit) {
@@ -345,6 +347,24 @@ class RelayClientEngine(
             runCatching { ch?.close() }
             runCatching { conn?.abort() }
         }
+    }
+
+    /**
+     * Ngắt nhẹ kết nối Relay hiện tại khi cùng máy nhận đã chuyển về kết nối trực tiếp qua LAN,
+     * không bật `isCancelled` và không gửi `CMD_REVOKE` để Receiver tiếp tục tải trên LAN.
+     */
+    fun abortActivePeerAttemptForReconnect(fingerprint: String): Boolean {
+        if (activePeerFingerprint != fingerprint) return false
+        val ch = activeChannel
+        val conn = activeConnection
+        activePeerFingerprint = null
+        activeChannel = null
+        activeConnection = null
+        runControlIo {
+            runCatching { ch?.close() }
+            runCatching { conn?.close(1001, "Superseded by LAN reconnect") }
+        }
+        return true
     }
 
     /**
@@ -1360,40 +1380,50 @@ class RelayClientEngine(
                     flushThreshold = checkpointThresholdBytes
                 ).apply { initOffset(resumePlan.startOffset) }
 
-                val resultDir = SequentialBatchStreamer.receiveBatchStream(
-                    manifest = accepted.manifest,
-                    completedBatchDir = completedBatchDir,
-                    tempDir = batchTempDir,
-                    sessionId = session.sessionId,
-                    streamId = streamIdInt,
-                    channel = channel,
-                    serializer = serializer,
-                    checkpointTracker = checkpointTracker,
-                    resumePlan = resumePlan,
-                    isCancelled = { isCancelled.get() },
-                    isPaused = { isPaused.get() },
-                    onPauseSignal = { reasonCode -> applyRemotePause(reasonCode) },
-                    onResumeSignal = { reasonCode -> applyRemoteResume(reasonCode) },
-                    onRevokeSignal = {
-                        isCancelled.set(true)
-                        callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
-                        throw DomainError.SessionRevoked
-                    },
-                    onCancelSignal = { isCancelled.set(true) },
-                    onProgress = { transferred, total, speed ->
-                        callback?.onProgress(transferred, total, speed)
-                    },
-                    onError = { code, msg ->
-                        callback?.onError(code, msg)
-                    },
-                    onItemProgress = { itemIdx, totalItems, itemName ->
-                        callback?.onItemProgress(itemIdx, totalItems, itemName)
-                    },
-                    onVerifying = {
-                        currentState = TransferEngineState.VERIFYING
+                val resultDir = try {
+                    SequentialBatchStreamer.receiveBatchStream(
+                        manifest = accepted.manifest,
+                        completedBatchDir = completedBatchDir,
+                        tempDir = batchTempDir,
+                        sessionId = session.sessionId,
+                        streamId = streamIdInt,
+                        channel = channel,
+                        serializer = serializer,
+                        checkpointTracker = checkpointTracker,
+                        resumePlan = resumePlan,
+                        isCancelled = { isCancelled.get() },
+                        isPaused = { isPaused.get() },
+                        onPauseSignal = { reasonCode -> applyRemotePause(reasonCode) },
+                        onResumeSignal = { reasonCode -> applyRemoteResume(reasonCode) },
+                        onRevokeSignal = {
+                            isCancelled.set(true)
+                            callback?.onError(ErrorCode.ERR_SESSION_REVOKED, DomainError.SessionRevoked.technicalMessage)
+                            throw DomainError.SessionRevoked
+                        },
+                        onCancelSignal = {
+                            isCancelled.set(true)
+                        },
+                        onProgress = { transferred, total, speed ->
+                            callback?.onProgress(transferred, total, speed)
+                        },
+                        onError = { code, msg ->
+                            callback?.onError(code, msg)
+                        },
+                        onItemProgress = { itemIdx, totalItems, itemName ->
+                            callback?.onItemProgress(itemIdx, totalItems, itemName)
+                        },
+                        onVerifying = {
+                            currentState = TransferEngineState.VERIFYING
+                            callback?.onStateChanged(currentState)
+                        }
+                    )
+                } catch (ce: CancellationException) {
+                    if (isCancelled.get()) {
+                        currentState = TransferEngineState.CANCELLED
                         callback?.onStateChanged(currentState)
                     }
-                )
+                    throw ce
+                }
                 delay(AppConstants.Timeout.VERIFY_FLUSH_DELAY_MS)
                 sessionDao?.updateSessionFile(session.sessionId, resultDir.absolutePath)
                 currentState = TransferEngineState.COMPLETED

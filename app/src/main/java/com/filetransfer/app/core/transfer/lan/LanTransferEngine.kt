@@ -335,6 +335,8 @@ class LanTransferEngine(
 
     fun getReceiverRegistry(): ReceiverRegistry = activeSessionRegistry ?: receiverRegistry
 
+    fun hasActivePeer(fingerprint: String): Boolean = activeChannels.containsKey(fingerprint)
+
     // =====================================================================================
     // CHẾ ĐỘ MÁY CHỦ GỬI DỮ LIỆU (SENDER SERVER MODE - 1-N LAN TLS mTLS)
     // =====================================================================================
@@ -987,27 +989,37 @@ class LanTransferEngine(
                 executeTransfer()
             }
         } catch (e: Exception) {
+            val currentSlot = peerProfile?.let { getReceiverRegistry().getSlot(it.fingerprint) }
+            val isSupersededByNewerConnection = currentSlot != null && currentSlot.connectionGeneration > connectionGen
             if (e !is CancellationException) {
                 SafeLogger.e("LanTransferEngine", "Lỗi xử lý máy nhận ${peerProfile?.model ?: "chưa định danh"}: ${e.message}")
             }
             peerProfile?.let { prof ->
-                if (e is DomainError || e is SecurityException) {
-                    getReceiverRegistry().markFailed(prof.fingerprint)
-                } else {
-                    getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
+                if (!isSupersededByNewerConnection) {
+                    if (e is DomainError || e is SecurityException) {
+                        getReceiverRegistry().markFailed(prof.fingerprint)
+                    } else {
+                        getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
+                    }
+                    onClientFailed?.invoke(prof, e)
                 }
-                onClientFailed?.invoke(prof, e)
             }
-            currentState = if (isCancelled.get() || clientCancelled.get()) TransferEngineState.CANCELLED else TransferEngineState.FAILED
-            callback?.onStateChanged(currentState)
+            if (!isSupersededByNewerConnection) {
+                currentState = if (isCancelled.get() || clientCancelled.get()) TransferEngineState.CANCELLED else TransferEngineState.FAILED
+                callback?.onStateChanged(currentState)
+            }
             Result.failure(e)
         } finally {
             peerProfile?.let { prof ->
-                activeChannels.remove(prof.fingerprint)
-                activeSockets.remove(prof.fingerprint)
-                activeProfiles.remove(prof.fingerprint)
-                clientPauseFlags.remove(prof.fingerprint)
-                getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
+                val currentSlot = getReceiverRegistry().getSlot(prof.fingerprint)
+                val isSuperseded = currentSlot != null && currentSlot.connectionGeneration > connectionGen
+                if (!isSuperseded && activeSockets[prof.fingerprint] === socket) {
+                    activeChannels.remove(prof.fingerprint)
+                    activeSockets.remove(prof.fingerprint)
+                    activeProfiles.remove(prof.fingerprint)
+                    clientPauseFlags.remove(prof.fingerprint)
+                    getReceiverRegistry().markDisconnected(prof.fingerprint, connectionGen)
+                }
             }
             runCatching { tlsChannel?.close() }
             runCatching { socket.close() }

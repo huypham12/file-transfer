@@ -31,6 +31,7 @@ import java.util.Base64
 data class ReconnectPolicy(
     val maxLanReconnectAttempts: Int = AppConstants.Retry.MAX_LAN_RECONNECT_ATTEMPTS,
     val lanReconnectProbeTimeoutMs: Int = AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS,
+    val lanFastReprobeTimeoutMs: Int = 1500,
     val lanReconnectDelayMs: Long = AppConstants.Timeout.LAN_RECONNECT_RETRY_DELAY_MS,
     val maxRelayRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
     val relayHandshakeTimeoutMs: Long = AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
@@ -137,8 +138,59 @@ class RequestConnectionUseCase(
             )
         )
 
-        // 3. Nếu mã QR hoặc phiên đã chuyển sang Relay (sticky), đi thẳng qua Relay
+        // 3. Nếu mã QR hoặc phiên đã chuyển sang Relay (sticky):
+        // - Nếu người dùng chủ động bấm "Tiếp tục nhận" từ phiên gốc DIRECT_LAN và có LAN khả dụng,
+        //   thử probe nhanh LAN 1 lần (~1.5s) để về lại LAN tốc độ cao; nếu không chạm được thì đi ngay qua Relay.
         val alreadyUsingRelay = session.channel.isRelay
+        val hasReachableLanEndpoint = payload.senderPort > 0 &&
+            (NetworkConfig.isUsableLanAdvertisedHost(payload.senderIp) || payload.senderIp == "127.0.0.1")
+        if (alreadyUsingRelay &&
+            !payload.channel.isRelay &&
+            isManualRetry &&
+            hasReachableLanEndpoint &&
+            isNetworkOnline?.invoke() != false &&
+            isAborted?.invoke() != true
+        ) {
+            val probeTimeoutMs = minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, reconnectPolicy.lanFastReprobeTimeoutMs)
+            val lanReprobeResult = lanEngine.connectReceiver(
+                host = payload.senderIp,
+                port = payload.senderPort,
+                sessionToken = payload.sessionToken,
+                sessionId = payload.sessionId,
+                targetDirectory = targetDirectory,
+                expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
+                expectedTotalBytes = payload.totalBytes,
+                deviceModel = myProfile.model,
+                deviceManufacturer = myProfile.manufacturer,
+                deviceFingerprint = myProfile.fingerprint,
+                timeoutMs = probeTimeoutMs,
+                callback = callback,
+                onManifestRiskCheck = onManifestRiskCheck,
+                tempDirectory = tempDirectory
+            )
+            if (lanReprobeResult.isSuccess) {
+                transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.DIRECT_LAN)
+                callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
+                return completeLanTransfer(payload, myProfile, targetName, lanReprobeResult)
+            }
+            if (isAborted?.invoke() == true) {
+                return Result.failure(CancellationException("Đã dừng chờ kết nối lại"))
+            }
+            val reprobeError = lanReprobeResult.exceptionOrNull()
+            if (isSecurityOrBusinessRejection(reprobeError)) {
+                val isRejected = reprobeError is DomainError.DeviceRejected ||
+                    reprobeError?.cause is DomainError.DeviceRejected ||
+                    reprobeError?.message?.contains(ErrorCode.ERR_DEVICE_REJECTED) == true ||
+                    reprobeError?.message?.contains("0x102") == true
+                transferRepository.updateSessionStatus(
+                    payload.sessionId,
+                    if (isRejected) SessionStatus.CANCELLED else SessionStatus.FAILED,
+                    errorCode = reprobeError?.message
+                )
+                return Result.failure(reprobeError ?: SecurityException("Kết nối bị từ chối"))
+            }
+        }
+
         if ((payload.channel.isRelay || alreadyUsingRelay) && effectiveRelay != null) {
             callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
             return receiveViaRelay(
@@ -514,8 +566,13 @@ class RequestConnectionUseCase(
                 )
                 Result.success(finalFile)
             } else {
-                transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.FAILED, errorCode = ErrorCode.ERR_RELAY_UNAVAILABLE)
-                Result.failure(IOException("Không thể nhận tệp qua Relay Server (kết nối thất bại hoặc tệp lỗi)"))
+                if (relayEngine.wasCancelled()) {
+                    transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.CANCELLED)
+                    Result.failure(CancellationException("Phiên truyền đã bị hủy"))
+                } else {
+                    transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.FAILED, errorCode = ErrorCode.ERR_RELAY_UNAVAILABLE)
+                    Result.failure(IOException("Không thể nhận tệp qua Relay Server (kết nối thất bại hoặc tệp lỗi)"))
+                }
             }
         } catch (e: Exception) {
             val isCancelled = e is java.util.concurrent.CancellationException ||
