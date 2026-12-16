@@ -43,6 +43,9 @@ interface TransferSessionDao {
     @Query("UPDATE transfer_sessions SET channel = :channel WHERE session_id = :sessionId")
     suspend fun updateSessionChannel(sessionId: String, channel: String): Int
 
+    @Query("UPDATE transfer_sessions SET relay_client_id = :relayClientId WHERE session_id = :sessionId")
+    suspend fun updateRelayClientId(sessionId: String, relayClientId: String): Int
+
     @Query("UPDATE transfer_sessions SET status = :status, completed_at = :completedAt, close_reason = :closeReason, error_code = :errorCode WHERE session_id = :sessionId")
     suspend fun closeSessionWithOutcome(
         sessionId: String,

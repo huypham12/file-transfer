@@ -271,6 +271,13 @@ class InMemoryTransferSessionDao : TransferSessionDao {
         return 1
     }
 
+    override suspend fun updateRelayClientId(sessionId: String, relayClientId: String): Int {
+        val current = sessions[sessionId] ?: return 0
+        sessions[sessionId] = current.copy(relayClientId = relayClientId)
+        notifyChanged()
+        return 1
+    }
+
     override suspend fun closeSessionWithOutcome(
         sessionId: String,
         status: String,

@@ -76,6 +76,9 @@ data class TransferSessionEntity(
     val expiresAt: Long = 0L,
 
     @ColumnInfo(name = "close_reason")
-    val closeReason: String? = null
+    val closeReason: String? = null,
+
+    @ColumnInfo(name = "relay_client_id", defaultValue = "")
+    val relayClientId: String = ""
 )
 

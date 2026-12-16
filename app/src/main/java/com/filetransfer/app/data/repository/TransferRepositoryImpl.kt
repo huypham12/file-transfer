@@ -85,6 +85,13 @@ class TransferRepositoryImpl(
         sessionDao.updateSessionChannel(sessionId, channel.name)
     }
 
+    override suspend fun updateRelayClientId(
+        sessionId: String,
+        relayClientId: String
+    ): Unit = withContext(Dispatchers.IO) {
+        sessionDao.updateRelayClientId(sessionId, relayClientId)
+    }
+
     override suspend fun updateSessionStatus(
         sessionId: String,
         status: SessionStatus,
