@@ -536,3 +536,193 @@ func TestStateMachine_ActiveBridge_SenderReconnectResetsCleanly(t *testing.T) {
 		t.Fatalf("Sender mới đọc sai dữ liệu: err=%v mt=%d got=%q", err, mt, string(got))
 	}
 }
+
+// Kịch bản 10: Receiver chính chủ cùng clientId và authTicket hợp lệ tái kết nối khi bridge đang StateActive (half-open) phải đóng bridge cũ và nối lại được, trong khi clientId khác vẫn nhận BUSY.
+func TestStateMachine_ActiveBridge_ReceiverClientIdReconnectAndBusyIsolation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PingInterval = 10 * time.Second
+	cfg.PongWait = 30 * time.Second
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+	defer hub.CloseAll()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	sid := "sm_recv_client_id_reconnect_001"
+	ticketS := "owner_sender_ticket_123456"
+	ticketR := "owner_receiver_ticket_654321"
+	peerHash := sha256Hex(ticketR)
+	clientIdA := "client-a-csprng-1234"
+	clientIdB := "client-b-csprng-5678"
+
+	sOld, respS1 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:         "ATTACH_STREAM",
+		StreamId:       sid,
+		Role:           "SENDER",
+		AuthTicket:     ticketS,
+		PeerTicketHash: peerHash,
+		TtlSeconds:     120,
+	})
+	defer sOld.Close()
+	if respS1.Status != "ATTACHED" {
+		t.Fatalf("Sender cũ ATTACH thất bại: %+v", respS1)
+	}
+
+	rOld, respR1 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   clientIdA,
+	})
+	defer rOld.Close()
+	if respR1.Status != "ATTACHED" {
+		t.Fatalf("Receiver A cũ ATTACH thất bại: %+v", respR1)
+	}
+
+	// Receiver B (clientId khác, dù cùng authTicket) vào khi bridge đang StateActive -> phải bị từ chối BUSY
+	rOther, respOther := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   clientIdB,
+	})
+	_ = rOther.Close()
+	if respOther.Status != "BUSY" {
+		t.Fatalf("Receiver khác clientId phải nhận BUSY, nhận được: %+v", respOther)
+	}
+
+	// Kẻ giả mạo biết clientIdA nhưng sai authTicket -> phải bị từ chối ERROR và không được đóng bridge
+	rWrongTicket, respWrong := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: "forged_wrong_ticket_999999",
+		ClientId:   clientIdA,
+	})
+	_ = rWrongTicket.Close()
+	if respWrong.Status != "ERROR" {
+		t.Fatalf("Sai authTicket dù trùng clientId phải bị ERROR, nhận được: %+v", respWrong)
+	}
+
+	// Receiver A chính chủ nối lại với cùng clientIdA (giả lập rOld bị half-open chưa đóng)
+	rNew, respR2 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   clientIdA,
+	})
+	defer rNew.Close()
+	if respR2.Status != "ATTACHED" {
+		t.Fatalf("Receiver A chính chủ tái kết nối phải nhận ATTACHED, nhận được: %+v", respR2)
+	}
+
+	// Sender cũ phải bị đóng kết nối để mở phiên nối lại sạch
+	_ = sOld.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := sOld.ReadMessage(); err == nil {
+		t.Fatalf("Sender cũ trên bridge Active cũ phải bị đóng kết nối khi Receiver chính chủ tái kết nối")
+	}
+
+	// Sender nối lại vào bridge mới đang ở StateReceiverWaiting -> ghép cặp thành công
+	sNew, respS2 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:         "ATTACH_STREAM",
+		StreamId:       sid,
+		Role:           "SENDER",
+		AuthTicket:     ticketS,
+		PeerTicketHash: peerHash,
+		TtlSeconds:     120,
+	})
+	defer sNew.Close()
+	if respS2.Status != "ATTACHED" {
+		t.Fatalf("Sender nối lại thất bại: %+v", respS2)
+	}
+
+	msg := []byte("resumed-after-receiver-wifi-toggle")
+	if err := sNew.WriteMessage(websocket.BinaryMessage, msg); err != nil {
+		t.Fatalf("Sender mới ghi binary thất bại: %v", err)
+	}
+	_ = rNew.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, got, err := rNew.ReadMessage()
+	if err != nil || mt != websocket.BinaryMessage || string(got) != string(msg) {
+		t.Fatalf("Receiver mới đọc sai binary: err=%v mt=%d got=%q", err, mt, string(got))
+	}
+}
+
+// Kịch bản 11: Receiver chính chủ cùng clientId tái kết nối trong StateReceiverWaiting thay thế socket chờ cũ, trong khi sai vé hoặc khác clientId bị chặn.
+func TestStateMachine_ReceiverWaiting_SameClientIdReplacesCleanly(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PreSenderWaitTimeout = 5 * time.Second
+	hub := NewHub(cfg)
+	server := httptest.NewServer(HandleStream(hub))
+	defer server.Close()
+	defer hub.CloseAll()
+
+	u, _ := url.Parse(server.URL)
+	u.Scheme = "ws"
+	wsUrl := u.String()
+
+	sid := "sm_recv_waiting_replace_001"
+	ticketR := "waiting_receiver_ticket_654321"
+	clientIdA := "waiting-client-a-1234"
+
+	rOld, resp1 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   clientIdA,
+	})
+	defer rOld.Close()
+	if resp1.Status != "ATTACHED" {
+		t.Fatalf("Receiver A lần 1 thất bại: %+v", resp1)
+	}
+
+	// Trùng clientId nhưng sai ticket -> ERROR
+	rBad, respBad := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: "wrong_waiting_ticket_000000",
+		ClientId:   clientIdA,
+	})
+	_ = rBad.Close()
+	if respBad.Status != "ERROR" {
+		t.Fatalf("Trùng clientId nhưng sai authTicket phải ERROR, nhận được: %+v", respBad)
+	}
+
+	// Khác clientId -> BUSY
+	rOther, respOther := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   "other-client-b-9999",
+	})
+	_ = rOther.Close()
+	if respOther.Status != "BUSY" {
+		t.Fatalf("Khác clientId trong RECEIVER_WAITING phải BUSY, nhận được: %+v", respOther)
+	}
+
+	// Trùng clientId + đúng authTicket -> thay thế rOld bằng rNew
+	rNew, resp2 := dialAndAttach(t, wsUrl, AttachStreamMessage{
+		Action:     "ATTACH_STREAM",
+		StreamId:   sid,
+		Role:       "RECEIVER",
+		AuthTicket: ticketR,
+		ClientId:   clientIdA,
+	})
+	defer rNew.Close()
+	if resp2.Status != "ATTACHED" {
+		t.Fatalf("Receiver A thay thế trong RECEIVER_WAITING thất bại: %+v", resp2)
+	}
+
+	_ = rOld.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := rOld.ReadMessage(); err == nil {
+		t.Fatalf("Socket rOld phải bị đóng khi rNew cùng clientId thay thế")
+	}
+}

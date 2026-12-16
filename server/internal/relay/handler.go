@@ -26,6 +26,7 @@ type AttachStreamMessage struct {
 	Role           string `json:"role"` // "SENDER" hoặc "RECEIVER"
 	AuthTicket     string `json:"authTicket,omitempty"`
 	PeerTicketHash string `json:"peerTicketHash,omitempty"` // 64 lowercase hex SHA-256(relayTicketR), chỉ dùng bởi SENDER
+	ClientId       string `json:"clientId,omitempty"`       // Định danh phiên ngẫu nhiên phía Receiver để phân biệt reconnect với máy khác
 	TtlSeconds     int    `json:"ttlSeconds,omitempty"`
 }
 
@@ -138,7 +139,7 @@ func HandleStream(hub *Hub) http.HandlerFunc {
 			case "SENDER":
 				outcome = bridge.AttachSender(safeConn, attachMsg.AuthTicket, peerHashBytes, attachMsg.TtlSeconds)
 			case "RECEIVER":
-				outcome = bridge.AttachReceiver(safeConn, attachMsg.AuthTicket)
+				outcome = bridge.AttachReceiver(safeConn, attachMsg.AuthTicket, attachMsg.ClientId)
 			}
 
 			if outcome == AttachClosed && !isNew {

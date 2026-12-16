@@ -111,6 +111,7 @@ type ChannelBridge struct {
 	senderTicketHash          []byte
 	expectedReceiverHash      []byte
 	pendingReceiverTicketHash []byte
+	receiverClientId          string
 	ttlTimer                  *time.Timer
 	maxTTLTimer               *time.Timer
 	preSenderTimer            *time.Timer
@@ -369,6 +370,7 @@ func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, pee
 			kickedRogueReceiver = b.ReceiverConn
 			b.ReceiverConn = nil
 			b.pendingReceiverTicketHash = nil
+			b.receiverClientId = ""
 			b.state = StateSenderOnly
 		}
 	case StateSenderOnly:
@@ -405,8 +407,12 @@ func (b *ChannelBridge) AttachSender(newSender *SafeConn, authTicket string, pee
 }
 
 // AttachReceiver gắn kết nối RECEIVER nguyên tử theo máy trạng thái 4 trạng thái (ADR-08 [8B]).
-func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) AttachOutcome {
+func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string, clientId ...string) AttachOutcome {
 	recvHash := sha256.Sum256([]byte(authTicket))
+	trimmedClientId := ""
+	if len(clientId) > 0 {
+		trimmedClientId = strings.TrimSpace(clientId[0])
+	}
 
 	b.mu.Lock()
 	if b.state == StateClosed {
@@ -420,6 +426,7 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 		b.ReceiverConn = newRecv
 		b.pendingReceiverTicketHash = make([]byte, len(recvHash))
 		copy(b.pendingReceiverTicketHash, recvHash[:])
+		b.receiverClientId = trimmedClientId
 		b.state = StateReceiverWaiting
 		b.ensureMaxTTLTimerLocked()
 		b.startPreSenderTimerLocked()
@@ -440,6 +447,7 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 			return AttachAuthFailed
 		}
 		b.ReceiverConn = newRecv
+		b.receiverClientId = trimmedClientId
 		b.state = StateActive
 		b.stopTTLTimerLocked()
 		b.ensureMaxTTLTimerLocked()
@@ -462,15 +470,43 @@ func (b *ChannelBridge) AttachReceiver(newRecv *SafeConn, authTicket string) Att
 		return AttachOK
 
 	case StateReceiverWaiting:
+		if trimmedClientId != "" && b.receiverClientId != "" && subtle.ConstantTimeCompare([]byte(b.receiverClientId), []byte(trimmedClientId)) == 1 {
+			if b.requireAuthTicket && subtle.ConstantTimeCompare(b.pendingReceiverTicketHash, recvHash[:]) != 1 {
+				b.mu.Unlock()
+				return AttachAuthFailed
+			}
+			oldRecv := b.ReceiverConn
+			b.ReceiverConn = newRecv
+			b.startPreSenderTimerLocked()
+			b.mu.Unlock()
+			if oldRecv != nil {
+				_ = oldRecv.Close()
+			}
+			log.Printf("[Bridge %s] Thay thế kết nối RECEIVER đang chờ bằng kết nối mới (clientId khớp)", b.StreamId)
+			_ = newRecv.WriteJSON(AttachResponse{
+				Status:   "ATTACHED",
+				StreamId: b.StreamId,
+				Role:     "RECEIVER",
+				Message:  "Đã kết nối vào kênh chuyển tiếp Zero-Knowledge thành công",
+			})
+			go b.readLoop(newRecv, b.fromReceiver, "Receiver")
+			return AttachOK
+		}
 		// Chống DoS ghi đè slot chờ của Receiver trước
 		b.mu.Unlock()
 		return AttachBusy
 
 	case StateActive:
-		// Nếu vé sai -> báo lỗi xác thực; nếu vé đúng nhưng đang có máy nhận khác -> BUSY (1-1 limit)
+		// Nếu vé sai -> báo lỗi xác thực; nếu chính chủ Receiver (trùng clientId) nối lại -> đóng bridge cũ để mở cầu nối mới sạch
 		if b.requireAuthTicket && subtle.ConstantTimeCompare(b.expectedReceiverHash, recvHash[:]) != 1 {
 			b.mu.Unlock()
 			return AttachAuthFailed
+		}
+		if trimmedClientId != "" && b.receiverClientId != "" && subtle.ConstantTimeCompare([]byte(b.receiverClientId), []byte(trimmedClientId)) == 1 {
+			b.mu.Unlock()
+			log.Printf("[Bridge %s] Đóng bridge Active cũ khi Receiver chính chủ tái kết nối", b.StreamId)
+			b.Close()
+			return AttachClosed
 		}
 		log.Printf("[Bridge %s] Kênh đang bận phục vụ RECEIVER khác (1-1 Conflict)", b.StreamId)
 		b.mu.Unlock()
