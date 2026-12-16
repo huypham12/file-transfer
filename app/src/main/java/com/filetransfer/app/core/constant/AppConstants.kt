@@ -117,23 +117,32 @@ object AppConstants {
         /** Thời gian timeout nhận khung tin WebSocket Relay stream (90 giây) */
         const val WS_STREAM_TIMEOUT_MS = 90_000L
 
-        /** Thời gian tối đa chờ bắt tay TLS/CONNECT_ACCEPTED qua Relay (15 giây) trước khi chuyển sang chu kỳ thử lại */
-        const val RELAY_HANDSHAKE_TIMEOUT_MS = 15_000L
+        /** Thời gian tối đa chờ bắt tay TLS/CONNECT_ACCEPTED qua Relay (18 giây) trước khi chuyển sang chu kỳ thử lại */
+        const val RELAY_HANDSHAKE_TIMEOUT_MS = 18_000L
 
         /** Thời gian chờ phản hồi ATTACH_STREAM từ Relay Server (12 giây), tránh treo 90s khi mạng chập chờn */
         const val RELAY_ATTACH_RESPONSE_TIMEOUT_MS = 12_000L
 
-        /** Thời gian chờ bắt tay Relay rút gọn khi người dùng chủ động bấm "Tiếp tục nhận" (8 giây) */
-        const val RELAY_MANUAL_RETRY_HANDSHAKE_TIMEOUT_MS = 8_000L
+        /** Thời gian chờ bắt tay Relay khi người dùng chủ động bấm "Tiếp tục nhận" (đồng nhất 18 giây) */
+        const val RELAY_MANUAL_RETRY_HANDSHAKE_TIMEOUT_MS = 18_000L
+
+        /** Thời gian chờ VERIFY_RESULT cuối tệp sau khi Sender đã đẩy hết chunk qua Relay (30 giây) */
+        const val RELAY_VERIFY_RESULT_TIMEOUT_MS = 30_000L
 
         /** Thời gian thăm dò lại LAN nhanh giữa các lượt thử kết nối lại (2.5 giây) */
         const val LAN_RETRY_REPROBE_TIMEOUT_MS = 2_500
+
+        /** Thời gian nghỉ giữa các lượt thử nối lại LAN ngắn (500 ms) */
+        const val LAN_RECONNECT_RETRY_DELAY_MS = 500L
 
         /** Ngưỡng phát hiện đứng luồng khi đang truyền dữ liệu tích cực (7 giây) để báo gián đoạn kịp thời */
         const val ACTIVE_TRANSFER_STALL_TIMEOUT_MS = 7_000L
 
         /** Thời gian chờ ổn định IP/DNS/ARP sau khi mạng máy nhận có lại trước khi tự nối lại (1200 ms) */
         const val NETWORK_RECOVERY_DEBOUNCE_MS = 1_200L
+
+        /** Thời gian chờ tối đa để mạng đạt NET_CAPABILITY_VALIDATED trước khi quay số Relay (2.5 giây) */
+        const val NETWORK_VALIDATED_GRACE_MS = 2_500L
 
         /** Chu kỳ thăm dò khi tạm dừng phiên truyền tải (200 ms) */
         const val PAUSE_POLL_INTERVAL_MS = 200L
@@ -177,14 +186,17 @@ object AppConstants {
         /** Số lần tối đa thử lại kết nối chuyển tiếp qua Relay Server */
         const val MAX_RELAY_RETRIES = 5
 
-        /** Danh sách độ trễ giãn cách Exponential Backoff (tổng ~15s đủ cho đối tác đổi/bật lại mạng) */
-        val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 4000L, 4000L)
+        /** Danh sách độ trễ giãn cách Exponential Backoff (~25s backoff + thời gian thử ≈ 45-60s) */
+        val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 10000L)
 
-        /** Số lần thử lại ngắn gọn khi người dùng chủ động bấm "Tiếp tục nhận" (tránh xoay chờ 2 phút nếu máy gửi vẫn tắt mạng) */
-        const val MAX_MANUAL_RELAY_RETRIES = 1
+        /** Số lần thử lại khi người dùng chủ động bấm "Tiếp tục nhận" (đồng nhất đầy đủ 5 lượt) */
+        const val MAX_MANUAL_RELAY_RETRIES = MAX_RELAY_RETRIES
 
         /** Độ trễ khi người dùng chủ động bấm thử lại */
-        val MANUAL_RETRY_BACKOFF_DELAYS_MS = listOf(1000L)
+        val MANUAL_RETRY_BACKOFF_DELAYS_MS = BACKOFF_DELAYS_MS
+
+        /** Số lần thử lại LAN ngắn khi phiên LAN đang truyền bị rớt mạng trước khi fallback sang Relay */
+        const val MAX_LAN_RECONNECT_ATTEMPTS = 3
     }
 
     object StorageDirectory {

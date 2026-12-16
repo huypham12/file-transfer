@@ -207,6 +207,20 @@ class RelayWebSocketConnection(
         binaryChannel.close()
     }
 
+    fun abort(cause: Throwable? = null) {
+        if (isClosed.compareAndSet(false, true)) {
+            isConnected.set(false)
+            if (!closeDeferred.isCompleted) {
+                closeDeferred.complete(cause)
+            }
+            try {
+                webSocket?.cancel()
+            } catch (_: Exception) {}
+            textChannel.close(cause)
+            binaryChannel.close(cause)
+        }
+    }
+
     fun close(code: Int, reason: String) {
         if (isClosed.compareAndSet(false, true)) {
             isConnected.set(false)
@@ -214,7 +228,11 @@ class RelayWebSocketConnection(
                 closeDeferred.complete(null)
             }
             try {
-                webSocket?.close(code, reason)
+                if (code == 1001) {
+                    webSocket?.cancel()
+                } else {
+                    webSocket?.close(code, reason)
+                }
             } catch (_: Exception) {}
             textChannel.close()
             binaryChannel.close()

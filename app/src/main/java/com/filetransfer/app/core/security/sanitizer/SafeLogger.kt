@@ -54,8 +54,8 @@ object SafeLogger {
         customSink = sink
     }
 
-    private val tokenRegex = Regex("(?i)(token|sessionToken|session_token|tok|authTicket|relayTicket|relayTicketSender|relayTicketReceiver|peerTicketHash|psk|k)=([^\n\r\t,;&\"' ]+)")
-    private val jsonSecretRegex = Regex("(?i)(\"(?:k|tok|sessionToken|authTicket|psk|relayTicket)\"\\s*:\\s*\")([^\"]+)(\")")
+    private val tokenRegex = Regex("(?i)(token|sessionToken|session_token|tok|authTicket|relayTicket|relayTicketSender|relayTicketReceiver|peerTicketHash|clientId|psk|k)=([^\n\r\t,;&\"' ]+)")
+    private val jsonSecretRegex = Regex("(?i)(\"(?:k|tok|sessionToken|authTicket|psk|relayTicket|clientId)\"\\s*:\\s*\")([^\"]+)(\")")
     private val secretRegex = Regex("(?i)(password|passphrase|secret|private_key|privateKey|privKey|oobSecret)=([^\n\r\t,;&\"' ]+)")
     private val qrUriRegex = Regex("(filetransfer://drop\\?(?:v=2&p=|payload=)|(?<![A-Za-z0-9_\\-])v2:)[A-Za-z0-9_\\-]+={0,2}")
     private val pemKeyRegex = Regex("-----BEGIN [A-Z0-9 _-]+PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 _-]+PRIVATE KEY-----")

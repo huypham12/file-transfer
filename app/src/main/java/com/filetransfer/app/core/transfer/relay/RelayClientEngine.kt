@@ -29,6 +29,7 @@ import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.security.sanitizer.SafeLogger
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.SequentialBatchStreamer
+import com.filetransfer.app.core.transfer.SharedTransferTempFiles
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
@@ -310,8 +311,23 @@ class RelayClientEngine(
         runControlIo {
             if (forceWhenActive) {
                 runCatching { ch?.close() }
+                runCatching { conn.abort() }
+            } else {
+                runCatching { conn.close(1001, "Network changed") }
             }
-            runCatching { conn.close(1001, "Network changed") }
+        }
+    }
+
+    /**
+     * Ngắt tức thì kết nối hiện tại khi phát hiện thiết bị vừa mất mạng,
+     * không bật [abortedWithoutWipe] để vòng lặp retry tự động chuyển sang chờ mạng phục hồi.
+     */
+    fun interruptActiveAttemptForNetworkLoss() {
+        val ch = activeChannel
+        val conn = activeConnection
+        runControlIo {
+            runCatching { ch?.close() }
+            runCatching { conn?.abort() }
         }
     }
 
@@ -327,7 +343,7 @@ class RelayClientEngine(
         activeConnection = null
         runControlIo {
             runCatching { ch?.close() }
-            runCatching { conn?.close(1000, "User stopped waiting") }
+            runCatching { conn?.abort() }
         }
     }
 
@@ -474,6 +490,7 @@ class RelayClientEngine(
         maxRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
         sources: List<OutgoingFileSource> = emptyList()
     ): Boolean {
+        isCancelled.set(false)
         var attempt = 0
         val backoffDelays = AppConstants.Retry.BACKOFF_DELAYS_MS
 
@@ -723,7 +740,7 @@ class RelayClientEngine(
                 manifest = manifestItems
             )
             // Giữ timeout 90s cho bước chờ 0x03 REQUEST_STREAM (máy nhận có thể mở cảnh báo tệp rủi ro)
-            connection.setTransportReadTimeout(AppConstants.Timeout.WS_STREAM_TIMEOUT_MS)
+            connection.setTransportReadTimeout(AppConstants.Timeout.RELAY_VERIFY_RESULT_TIMEOUT_MS)
             channel.sendFrame(serializer.buildConnectAcceptedFrame(streamIdInt, acceptPayload))
 
             // 6. Chờ 0x03 REQUEST_STREAM mang startOffset (sau khi Receiver kiểm tra TOCTOU/StatFs/FileRisk)
@@ -963,7 +980,7 @@ class RelayClientEngine(
                 verifyResultDeferred.await()
             }
 
-            connection.setTransportReadTimeout(AppConstants.Timeout.WS_STREAM_TIMEOUT_MS)
+            connection.setTransportReadTimeout(AppConstants.Timeout.RELAY_VERIFY_RESULT_TIMEOUT_MS)
             currentState = TransferEngineState.VERIFYING
             callback?.onStateChanged(currentState)
 
@@ -1000,6 +1017,7 @@ class RelayClientEngine(
         targetFile: File,
         expectedSha256: String,
         relayAuthTicket: String = session.sessionToken,
+        relayClientId: String = "",
         expectedSenderCertSha256: ByteArray? = null,
         localProfile: DeviceProfile? = null,
         expectedTotalBytes: Long = -1L,
@@ -1010,12 +1028,21 @@ class RelayClientEngine(
         handshakeTimeoutMs: Long = AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
         backoffDelays: List<Long> = AppConstants.Retry.BACKOFF_DELAYS_MS,
         initialConnectState: TransferEngineState = TransferEngineState.CONNECTING,
-        beforeRetryAttempt: (suspend (attempt: Int) -> File?)? = null
+        beforeRetryAttempt: (suspend (attempt: Int) -> File?)? = null,
+        isNetworkOnline: (() -> Boolean)? = null,
+        awaitNetworkReady: (suspend () -> Boolean)? = null
     ): File? {
+        isCancelled.set(false)
         abortedWithoutWipe.set(false)
         var attempt = 0
 
         while (attempt <= maxRetries && !isCancelled.get() && !abortedWithoutWipe.get()) {
+            if (awaitNetworkReady != null) {
+                val networkReady = awaitNetworkReady.invoke()
+                if (!networkReady || isCancelled.get() || abortedWithoutWipe.get()) {
+                    return null
+                }
+            }
             try {
                 if (attempt > 0 && beforeRetryAttempt != null) {
                     val lanRecoveredFile = beforeRetryAttempt.invoke(attempt)
@@ -1030,6 +1057,7 @@ class RelayClientEngine(
                     targetFile = targetFile,
                     expectedSha256 = expectedSha256,
                     relayAuthTicket = relayAuthTicket,
+                    relayClientId = relayClientId,
                     expectedSenderCertSha256 = expectedSenderCertSha256,
                     localProfile = localProfile,
                     expectedTotalBytes = expectedTotalBytes,
@@ -1042,22 +1070,35 @@ class RelayClientEngine(
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (isCancelled.get() || abortedWithoutWipe.get()) return null
-                if (e.message?.contains(ErrorCode.ERR_RELAY_CHANNEL_BUSY) == true && attempt >= 2) {
-                    currentState = TransferEngineState.FAILED
-                    callback?.onStateChanged(currentState)
-                    callback?.onError(ErrorCode.ERR_RELAY_CHANNEL_BUSY, e.message ?: DomainError.RelayUnavailable.technicalMessage)
-                    throw e
-                }
                 if (isNonRetryableSecurityRejection(e)) {
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
                     throw e
                 }
+                if (isNetworkOnline?.invoke() == false && awaitNetworkReady != null) {
+                    currentState = TransferEngineState.RECONNECTING
+                    callback?.onStateChanged(currentState)
+                    callback?.onError(
+                        ErrorCode.ERR_RELAY_UNAVAILABLE,
+                        "Đang mất kết nối mạng — Sẽ tự động nối lại khi có Wi-Fi/4G."
+                    )
+                    continue
+                }
                 attempt++
                 if (attempt > maxRetries) {
+                    val finalCode = if (e.message?.contains(ErrorCode.ERR_RELAY_CHANNEL_BUSY) == true) {
+                        ErrorCode.ERR_RELAY_CHANNEL_BUSY
+                    } else {
+                        ErrorCode.ERR_RELAY_UNAVAILABLE
+                    }
+                    val finalMessage = if (finalCode == ErrorCode.ERR_RELAY_CHANNEL_BUSY) {
+                        e.message ?: DomainError.RelayChannelBusy.technicalMessage
+                    } else {
+                        "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau $maxRetries lần thử lại"
+                    }
                     currentState = TransferEngineState.FAILED
                     callback?.onStateChanged(currentState)
-                    callback?.onError(ErrorCode.ERR_RELAY_UNAVAILABLE, "ERR_RELAY_UNAVAILABLE: Không thể nhận từ Relay sau $maxRetries lần thử lại")
+                    callback?.onError(finalCode, finalMessage)
                     throw e
                 }
                 val delayMs = backoffDelays.getOrElse(attempt - 1) { 4000L }
@@ -1076,6 +1117,7 @@ class RelayClientEngine(
         targetFile: File,
         expectedSha256: String,
         relayAuthTicket: String = session.sessionToken,
+        relayClientId: String = "",
         expectedSenderCertSha256: ByteArray? = null,
         localProfile: DeviceProfile? = null,
         expectedTotalBytes: Long = -1L,
@@ -1111,12 +1153,13 @@ class RelayClientEngine(
         activeConnection = connection
 
         val effectiveTempDir = (tempDirectory ?: targetFile.parentFile)?.apply { mkdirs() }
-        val partFileName = if (tempDirectory != null) {
-            "${session.sessionId.take(8)}_${targetFile.name}.part"
-        } else {
-            "${targetFile.name}.part"
-        }
-        val partFile = File(effectiveTempDir, partFileName).also { activePartFile = it }
+        val directFallbackPart = File(effectiveTempDir, "${targetFile.name}.part")
+        var partFile = SharedTransferTempFiles.resolveSingleTempFile(
+            sessionId = session.sessionId,
+            tempDirectory = tempDirectory,
+            directFallbackFile = directFallbackPart,
+            totalFileSize = expectedTotalBytes.coerceAtLeast(session.totalBytes)
+        ).also { activePartFile = it }
 
         var raf: RandomAccessFile? = null
         var fileChannel: FileChannel? = null
@@ -1126,11 +1169,12 @@ class RelayClientEngine(
         try {
             connection.connect(relayWsUrl)
 
-            // 1. Gửi bản tin ATTACH_STREAM với vai trò RECEIVER (dùng relayTicketReceiver)
+            // 1. Gửi bản tin ATTACH_STREAM với vai trò RECEIVER (dùng relayTicketReceiver + clientId phiên)
             val attachReq = AttachStreamRequest(
                 streamId = session.sessionId,
                 role = "RECEIVER",
-                authTicket = relayAuthTicket
+                authTicket = relayAuthTicket,
+                clientId = relayClientId.takeIf { it.isNotBlank() }
             )
             connection.sendText(attachReq.toJson())
 
@@ -1357,14 +1401,18 @@ class RelayClientEngine(
                 return@withContext resultDir
             }
 
-            val startOffset = if (partFile.exists() && partFile.length() < totalFileSize) {
-                if (dbOffset > 0 && dbOffset <= partFile.length()) dbOffset else partFile.length()
-            } else {
-                if (partFile.exists() && partFile.length() >= totalFileSize) {
-                    partFile.delete()
-                }
-                0L
-            }
+            partFile = SharedTransferTempFiles.resolveSingleTempFile(
+                sessionId = session.sessionId,
+                tempDirectory = tempDirectory,
+                directFallbackFile = directFallbackPart,
+                totalFileSize = totalFileSize
+            ).also { activePartFile = it }
+            SharedTransferTempFiles.wipeOtherLegacySingleTempFiles(tempDirectory, session.sessionId, keepFile = partFile)
+            val startOffset = SharedTransferTempFiles.resolveResumeOffset(
+                tempFile = partFile,
+                dbOffset = dbOffset,
+                totalFileSize = totalFileSize
+            )
 
             // 6. Gửi 0x03 REQUEST_STREAM mang startOffset bên trong TLS
             channel.sendFrame(

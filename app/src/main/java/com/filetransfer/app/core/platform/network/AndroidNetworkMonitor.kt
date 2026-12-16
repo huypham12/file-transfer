@@ -97,6 +97,7 @@ class AndroidNetworkMonitor(
         }
 
         val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         val isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val bandwidth = capabilities.linkDownstreamBandwidthKbps
 
@@ -105,7 +106,8 @@ class AndroidNetworkMonitor(
             isConnected = true,
             isMetered = isMetered,
             hasInternetCapability = hasInternet,
-            linkDownstreamBandwidthKbps = bandwidth
+            linkDownstreamBandwidthKbps = bandwidth,
+            isValidated = isValidated
         )
     }
 

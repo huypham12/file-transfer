@@ -31,12 +31,14 @@ class AndroidNetworkMonitorTest {
             isConnected = true,
             isMetered = false,
             hasInternetCapability = true,
-            linkDownstreamBandwidthKbps = 150_000
+            linkDownstreamBandwidthKbps = 150_000,
+            isValidated = true
         )
 
         networkMonitor.simulateNetworkState(wifiState)
 
         assertTrue(networkMonitor.isOnline())
+        assertTrue(networkMonitor.getCurrentNetworkState().isValidated)
         assertEquals(NetworkType.WIFI_SAME_LAN, networkMonitor.getCurrentNetworkType())
         assertEquals(150_000, networkMonitor.getCurrentNetworkState().linkDownstreamBandwidthKbps)
         assertFalse(networkMonitor.getCurrentNetworkState().isMetered)

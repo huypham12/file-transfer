@@ -14,6 +14,7 @@ data class NetworkState(
     val isConnected: Boolean = false,
     val isMetered: Boolean = false,
     val hasInternetCapability: Boolean = false,
-    val linkDownstreamBandwidthKbps: Int = 0
+    val linkDownstreamBandwidthKbps: Int = 0,
+    val isValidated: Boolean = false
 )
 

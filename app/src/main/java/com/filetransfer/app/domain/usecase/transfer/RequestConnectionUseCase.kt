@@ -2,6 +2,7 @@ package com.filetransfer.app.domain.usecase.transfer
 
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.NetworkConfig
+import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.lan.LanConnectUnreachableException
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
@@ -20,8 +21,21 @@ import com.filetransfer.app.domain.model.TransferSession
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.domain.repository.IAuditRepository
 import com.filetransfer.app.domain.repository.ITransferRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.io.File
 import java.io.IOException
+import java.security.SecureRandom
+import java.util.Base64
+
+data class ReconnectPolicy(
+    val maxLanReconnectAttempts: Int = AppConstants.Retry.MAX_LAN_RECONNECT_ATTEMPTS,
+    val lanReconnectProbeTimeoutMs: Int = AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS,
+    val lanReconnectDelayMs: Long = AppConstants.Timeout.LAN_RECONNECT_RETRY_DELAY_MS,
+    val maxRelayRetries: Int = AppConstants.Retry.MAX_RELAY_RETRIES,
+    val relayHandshakeTimeoutMs: Long = AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
+    val relayBackoffDelaysMs: List<Long> = AppConstants.Retry.BACKOFF_DELAYS_MS
+)
 
 /**
  * FR-RCV-03: Gửi yêu cầu kết nối kèm danh tính phần cứng thiết bị.
@@ -32,8 +46,15 @@ class RequestConnectionUseCase(
     private val transferRepository: ITransferRepository,
     private val checkReceiverStorageUseCase: CheckReceiverStorageUseCase,
     private val auditRepository: IAuditRepository? = null,
-    private val relayEngine: RelayClientEngine? = null
+    private val relayEngine: RelayClientEngine? = null,
+    private val reconnectPolicy: ReconnectPolicy = ReconnectPolicy()
 ) {
+    private fun generateRelayClientId(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
     /**
      * Thực hiện kết nối tới máy phát từ thông tin mã QR đã quét.
      * Tự động dò kênh và tự động fallback sang Relay nếu kết nối LAN bị nghẽn (NAT/chặn cổng).
@@ -54,7 +75,11 @@ class RequestConnectionUseCase(
         callback: TransferProgressCallback? = null,
         tempDirectory: File? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
-        isManualRetry: Boolean = false
+        isManualRetry: Boolean = false,
+        isLanReconnect: Boolean = false,
+        isNetworkOnline: (() -> Boolean)? = null,
+        awaitNetworkReady: (suspend (preferValidated: Boolean) -> Boolean)? = null,
+        isAborted: (() -> Boolean)? = null
     ): Result<File> {
         val effectiveRelay = relayEngineOverride ?: relayEngine
 
@@ -65,17 +90,22 @@ class RequestConnectionUseCase(
             return Result.failure(IOException(err))
         }
 
-        // 2. Khởi tạo hoặc khôi phục phiên nhận cục bộ trong CSDL (bảo toàn confirmedOffset khi reconnect)
+        // 2. Khởi tạo hoặc khôi phục phiên nhận cục bộ trong CSDL (bảo toàn confirmedOffset, channel & relayClientId khi reconnect)
         val existingSession = transferRepository.getSessionById(payload.sessionId)
         val session = if (existingSession != null) {
-            transferRepository.updateSessionChannel(payload.sessionId, payload.channel)
+            val resolvedClientId = existingSession.relayClientId.ifBlank {
+                generateRelayClientId().also { newId ->
+                    transferRepository.updateRelayClientId(payload.sessionId, newId)
+                }
+            }
             transferRepository.updateSessionStatus(payload.sessionId, SessionStatus.HANDSHAKING)
             existingSession.copy(
                 sessionToken = payload.sessionToken,
-                channel = payload.channel,
+                relayClientId = resolvedClientId,
                 status = SessionStatus.HANDSHAKING
             )
         } else {
+            val newClientId = generateRelayClientId()
             val newSession = TransferSession(
                 sessionId = payload.sessionId,
                 sessionToken = payload.sessionToken,
@@ -89,7 +119,8 @@ class RequestConnectionUseCase(
                 tempFilePath = "",
                 expectedSha256 = "",
                 status = SessionStatus.HANDSHAKING,
-                startedAt = System.currentTimeMillis()
+                startedAt = System.currentTimeMillis(),
+                relayClientId = newClientId
             )
             transferRepository.createSession(newSession.copy(sessionToken = ""))
             newSession
@@ -106,8 +137,9 @@ class RequestConnectionUseCase(
             )
         )
 
-        // 3. Nếu mã QR chỉ định kênh Relay, kết nối thẳng qua Relay
-        if (payload.channel.isRelay && effectiveRelay != null) {
+        // 3. Nếu mã QR hoặc phiên đã chuyển sang Relay (sticky), đi thẳng qua Relay
+        val alreadyUsingRelay = session.channel.isRelay
+        if ((payload.channel.isRelay || alreadyUsingRelay) && effectiveRelay != null) {
             callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
             return receiveViaRelay(
                 payload = payload,
@@ -115,56 +147,114 @@ class RequestConnectionUseCase(
                 myProfile = myProfile,
                 targetDirectory = targetDirectory,
                 relayEngine = effectiveRelay,
-                lanEngine = lanEngine,
                 callback = callback,
                 tempDirectory = tempDirectory,
                 onManifestRiskCheck = onManifestRiskCheck,
-                isManualRetry = isManualRetry
+                isManualRetry = isManualRetry,
+                isNetworkOnline = isNetworkOnline,
+                awaitNetworkReady = awaitNetworkReady
             )
         }
 
-        // 4. Nếu mã QR là DIRECT_LAN, thử kết nối LAN Socket TCP + TLS mTLS Pinning
+        // 4. Phiên đang ở DIRECT_LAN: thử 1 lần khi quét mới, hoặc 3 lần ngắn khi nối lại phiên LAN
         callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
-        val lanProbeTimeoutMs = if (isManualRetry) {
-            minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS)
-        } else {
-            NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS
-        }
-        val transferResult = lanEngine.connectReceiver(
-            host = payload.senderIp,
-            port = payload.senderPort,
-            sessionToken = payload.sessionToken,
-            sessionId = payload.sessionId,
-            targetDirectory = targetDirectory,
-            expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
-            expectedTotalBytes = payload.totalBytes,
-            deviceModel = myProfile.model,
-            deviceManufacturer = myProfile.manufacturer,
-            deviceFingerprint = myProfile.fingerprint,
-            timeoutMs = lanProbeTimeoutMs,
-            callback = callback,
-            onManifestRiskCheck = onManifestRiskCheck,
-            tempDirectory = tempDirectory
-        )
+        val hasRelayCandidate = payload.relayUrl.isNotBlank() ||
+            NetworkConfig.configuredRelayHost.isNotBlank()
 
-        if (transferResult.isSuccess) {
-            return completeLanTransfer(payload, myProfile, targetName, transferResult)
+        var inReconnectLanMode = isLanReconnect || isManualRetry
+        var maxAttempts = if (inReconnectLanMode) reconnectPolicy.maxLanReconnectAttempts.coerceAtLeast(1) else 1
+        var lanAttemptIndex = 0
+        var lastLanException: Throwable? = null
+
+        while (lanAttemptIndex < maxAttempts) {
+            if (isAborted?.invoke() == true) {
+                return Result.failure(CancellationException("Đã dừng chờ kết nối lại"))
+            }
+            if (awaitNetworkReady != null) {
+                val ready = try {
+                    awaitNetworkReady.invoke(false)
+                } catch (e: Exception) {
+                    return Result.failure(e)
+                }
+                if (!ready || isAborted?.invoke() == true) {
+                    return Result.failure(CancellationException("Đã dừng chờ kết nối lại"))
+                }
+            }
+
+            val probeTimeoutMs = if (inReconnectLanMode) {
+                minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, reconnectPolicy.lanReconnectProbeTimeoutMs)
+            } else {
+                NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS
+            }
+            if (lanAttemptIndex > 0) {
+                callback?.onStateChanged(TransferEngineState.RECONNECTING)
+            }
+
+            val transferResult = lanEngine.connectReceiver(
+                host = payload.senderIp,
+                port = payload.senderPort,
+                sessionToken = payload.sessionToken,
+                sessionId = payload.sessionId,
+                targetDirectory = targetDirectory,
+                expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
+                expectedTotalBytes = payload.totalBytes,
+                deviceModel = myProfile.model,
+                deviceManufacturer = myProfile.manufacturer,
+                deviceFingerprint = myProfile.fingerprint,
+                timeoutMs = probeTimeoutMs,
+                callback = callback,
+                onManifestRiskCheck = onManifestRiskCheck,
+                tempDirectory = tempDirectory
+            )
+
+            if (transferResult.isSuccess) {
+                return completeLanTransfer(payload, myProfile, targetName, transferResult)
+            }
+
+            if (isAborted?.invoke() == true) {
+                return Result.failure(CancellationException("Đã dừng chờ kết nối lại"))
+            }
+
+            val exception = transferResult.exceptionOrNull()
+            lastLanException = exception
+            if (isSecurityOrBusinessRejection(exception)) {
+                break
+            }
+
+            val offlineNow = isNetworkOnline?.invoke() == false
+            if (offlineNow && awaitNetworkReady != null) {
+                // Mạng vừa tắt giữa phiên LAN -> đóng băng lượt thử, chuyển sang chế độ 3 lượt LAN sau khi mạng có lại
+                inReconnectLanMode = true
+                maxAttempts = reconnectPolicy.maxLanReconnectAttempts.coerceAtLeast(1)
+                lanAttemptIndex = 0
+                callback?.onStateChanged(TransferEngineState.RECONNECTING)
+                callback?.onError(
+                    ErrorCode.ERR_RELAY_UNAVAILABLE,
+                    "Đang mất kết nối mạng — Sẽ tự động nối lại khi có Wi-Fi/4G."
+                )
+                continue
+            }
+
+            lanAttemptIndex++
+            if (lanAttemptIndex < maxAttempts && reconnectPolicy.lanReconnectDelayMs > 0L) {
+                callback?.onStateChanged(TransferEngineState.RECONNECTING)
+                delay(reconnectPolicy.lanReconnectDelayMs)
+            }
         }
 
         // 5. Phase 5 Fix (ADR-09): Chỉ chuyển dự phòng sang Relay khi lỗi thực sự là không thể thiết lập TCP LAN
+        // hoặc sau khi rớt mạng giữa phiên LAN và thử lại LAN không thành công
         // (TUYỆT ĐỐI không fallback khi gặp Read timed out lúc chờ Manual Approval hay lỗi bảo mật / từ chối)
-        val exception = transferResult.exceptionOrNull()
+        val exception = lastLanException
         val rawError = exception?.message ?: "Lỗi kết nối không xác định"
-        val isNetworkUnreachable = isLanUnreachableError(exception)
-
-        val hasRelayCandidate = payload.relayUrl.isNotBlank() ||
-                NetworkConfig.configuredRelayHost.isNotBlank()
+        val isNetworkUnreachable = isLanUnreachableError(exception) ||
+            (inReconnectLanMode && !isSecurityOrBusinessRejection(exception))
 
         // TỰ ĐỘNG CHUYỂN TIẾP DỰ PHÒNG (FAILOVER SANG RELAY SERVER)
         if (isNetworkUnreachable && effectiveRelay != null && hasRelayCandidate) {
             transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.RELAY_E2EE)
             callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
-            callback?.onStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING)
+            callback?.onStateChanged(TransferEngineState.RECONNECTING)
             auditRepository?.logEvent(
                 SecurityAuditLog(
                     sessionId = payload.sessionId,
@@ -176,15 +266,16 @@ class RequestConnectionUseCase(
             )
             return receiveViaRelay(
                 payload = payload,
-                session = session,
+                session = session.copy(channel = TransferChannel.RELAY_E2EE),
                 myProfile = myProfile,
                 targetDirectory = targetDirectory,
                 relayEngine = effectiveRelay,
-                lanEngine = lanEngine,
                 callback = callback,
                 tempDirectory = tempDirectory,
                 onManifestRiskCheck = onManifestRiskCheck,
-                isManualRetry = isManualRetry
+                isManualRetry = isManualRetry,
+                isNetworkOnline = isNetworkOnline,
+                awaitNetworkReady = awaitNetworkReady
             )
         }
 
@@ -261,20 +352,28 @@ class RequestConnectionUseCase(
         return transferResult
     }
 
-    private fun isLanUnreachableError(exception: Throwable?): Boolean {
-        val rawError = exception?.message ?: "Lỗi kết nối không xác định"
-        val isSecurityOrBusinessRejection = exception is SecurityException ||
+    private fun isSecurityOrBusinessRejection(exception: Throwable?): Boolean {
+        val rawError = exception?.message ?: return false
+        return exception is SecurityException ||
             exception is DomainError ||
-            exception is kotlin.coroutines.cancellation.CancellationException ||
+            exception is CancellationException ||
             rawError.contains(ErrorCode.ERR_DEVICE_REJECTED) ||
             rawError.contains(ErrorCode.ERR_INVALID_CREDENTIAL) ||
+            rawError.contains(ErrorCode.ERR_SESSION_EXPIRED) ||
             rawError.contains(ErrorCode.ERR_SESSION_REVOKED) ||
             rawError.contains(ErrorCode.ERR_SESSION_FULL) ||
             rawError.contains(ErrorCode.ERR_MANIFEST_MISMATCH) ||
             rawError.contains(ErrorCode.ERR_CRYPTO_TAMPERED) ||
+            rawError.contains(ErrorCode.ERR_CHECKSUM_MISMATCH) ||
+            rawError.contains(ErrorCode.ERR_INSUFFICIENT_STORAGE)
+    }
+
+    private fun isLanUnreachableError(exception: Throwable?): Boolean {
+        val rawError = exception?.message ?: "Lỗi kết nối không xác định"
+        val isRejectionOrTimeout = isSecurityOrBusinessRejection(exception) ||
             rawError.contains("Read timed out", ignoreCase = true)
 
-        return !isSecurityOrBusinessRejection && (
+        return !isRejectionOrTimeout && (
             exception is LanConnectUnreachableException ||
             exception is java.net.ConnectException ||
             exception is java.net.NoRouteToHostException ||
@@ -295,11 +394,12 @@ class RequestConnectionUseCase(
         myProfile: DeviceProfile,
         targetDirectory: File,
         relayEngine: RelayClientEngine,
-        lanEngine: LanTransferEngine? = null,
         callback: TransferProgressCallback? = null,
         tempDirectory: File? = null,
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
-        isManualRetry: Boolean = false
+        isManualRetry: Boolean = false,
+        isNetworkOnline: (() -> Boolean)? = null,
+        awaitNetworkReady: (suspend (preferValidated: Boolean) -> Boolean)? = null
     ): Result<File> {
         val rawOrDiscoveredUrl = when {
             payload.relayUrl.isNotBlank() -> payload.relayUrl
@@ -323,7 +423,6 @@ class RequestConnectionUseCase(
             )
         )
 
-        val isBatch = payload.transferType == TransferType.BATCH_FILES
         // ADR-11 [11A]: Không đọc tên tệp từ QR; RelayClientEngine sẽ tự đổi tên từ SESSION_MANIFEST đã giải mã
         val targetFileName = when (payload.transferType) {
             TransferType.BATCH_FILES -> "${AppConstants.StorageDirectory.BATCH_DIR_PREFIX}${payload.sessionId.take(8)}"
@@ -337,43 +436,6 @@ class RequestConnectionUseCase(
         )
         val receiverRelayTicket = payload.relayTicketReceiver.ifBlank { payload.sessionToken }
 
-        val targetName = if (payload.senderDeviceModel.isNotBlank()) payload.senderDeviceModel else "thiết bị đối tác"
-        val lanReprobeCallback: (suspend (Int) -> File?)? = if (!payload.channel.isRelay && lanEngine != null) {
-            { _ ->
-                callback?.onChannelChanged(TransferChannel.DIRECT_LAN)
-                val lanAttempt = lanEngine.connectReceiver(
-                    host = payload.senderIp,
-                    port = payload.senderPort,
-                    sessionToken = payload.sessionToken,
-                    sessionId = payload.sessionId,
-                    targetDirectory = targetDirectory,
-                    expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
-                    expectedTotalBytes = payload.totalBytes,
-                    deviceModel = myProfile.model,
-                    deviceManufacturer = myProfile.manufacturer,
-                    deviceFingerprint = myProfile.fingerprint,
-                    timeoutMs = minOf(NetworkConfig.LAN_FAST_PROBE_TIMEOUT_MS, AppConstants.Timeout.LAN_RETRY_REPROBE_TIMEOUT_MS),
-                    callback = callback,
-                    onManifestRiskCheck = onManifestRiskCheck,
-                    tempDirectory = effectiveTempDir
-                )
-                if (lanAttempt.isSuccess) {
-                    transferRepository.updateSessionChannel(payload.sessionId, TransferChannel.DIRECT_LAN)
-                    completeLanTransfer(payload, myProfile, targetName, lanAttempt).getOrNull()
-                } else {
-                    val lanErr = lanAttempt.exceptionOrNull()
-                    if (!isLanUnreachableError(lanErr) && lanErr != null) {
-                        throw lanErr
-                    }
-                    callback?.onChannelChanged(TransferChannel.RELAY_E2EE)
-                    callback?.onStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING)
-                    null
-                }
-            }
-        } else {
-            null
-        }
-
         return try {
             val downloadedFile = relayEngine.receiveFileViaRelayWithRetry(
                 relayWsUrl = targetRelayUrl,
@@ -381,17 +443,20 @@ class RequestConnectionUseCase(
                 targetFile = targetFile,
                 expectedSha256 = "",
                 relayAuthTicket = receiverRelayTicket,
+                relayClientId = session.relayClientId,
                 expectedSenderCertSha256 = payload.senderCertFingerprintBytes(),
                 localProfile = myProfile,
                 expectedTotalBytes = payload.totalBytes,
                 callback = callback,
                 onManifestRiskCheck = onManifestRiskCheck,
                 tempDirectory = effectiveTempDir,
-                maxRetries = if (isManualRetry) AppConstants.Retry.MAX_MANUAL_RELAY_RETRIES else AppConstants.Retry.MAX_RELAY_RETRIES,
-                handshakeTimeoutMs = if (isManualRetry) AppConstants.Timeout.RELAY_MANUAL_RETRY_HANDSHAKE_TIMEOUT_MS else AppConstants.Timeout.RELAY_HANDSHAKE_TIMEOUT_MS,
-                backoffDelays = if (isManualRetry) AppConstants.Retry.MANUAL_RETRY_BACKOFF_DELAYS_MS else AppConstants.Retry.BACKOFF_DELAYS_MS,
-                initialConnectState = if (isManualRetry) com.filetransfer.app.core.transfer.TransferEngineState.RECONNECTING else com.filetransfer.app.core.transfer.TransferEngineState.CONNECTING,
-                beforeRetryAttempt = lanReprobeCallback
+                maxRetries = reconnectPolicy.maxRelayRetries,
+                handshakeTimeoutMs = reconnectPolicy.relayHandshakeTimeoutMs,
+                backoffDelays = reconnectPolicy.relayBackoffDelaysMs,
+                initialConnectState = if (isManualRetry) TransferEngineState.RECONNECTING else TransferEngineState.CONNECTING,
+                beforeRetryAttempt = null,
+                isNetworkOnline = isNetworkOnline,
+                awaitNetworkReady = if (awaitNetworkReady != null) ({ awaitNetworkReady.invoke(true) }) else null
             )
 
             if (downloadedFile != null && downloadedFile.exists()) {

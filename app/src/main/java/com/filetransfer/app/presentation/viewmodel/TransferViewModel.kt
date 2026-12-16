@@ -362,7 +362,6 @@ class TransferViewModel(
                         fileName = fileName.ifBlank { current.fileName },
                         state = newState,
                         speedBytesPerSec = if (clearSpeed) 0L else current.speedBytesPerSec,
-                        channel = if (newState == TransferEngineState.RECONNECTING) com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE else current.channel,
                         isPausedBySender = if (newState == TransferEngineState.PAUSED) current.isPausedBySender else false,
                         errorMessage = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorMessage,
                         errorCode = if (newState != TransferEngineState.FAILED && !preserveReconnectBanner) null else current.errorCode,
@@ -442,6 +441,11 @@ class TransferViewModel(
                     current.copy(
                         sessionId = sessionId,
                         state = if (retrying) TransferEngineState.RECONNECTING else TransferEngineState.FAILED,
+                        channel = if (retrying && message.contains("Relay", ignoreCase = true)) {
+                            com.filetransfer.app.domain.model.TransferChannel.RELAY_E2EE
+                        } else {
+                            current.channel
+                        },
                         speedBytesPerSec = 0L,
                         pendingRiskyManifestFiles = emptyList(),
                         isWaitingManifestRiskConfirm = false,

@@ -27,6 +27,7 @@ import com.filetransfer.app.core.security.sanitizer.FilenameSanitizer
 import com.filetransfer.app.core.security.sanitizer.SafeLogger
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.SequentialBatchStreamer
+import com.filetransfer.app.core.transfer.SharedTransferTempFiles
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.buffer.BufferPoolManager
@@ -1288,19 +1289,21 @@ class LanTransferEngine(
                 return@withContext Result.success(resultDir)
             }
 
-            val tempFileName = if (tempDirectory != null) "${sessionId.take(8)}_$sanitizedName.tmp" else "$sanitizedName.tmp"
+            val directLanTempFile = File(effectiveTempDir, "$sanitizedName.tmp")
             val finalTargetFile = File(targetDirectory, sanitizedName)
-            val tempTargetFile = File(effectiveTempDir, tempFileName).also { tempFile = it }
+            val tempTargetFile = SharedTransferTempFiles.resolveSingleTempFile(
+                sessionId = sessionId,
+                tempDirectory = tempDirectory,
+                directFallbackFile = directLanTempFile,
+                totalFileSize = manifestItem.fileSize
+            ).also { tempFile = it }
+            SharedTransferTempFiles.wipeOtherLegacySingleTempFiles(tempDirectory, sessionId, keepFile = tempTargetFile)
 
-            val physicalLen = if (tempTargetFile.exists()) tempTargetFile.length() else 0L
-            val startOffset = if (tempTargetFile.exists() && physicalLen > 0 && confirmedDbOffset > 0) {
-                minOf(confirmedDbOffset, physicalLen)
-            } else if (tempTargetFile.exists() && physicalLen < manifestItem.fileSize) {
-                physicalLen
-            } else {
-                if (tempTargetFile.exists()) tempTargetFile.delete()
-                0L
-            }
+            val startOffset = SharedTransferTempFiles.resolveResumeOffset(
+                tempFile = tempTargetFile,
+                dbOffset = confirmedDbOffset,
+                totalFileSize = manifestItem.fileSize
+            )
 
             if (tempTargetFile.exists() && tempTargetFile.length() > startOffset) {
                 runCatching { RandomAccessFile(tempTargetFile, "rw").use { it.setLength(startOffset) } }

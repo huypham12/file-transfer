@@ -386,7 +386,10 @@ fun TransferProgressScreen(
                                 fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = stringResource(R.string.transfer_status_reconnecting),
+                                text = stringResource(
+                                    if (uiState.isLocalNetworkOffline) R.string.receiver_offline_title
+                                    else R.string.transfer_status_reconnecting
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = SecurityWarningColor,
@@ -613,7 +616,11 @@ fun TransferProgressScreen(
                                     } else {
                                         "Bạn đang tạm dừng"
                                     }
-                                    TransferEngineState.RECONNECTING -> "Đang chờ kết nối..."
+                                    TransferEngineState.RECONNECTING -> if (uiState.isLocalNetworkOffline) {
+                                        "Đang chờ có mạng..."
+                                    } else {
+                                        "Đang chờ kết nối..."
+                                    }
                                     else -> formatEta(uiState.etaSeconds)
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -734,7 +741,7 @@ fun TransferProgressScreen(
                                         color = SecurityWarningColor
                                     )
                                     Text(
-                                        text = if (isRetryableFail && uiState.isLocalNetworkOffline) {
+                                        text = if ((isRetryableFail || isReconnecting) && uiState.isLocalNetworkOffline) {
                                             stringResource(R.string.receiver_offline_auto_retry_hint)
                                         } else {
                                             localizedError
@@ -1616,7 +1623,11 @@ fun formatTransferState(
     return when (state) {
         TransferEngineState.IDLE -> "Sẵn sàng"
         TransferEngineState.CONNECTING -> "Đang thiết lập kết nối…"
-        TransferEngineState.RECONNECTING -> "Đang tự động kết nối lại…"
+        TransferEngineState.RECONNECTING -> if (isLocalNetworkOffline) {
+            "Đang mất kết nối mạng"
+        } else {
+            "Đang tự động kết nối lại…"
+        }
         TransferEngineState.WAITING_APPROVAL -> "Đang chờ người gửi xác nhận…"
         TransferEngineState.HANDSHAKING -> "Đang thiết lập kết nối…"
         TransferEngineState.TRANSFERRING -> "Đang nhận tệp…"

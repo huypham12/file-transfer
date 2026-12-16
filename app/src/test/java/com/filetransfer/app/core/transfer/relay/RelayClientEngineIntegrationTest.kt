@@ -622,6 +622,7 @@ class RelayClientEngineIntegrationTest {
             override fun getAllSessions(): kotlinx.coroutines.flow.Flow<List<com.filetransfer.app.data.local.db.entity.TransferSessionEntity>> = kotlinx.coroutines.flow.emptyFlow()
             override suspend fun deleteSession(sessionId: String): Int = 1
             override suspend fun updateSessionChannel(sessionId: String, channel: String): Int = 1
+            override suspend fun updateRelayClientId(sessionId: String, relayClientId: String): Int = 1
             override suspend fun closeSessionWithOutcome(sessionId: String, status: String, completedAt: Long?, closeReason: String?, errorCode: String?): Int = 1
         }
 
@@ -1930,5 +1931,77 @@ class RelayClientEngineIntegrationTest {
             com.filetransfer.app.core.constant.AppConstants.Timeout.SOCKET_READ_TIMEOUT_MS.toLong(),
             timeoutAtTransferringStart
         )
+    }
+
+    @Test
+    fun testRelayRetry_singletonAfterCancel_andOfflineFreezeDoesNotBurnRetries() = runBlocking {
+        setupMockRelayServer()
+        val relayUrl = mockWebServer.url("/v1/stream").toString()
+
+        val sourceFile = tempFolder.newFile("offline_freeze_source.dat")
+        val sourceData = ByteArray(128 * 1024) { (it % 233).toByte() }
+        RandomAccessFile(sourceFile, "rw").use { it.write(sourceData) }
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+
+        val senderEngine = RelayClientEngine()
+        val receiverEngine = RelayClientEngine()
+        val expectedSenderFp = senderEngine.getLocalCertSha256()
+
+        // Giả lập phiên 1 trên singleton bị hủy trước khi chạy phiên 2
+        receiverEngine.cancel()
+
+        val sessionId = UUID.randomUUID().toString()
+        val token = "offline-freeze-token"
+        val senderSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
+        )
+        val receiverSession = TransferSession(
+            sessionId = sessionId,
+            sessionToken = token,
+            direction = TransferDirection.RECEIVER,
+            channel = TransferChannel.RELAY_E2EE,
+            totalBytes = sourceFile.length()
+        )
+
+        val online = java.util.concurrent.atomic.AtomicBoolean(false)
+        val networkReadyGate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val targetFile = File(tempFolder.root, "offline_freeze_target.dat")
+
+        val senderJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            FileInputStream(sourceFile).channel.use { ch ->
+                senderEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    fileChannel = ch,
+                    expectedSha256 = expectedSha
+                )
+            }
+        }
+        val receiverJob = async(kotlinx.coroutines.Dispatchers.IO) {
+            receiverEngine.receiveFileViaRelayWithRetry(
+                relayWsUrl = relayUrl,
+                session = receiverSession,
+                targetFile = targetFile,
+                expectedSha256 = expectedSha,
+                relayClientId = "test-client-id-1234",
+                expectedSenderCertSha256 = expectedSenderFp,
+                maxRetries = 1,
+                isNetworkOnline = { online.get() },
+                awaitNetworkReady = { networkReadyGate.await() }
+            )
+        }
+
+        kotlinx.coroutines.delay(100L)
+        online.set(true)
+        networkReadyGate.complete(true)
+
+        assertTrue(withTimeout(8_000L) { senderJob.await() })
+        val received = withTimeout(8_000L) { receiverJob.await() }
+        assertNotNull(received)
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(received!!))
     }
 }

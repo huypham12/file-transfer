@@ -13,21 +13,26 @@ import com.filetransfer.app.domain.model.DeviceProfile
 import com.filetransfer.app.domain.model.DomainError
 import com.filetransfer.app.domain.model.ErrorCode
 import com.filetransfer.app.domain.model.SessionQrPayload
+import com.filetransfer.app.domain.model.TransferChannel
 import com.filetransfer.app.domain.usecase.device.GetDeviceIdentityUseCase
 import com.filetransfer.app.domain.usecase.transfer.CheckReceiverStorageUseCase
 import com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase
 import com.filetransfer.app.domain.usecase.transfer.ScanQrTokenUseCase
 import com.filetransfer.app.presentation.ui.mapper.UiErrorMapper
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * ViewModel quản lý quét mã QR, đối chiếu bộ nhớ và kết nối tải tệp phía Người nhận (FR-RCV-01..03).
@@ -67,6 +72,10 @@ class ReceiverViewModel(
     private var lastObservedEngineState: TransferEngineState = TransferEngineState.IDLE
     @Volatile
     private var wasNetworkLostDuringSession: Boolean = false
+    @Volatile
+    private var userStoppedWaiting: Boolean = false
+    @Volatile
+    private var lastAttemptChannel: TransferChannel = TransferChannel.DIRECT_LAN
     private var networkMonitorJob: Job? = null
     private var autoRetryJob: Job? = null
     private var activeConnectionJob: Job? = null
@@ -101,16 +110,22 @@ class ReceiverViewModel(
                             TransferEngineState.FAILED
                         )
                     if (!net.isConnected) {
-                        if (inRetryableLifecycle) {
+                        if (inRetryableLifecycle && !userStoppedWaiting) {
                             wasNetworkLostDuringSession = true
                         }
                         autoRetryJob?.cancel()
+                        if (activeConnectionJob?.isActive == true) {
+                            relayEngine?.interruptActiveAttemptForNetworkLoss()
+                            lanEngine?.abortReceiverAttemptKeepingTemp()
+                        }
                     } else {
                         val switchedActiveNetwork = previousConnected &&
                             net.type != previousType &&
                             lastObservedEngineState == TransferEngineState.FAILED &&
                             canRetryLastConnection()
-                        if ((wasNetworkLostDuringSession || (!previousConnected && net.isConnected) || switchedActiveNetwork) &&
+                        if (!userStoppedWaiting &&
+                            activeConnectionJob?.isActive != true &&
+                            (wasNetworkLostDuringSession || (!previousConnected && net.isConnected) || switchedActiveNetwork) &&
                             lastObservedEngineState == TransferEngineState.FAILED &&
                             canRetryLastConnection()
                         ) {
@@ -126,14 +141,15 @@ class ReceiverViewModel(
     }
 
     private fun scheduleAutoRetryAfterNetworkRecovery() {
-        if (activeConnectionJob?.isActive == true) return
+        if (userStoppedWaiting || activeConnectionJob?.isActive == true) return
         autoRetryJob?.cancel()
         autoRetryJob = scope.launch {
             if (networkRecoveryDebounceMs > 0L) {
                 delay(networkRecoveryDebounceMs)
             }
             val currentNet = networkMonitor?.getCurrentNetworkState()
-            if ((currentNet == null || currentNet.isConnected) &&
+            if (!userStoppedWaiting &&
+                (currentNet == null || currentNet.isConnected) &&
                 activeConnectionJob?.isActive != true &&
                 lastObservedEngineState == TransferEngineState.FAILED &&
                 canRetryLastConnection()
@@ -141,6 +157,80 @@ class ReceiverViewModel(
                 retryLastConnection()
             }
         }
+    }
+
+    private suspend fun awaitNetworkReadyForSession(
+        payload: SessionQrPayload,
+        callback: TransferProgressCallback?,
+        preferValidated: Boolean
+    ): Boolean {
+        val monitor = networkMonitor ?: return true
+        val deadlineMs = if (hasJoinedTransferSession) {
+            System.currentTimeMillis() + AppConstants.Timeout.SESSION_INACTIVITY_TIMEOUT_MS
+        } else {
+            payload.expiresAt
+        }
+
+        while (currentCoroutineContext().isActive && !userStoppedWaiting) {
+            val now = System.currentTimeMillis()
+            if (now >= deadlineMs) {
+                val expiredCode = if (!hasJoinedTransferSession && payload.isExpired) {
+                    ErrorCode.ERR_SESSION_EXPIRED
+                } else {
+                    ErrorCode.ERR_SERVER_TIMEOUT
+                }
+                val expiredMsg = if (expiredCode == ErrorCode.ERR_SESSION_EXPIRED) {
+                    "Mã chia sẻ đã hết thời hạn hiệu lực. Nhờ người gửi tạo mã mới."
+                } else {
+                    "Hết thời gian chờ kết nối mạng (15 phút). Bật mạng rồi bấm «Tiếp tục nhận»."
+                }
+                callback?.onStateChanged(TransferEngineState.FAILED)
+                callback?.onError(expiredCode, expiredMsg)
+                throw if (expiredCode == ErrorCode.ERR_SESSION_EXPIRED) {
+                    DomainError.SessionExpired
+                } else {
+                    DomainError.ServerTimeout
+                }
+            }
+
+            val state = monitor.getCurrentNetworkState()
+            if (state.isConnected) {
+                if (!preferValidated || state.isValidated) {
+                    if (networkRecoveryDebounceMs > 0L) {
+                        delay(minOf(networkRecoveryDebounceMs, 400L))
+                    }
+                    if (monitor.getCurrentNetworkState().isConnected && !userStoppedWaiting) {
+                        return true
+                    }
+                } else {
+                    val graceMs = if (networkRecoveryDebounceMs <= 100L) {
+                        networkRecoveryDebounceMs
+                    } else {
+                        AppConstants.Timeout.NETWORK_VALIDATED_GRACE_MS
+                    }
+                    if (graceMs > 0L) {
+                        withTimeoutOrNull(graceMs) {
+                            monitor.networkState.first { !it.isConnected || it.isValidated }
+                        }
+                    }
+                    if (monitor.getCurrentNetworkState().isConnected && !userStoppedWaiting) {
+                        return true
+                    }
+                }
+            }
+
+            callback?.onStateChanged(TransferEngineState.RECONNECTING)
+            callback?.onError(
+                ErrorCode.ERR_RELAY_UNAVAILABLE,
+                "Đang mất kết nối mạng — Sẽ tự động nối lại khi có Wi-Fi/4G."
+            )
+
+            val remainingMs = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+            withTimeoutOrNull(remainingMs) {
+                monitor.networkState.first { it.isConnected }
+            }
+        }
+        return false
     }
 
     /**
@@ -161,6 +251,8 @@ class ReceiverViewModel(
                     hasJoinedTransferSession = false
                     canRetryLast = false
                     wasNetworkLostDuringSession = false
+                    userStoppedWaiting = false
+                    lastAttemptChannel = payload.channel
                     lastOfflineTapAtMs = 0L
                     lastObservedEngineState = TransferEngineState.IDLE
                     autoRetryJob?.cancel()
@@ -247,6 +339,8 @@ class ReceiverViewModel(
         canRetryLast = false
         hasJoinedTransferSession = false
         wasNetworkLostDuringSession = false
+        userStoppedWaiting = false
+        lastAttemptChannel = TransferChannel.DIRECT_LAN
         lastOfflineTapAtMs = 0L
         lastObservedEngineState = TransferEngineState.IDLE
         lastConnectionParams = null
@@ -274,7 +368,8 @@ class ReceiverViewModel(
         onManifestRiskCheck: (suspend (List<String>) -> Boolean)? = null,
         onConnected: ((File) -> Unit)? = null,
         tempDir: File? = null,
-        isManualRetry: Boolean = false
+        isManualRetry: Boolean = false,
+        isLanReconnect: Boolean = false
     ) {
         val payload = _uiState.value.qrPayload ?: return
         if (!_uiState.value.isStorageSufficient) {
@@ -298,8 +393,12 @@ class ReceiverViewModel(
         autoRetryJob?.cancel()
         activeConnectionJob?.cancel()
         wasNetworkLostDuringSession = false
+        userStoppedWaiting = false
+        if (!isManualRetry && !isLanReconnect) {
+            lastAttemptChannel = payload.channel
+        }
         lastOfflineTapAtMs = 0L
-        lastObservedEngineState = TransferEngineState.CONNECTING
+        lastObservedEngineState = if (isManualRetry) TransferEngineState.RECONNECTING else TransferEngineState.CONNECTING
 
         val connUseCase = requestConnectionUseCase
         val engine = lanEngine
@@ -352,6 +451,7 @@ class ReceiverViewModel(
             }
 
             override fun onChannelChanged(channel: com.filetransfer.app.domain.model.TransferChannel) {
+                lastAttemptChannel = channel
                 callback?.onChannelChanged(channel)
             }
         }
@@ -373,29 +473,39 @@ class ReceiverViewModel(
                 callback = trackedCallback,
                 tempDirectory = tempDir,
                 onManifestRiskCheck = onManifestRiskCheck,
-                isManualRetry = isManualRetry
+                isManualRetry = isManualRetry,
+                isLanReconnect = isLanReconnect || (!lastAttemptChannel.isRelay && hasJoinedTransferSession),
+                isNetworkOnline = networkMonitor?.let { m -> { m.isOnline() } },
+                awaitNetworkReady = if (networkMonitor != null) {
+                    { preferValidated -> awaitNetworkReadyForSession(payload, trackedCallback, preferValidated) }
+                } else {
+                    null
+                },
+                isAborted = { userStoppedWaiting }
             )
 
-            if (!isActive) return@launch
+            if (!isActive || userStoppedWaiting) return@launch
 
             downloadResult.onSuccess { downloadedFile ->
                 hasJoinedTransferSession = true
                 canRetryLast = false
                 wasNetworkLostDuringSession = false
+                userStoppedWaiting = false
                 lastOfflineTapAtMs = 0L
                 lastObservedEngineState = TransferEngineState.COMPLETED
                 _uiState.update { it.copy(connectionState = ReceiverConnectionState.APPROVED) }
                 onConnected?.invoke(downloadedFile)
             }.onFailure { error ->
+                if (userStoppedWaiting) return@launch
                 val domainErr = DomainError.fromThrowable(error)
                 val nonRetryable = domainErr.code in nonRetryableCodes ||
-                    error is kotlinx.coroutines.CancellationException ||
+                    error is CancellationException ||
                     error is SecurityException
                 canRetryLast = !nonRetryable && (!payload.isExpired || hasJoinedTransferSession)
                 if (canRetryLast && networkMonitor?.getCurrentNetworkState()?.isConnected == false) {
                     wasNetworkLostDuringSession = true
                 }
-                lastObservedEngineState = if (error is kotlinx.coroutines.CancellationException) {
+                lastObservedEngineState = if (error is CancellationException) {
                     TransferEngineState.CANCELLED
                 } else {
                     TransferEngineState.FAILED
@@ -429,28 +539,23 @@ class ReceiverViewModel(
         }
         if (!canRetryLastConnection()) return false
         if (activeConnectionJob?.isActive == true) return true
-        val now = System.currentTimeMillis()
-        if (networkMonitor != null && !networkMonitor.isOnline()) {
-            val isRepeatedConfirmTap = lastOfflineTapAtMs > 0L && (now - lastOfflineTapAtMs) < 10_000L
-            if (!isRepeatedConfirmTap) {
-                lastOfflineTapAtMs = now
-                wasNetworkLostDuringSession = true
-                params.callback?.onError(
-                    ErrorCode.ERR_SYSTEM_EXCEPTION,
-                    "Chưa có kết nối Wi-Fi hoặc 4G. Hãy bật mạng, ứng dụng sẽ tự tải tiếp."
-                )
-                return true
-            }
-        }
+        userStoppedWaiting = false
+        wasNetworkLostDuringSession = false
         lastOfflineTapAtMs = 0L
-        params.callback?.onStateChanged(TransferEngineState.CONNECTING)
+        val nextState = if (networkMonitor != null && !networkMonitor.isOnline()) {
+            TransferEngineState.RECONNECTING
+        } else {
+            TransferEngineState.CONNECTING
+        }
+        params.callback?.onStateChanged(nextState)
         requestConnection(
             targetDir = params.targetDir,
             callback = params.callback,
             onManifestRiskCheck = params.onManifestRiskCheck,
             onConnected = params.onConnected,
             tempDir = params.tempDir,
-            isManualRetry = true
+            isManualRetry = true,
+            isLanReconnect = !lastAttemptChannel.isRelay
         )
         return true
     }
@@ -459,6 +564,8 @@ class ReceiverViewModel(
      * Dừng chờ kết nối lại nhưng vẫn giữ toàn bộ tệp tạm đã nhận để tiếp tục sau.
      */
     fun stopWaitingReconnect() {
+        userStoppedWaiting = true
+        wasNetworkLostDuringSession = false
         autoRetryJob?.cancel()
         activeConnectionJob?.cancel()
         activeConnectionJob = null
@@ -480,11 +587,13 @@ class ReceiverViewModel(
      * Hủy bỏ quá trình nhận tệp và quay lại trạng thái ban đầu.
      */
     fun cancelDownload() {
+        userStoppedWaiting = false
         autoRetryJob?.cancel()
         activeConnectionJob?.cancel()
         canRetryLast = false
         hasJoinedTransferSession = false
         wasNetworkLostDuringSession = false
+        lastAttemptChannel = TransferChannel.DIRECT_LAN
         lastOfflineTapAtMs = 0L
         lastObservedEngineState = TransferEngineState.IDLE
         lastConnectionParams = null

@@ -616,4 +616,127 @@ class ReconnectFallbackAndRevokeE2ETest {
         assertFalse("Receiver TCP connect unreachable không được gán mã ERR_SERVER_BIND_ERROR (0x203)", reportedCodes.contains(ErrorCode.ERR_SERVER_BIND_ERROR))
         assertTrue(result.exceptionOrNull()?.message?.contains("Wi-Fi", ignoreCase = true) == true)
     }
+
+    @Test
+    fun testLanReconnect3Times_thenFallbackToRelay_resumesFromSharedTempFileAndVerifiesSha256() = runBlocking {
+        val srcDir = tempFolder.newFolder("shared_tmp_src")
+        val completedDir = tempFolder.newFolder("shared_tmp_completed")
+        val tempDir = tempFolder.newFolder("shared_tmp_temp")
+
+        val totalSize = 600 * 1024
+        val sourceFile = createTestFile(srcDir, "cross_channel_resume.bin", totalSize)
+        val expectedSha = Sha256StreamCalculator.calculateFileSha256(sourceFile)
+        val relayUrl = mockRelayServer.url("/v1/stream").toString()
+
+        val senderKeyManager = SoftwareKeyManager()
+        val senderRelayEngine = RelayClientEngine(keyManager = senderKeyManager)
+        val receiverRelayEngine = RelayClientEngine()
+        val senderCertFp = senderRelayEngine.getLocalCertSha256()
+
+        val kOob = SessionSecretDeriver.generateOobSecret()
+        val derived = SessionSecretDeriver.deriveFromOobSecret(kOob)
+        val deadLanPort = TlsSocketFactory.findAvailablePort()
+
+        // Giả lập trước đó phiên đã nhận 256 KB trên LAN (.tmp) và lưu confirmedOffset = 256 KB
+        val resumedOffset = 256 * 1024L
+        val legacyLanTemp = File(tempDir, "${derived.sessionId.take(8)}_cross_channel_resume.bin.tmp")
+        RandomAccessFile(sourceFile, "r").use { srcRaf ->
+            val buf = ByteArray(resumedOffset.toInt())
+            srcRaf.readFully(buf)
+            legacyLanTemp.writeBytes(buf)
+        }
+
+        val transferRepo = TransferRepositoryImpl(InMemoryTransferSessionDao())
+        transferRepo.createSession(
+            TransferSession(
+                sessionId = derived.sessionId,
+                sessionToken = "",
+                direction = TransferDirection.RECEIVER,
+                channel = TransferChannel.DIRECT_LAN,
+                transferType = TransferType.SINGLE_FILE,
+                totalBytes = totalSize.toLong(),
+                confirmedOffset = resumedOffset,
+                status = SessionStatus.FAILED
+            )
+        )
+
+        val qrPayload = SessionQrPayload(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            oobSecret = SessionSecretDeriver.encodeBase64Url(kOob),
+            senderCertFingerprint = SessionSecretDeriver.encodeBase64Url(senderCertFp),
+            senderIp = "127.0.0.1",
+            senderPort = deadLanPort,
+            channel = TransferChannel.DIRECT_LAN,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = totalSize.toLong(),
+            itemCount = 1,
+            senderDeviceModel = "Pixel 9 Pro",
+            relayUrl = relayUrl,
+            relayTicketReceiver = derived.relayTicketReceiver
+        )
+
+        val senderSession = TransferSession(
+            sessionId = derived.sessionId,
+            sessionToken = derived.sessionToken,
+            direction = TransferDirection.SENDER,
+            channel = TransferChannel.RELAY_E2EE,
+            transferType = TransferType.SINGLE_FILE,
+            totalBytes = totalSize.toLong(),
+            tempFilePath = sourceFile.name
+        )
+
+        val auditRepo = AuditRepositoryImpl(InMemoryAuditLogDao())
+        val useCase = RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = CheckReceiverStorageUseCase(createAuditor(), auditRepo),
+            auditRepository = auditRepo,
+            relayEngine = receiverRelayEngine,
+            reconnectPolicy = com.filetransfer.app.domain.usecase.transfer.ReconnectPolicy(
+                maxLanReconnectAttempts = 3,
+                lanReconnectProbeTimeoutMs = 200,
+                lanReconnectDelayMs = 10L
+            )
+        )
+
+        val sJob = async(Dispatchers.IO) {
+            RandomAccessFile(sourceFile, "r").use { raf ->
+                senderRelayEngine.sendFileViaRelay(
+                    relayWsUrl = relayUrl,
+                    session = senderSession,
+                    fileChannel = raf.channel,
+                    expectedSha256 = expectedSha,
+                    relayAuthTicket = derived.relayTicketSender,
+                    peerTicketHash = derived.peerTicketHash
+                )
+            }
+        }
+
+        val channelHistory = java.util.Collections.synchronizedList(mutableListOf<TransferChannel>())
+        val rResult = withTimeout(10_000L) {
+            useCase.execute(
+                payload = qrPayload,
+                myProfile = DeviceProfile("Google", "Pixel 8", "recv_fp"),
+                targetDirectory = completedDir,
+                lanEngine = LanTransferEngine(),
+                tempDirectory = tempDir,
+                isLanReconnect = true,
+                callback = object : com.filetransfer.app.core.transfer.TransferProgressCallback {
+                    override fun onChannelChanged(channel: TransferChannel) {
+                        channelHistory.add(channel)
+                    }
+                }
+            )
+        }
+
+        assertTrue("Phải fallback sang Relay thành công sau 3 lần thử LAN", rResult.isSuccess)
+        val received = rResult.getOrThrow()
+        assertEquals(totalSize.toLong(), received.length())
+        assertEquals(expectedSha, Sha256StreamCalculator.calculateFileSha256(received))
+        assertEquals(TransferChannel.RELAY_E2EE, channelHistory.lastOrNull())
+        val dbSession = transferRepo.getSessionById(derived.sessionId)
+        assertEquals(TransferChannel.RELAY_E2EE, dbSession?.channel)
+        assertTrue("Phải sinh và lưu relayClientId vào DB", !dbSession?.relayClientId.isNullOrBlank())
+        assertTrue(withTimeout(5_000L) { sJob.await() })
+    }
 }

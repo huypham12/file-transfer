@@ -886,4 +886,157 @@ class ReceiverViewModelTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testStopWaitingReconnect_preventsAutoRetryOnWifiRestore_untilManualRetryPressed() = kotlinx.coroutines.runBlocking {
+        val totalSize = 300 * 1024L
+        val fullPayloadBytes = ByteArray(totalSize.toInt()) { (it % 229).toByte() }
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fullPayloadBytes)
+            .joinToString("") { "%02x".format(it) }
+        val attemptCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val dropFirstReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(source: com.filetransfer.app.domain.model.OutgoingFileSource): com.filetransfer.app.domain.model.SeekableSourceChannel? = null
+            override fun openInputStream(source: com.filetransfer.app.domain.model.OutgoingFileSource): java.io.InputStream {
+                val attempt = attemptCounter.incrementAndGet()
+                return if (attempt == 1) {
+                    object : java.io.InputStream() {
+                        private var idx = 0
+                        override fun read(): Int {
+                            val b = ByteArray(1)
+                            val n = read(b, 0, 1)
+                            return if (n <= 0) -1 else (b[0].toInt() and 0xFF)
+                        }
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (idx >= 64 * 1024) throw java.io.IOException("Simulated mid-stream drop")
+                            val n = minOf(len, 4096, 64 * 1024 - idx)
+                            System.arraycopy(fullPayloadBytes, idx, b, off, n)
+                            idx += n
+                            return n
+                        }
+                    }
+                } else {
+                    java.io.ByteArrayInputStream(fullPayloadBytes)
+                }
+            }
+        }
+
+        val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        val senderEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(sourceReader = dropFirstReader)
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sourceList = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource(
+                id = "src_stop_wait_gate",
+                fileName = "stop_wait_gate.bin",
+                sizeBytes = totalSize,
+                mimeType = "application/octet-stream",
+                sha256 = expectedSha,
+                uriString = "content://mock/stop_wait_gate.bin"
+            )
+        )
+        val basePayload = createValidQrPayload(fileSize = totalSize)
+        val serverJob = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = basePayload.sessionToken,
+                sources = sourceList,
+                sessionId = basePayload.sessionId,
+                expectedSha256 = expectedSha,
+                approvalMode = com.filetransfer.app.domain.model.ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 5000,
+                onReady = { ready.complete(Unit) }
+            )
+        }
+        ready.await()
+
+        val monitorState = kotlinx.coroutines.flow.MutableStateFlow(
+            com.filetransfer.app.core.platform.network.NetworkState(
+                type = com.filetransfer.app.core.platform.network.NetworkType.WIFI_SAME_LAN,
+                isConnected = true
+            )
+        )
+        val fakeMonitor = object : com.filetransfer.app.core.platform.network.INetworkMonitor {
+            override val networkState = monitorState
+            override fun startMonitoring() {}
+            override fun stopMonitoring() {}
+            override fun getCurrentNetworkState() = monitorState.value
+            override fun getCurrentNetworkType() = monitorState.value.type
+            override fun isOnline() = monitorState.value.isConnected
+        }
+
+        val storageAuditor = FakeStorageAuditor(mockAvailableBytes = 500 * 1024 * 1024L)
+        val checkStorageUseCase = CheckReceiverStorageUseCase(storageAuditor, auditRepository)
+        val transferRepo = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+            com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        )
+        val requestUseCase = com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            auditRepository = auditRepository
+        )
+        val viewModel = ReceiverViewModel(
+            scanQrTokenUseCase = scanQrTokenUseCase,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            requestConnectionUseCase = requestUseCase,
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            customScope = CoroutineScope(Dispatchers.IO),
+            networkMonitor = fakeMonitor,
+            networkRecoveryDebounceMs = 50L
+        )
+
+        val senderCertB64 = com.filetransfer.app.domain.security.SessionSecretDeriver.encodeBase64Url(
+            senderEngine.getLocalCertSha256()
+        )
+        val payload = basePayload.copy(
+            senderCertFingerprint = senderCertB64,
+            senderIp = "127.0.0.1",
+            senderPort = port
+        )
+        viewModel.onQrCodeScanned(payload.toQrString()).join()
+
+        val targetDir = kotlin.io.path.createTempDirectory("stop_wait_gate_target").toFile()
+        val tempDir = kotlin.io.path.createTempDirectory("stop_wait_gate_temp").toFile()
+        try {
+            val completed = kotlinx.coroutines.CompletableDeferred<File>()
+            viewModel.requestConnection(
+                targetDir = targetDir,
+                tempDir = tempDir,
+                onConnected = { file -> completed.complete(file) }
+            )
+
+            kotlinx.coroutines.withTimeout(5000L) {
+                while (viewModel.uiState.value.connectionState != ReceiverConnectionState.FAILED) {
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            assertEquals(1, attemptCounter.get())
+
+            // Người dùng chủ động bấm Dừng chờ -> tắt Wi-Fi -> bật lại Wi-Fi KHÔNG được tự động tải
+            viewModel.stopWaitingReconnect()
+            monitorState.value = com.filetransfer.app.core.platform.network.NetworkState(
+                type = com.filetransfer.app.core.platform.network.NetworkType.DISCONNECTED,
+                isConnected = false
+            )
+            kotlinx.coroutines.delay(30)
+            monitorState.value = com.filetransfer.app.core.platform.network.NetworkState(
+                type = com.filetransfer.app.core.platform.network.NetworkType.WIFI_SAME_LAN,
+                isConnected = true
+            )
+            kotlinx.coroutines.delay(150)
+            assertEquals("Đã bấm Dừng chờ thì bật lại Wi-Fi không được tự động nối lại", 1, attemptCounter.get())
+            assertFalse(completed.isCompleted)
+
+            // Chỉ khi người dùng chủ động bấm Tiếp tục nhận mới nối lại và hoàn tất
+            assertTrue(viewModel.retryLastConnection())
+            val received = kotlinx.coroutines.withTimeout(8000L) { completed.await() }
+            assertEquals(totalSize, received.length())
+            assertEquals(expectedSha, com.filetransfer.app.core.security.crypto.Sha256StreamCalculator.calculateFileSha256(received))
+        } finally {
+            senderEngine.cancel()
+            runCatching { serverJob.cancel() }
+            targetDir.deleteRecursively()
+            tempDir.deleteRecursively()
+        }
+    }
 }
