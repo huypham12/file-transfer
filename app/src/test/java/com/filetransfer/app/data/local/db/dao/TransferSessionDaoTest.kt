@@ -278,6 +278,13 @@ class InMemoryTransferSessionDao : TransferSessionDao {
         return 1
     }
 
+    override suspend fun markExportedToDownloads(sessionId: String, exported: Boolean): Int {
+        val current = sessions[sessionId] ?: return 0
+        sessions[sessionId] = current.copy(exportedToDownloads = exported)
+        notifyChanged()
+        return 1
+    }
+
     override suspend fun closeSessionWithOutcome(
         sessionId: String,
         status: String,

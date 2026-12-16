@@ -753,6 +753,9 @@ class TransferViewModel(
 
             val mode = if (forceOverwrite) ExportOverwriteMode.OVERWRITE else ExportOverwriteMode.CREATE_NEW_COPY
             val result = exporter.exportSingleFile(file, overwriteMode = mode)
+            if (result.isSuccess) {
+                transferCoordinator?.markSessionExportedToDownloads(_uiState.value.sessionId)
+            }
 
             withContext(Dispatchers.Main) {
                 result.onSuccess { path ->
@@ -808,6 +811,9 @@ class TransferViewModel(
 
             val mode = if (forceOverwrite) ExportOverwriteMode.OVERWRITE else ExportOverwriteMode.CREATE_NEW_COPY
             val result = exporter.exportSingleFile(file, overwriteMode = mode)
+            if (result.isSuccess) {
+                transferCoordinator?.markSessionExportedToDownloads(_uiState.value.sessionId)
+            }
 
             withContext(Dispatchers.Main) {
                 _uiState.update { state ->
@@ -884,6 +890,10 @@ class TransferViewModel(
                         }
                     }
                 }
+            }
+
+            if (successCount > 0) {
+                transferCoordinator?.markSessionExportedToDownloads(_uiState.value.sessionId)
             }
 
             withContext(Dispatchers.Main) {
@@ -991,6 +1001,9 @@ class TransferViewModel(
                 val exporter = com.filetransfer.app.core.storage.saf.PublicStorageExporter(context)
                 if (file.isDirectory) {
                     val result = exporter.exportFolder(file)
+                    if (result.isSuccess) {
+                        transferCoordinator?.markSessionExportedToDownloads(_uiState.value.sessionId)
+                    }
                     withContext(Dispatchers.Main) {
                         result.onSuccess { count ->
                             onResult(true, "Đã lưu $count tệp vào Tải xuống/filetransfer/${file.name}")
@@ -1000,6 +1013,9 @@ class TransferViewModel(
                     }
                 } else {
                     val result = exporter.exportSingleFile(file)
+                    if (result.isSuccess) {
+                        transferCoordinator?.markSessionExportedToDownloads(_uiState.value.sessionId)
+                    }
                     withContext(Dispatchers.Main) {
                         result.onSuccess { path ->
                             onResult(true, "Đã lưu vào $path")

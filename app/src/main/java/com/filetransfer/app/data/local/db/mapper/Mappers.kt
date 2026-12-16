@@ -55,7 +55,8 @@ fun TransferSessionEntity.toDomain(): TransferSession = TransferSession(
     maxReceivers = maxReceivers,
     expiresAt = expiresAt,
     closeReason = closeReason,
-    relayClientId = relayClientId
+    relayClientId = relayClientId,
+    exportedToDownloads = exportedToDownloads
 )
 
 fun TransferSession.toEntity(): TransferSessionEntity = TransferSessionEntity(
@@ -79,7 +80,8 @@ fun TransferSession.toEntity(): TransferSessionEntity = TransferSessionEntity(
     maxReceivers = maxReceivers,
     expiresAt = expiresAt,
     closeReason = closeReason,
-    relayClientId = relayClientId
+    relayClientId = relayClientId,
+    exportedToDownloads = exportedToDownloads
 )
 
 // Session Receiver Mappings

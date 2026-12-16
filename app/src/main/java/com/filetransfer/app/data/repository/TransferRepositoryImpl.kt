@@ -92,6 +92,13 @@ class TransferRepositoryImpl(
         sessionDao.updateRelayClientId(sessionId, relayClientId)
     }
 
+    override suspend fun markExportedToDownloads(
+        sessionId: String,
+        exported: Boolean
+    ): Unit = withContext(Dispatchers.IO) {
+        sessionDao.markExportedToDownloads(sessionId, exported)
+    }
+
     override suspend fun updateSessionStatus(
         sessionId: String,
         status: SessionStatus,

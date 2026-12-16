@@ -33,7 +33,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         com.filetransfer.app.data.local.db.entity.VaultConfigEntity::class,
         com.filetransfer.app.data.local.db.entity.VaultFileEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -158,6 +158,12 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE transfer_sessions ADD COLUMN relay_client_id TEXT NOT NULL DEFAULT ''")
             }
         }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transfer_sessions ADD COLUMN exported_to_downloads INTEGER NOT NULL DEFAULT 0")
+            }
+        }
         init {
             try {
                 System.loadLibrary("sqlcipher")
@@ -173,7 +179,7 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
                 .openHelperFactory(factory)
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 
                 .build()
         }
@@ -186,7 +192,7 @@ abstract class AppDatabase : RoomDatabase() {
             return Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
                 .allowMainThreadQueries()
                 .addCallback(foreignKeysCallback)
-                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 
                 .build()
         }

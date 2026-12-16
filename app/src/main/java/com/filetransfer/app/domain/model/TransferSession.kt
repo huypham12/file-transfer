@@ -42,7 +42,8 @@ data class TransferSession(
     val maxReceivers: Int = 5,
     val expiresAt: Long = 0L,
     val closeReason: String? = null,
-    val relayClientId: String = ""
+    val relayClientId: String = "",
+    val exportedToDownloads: Boolean = false
 ) {
     val progressPercent: Float
         get() = when {

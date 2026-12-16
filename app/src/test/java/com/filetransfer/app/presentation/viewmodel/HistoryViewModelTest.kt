@@ -543,9 +543,28 @@ class HistoryViewModelTest {
             revisionFlow.value = 1L
 
             assertEquals(HistoryLocationState.IN_VAULT, vm.resolveSessionLocationState(null, session))
+
+            // Giả lập xóa Kho bảo mật khi chưa từng xuất ra Downloads -> phải hiện MISSING (đã xóa), không hiện IN_DOWNLOADS
+            inVault = false
+            revisionFlow.value = 2L
+            assertEquals(HistoryLocationState.MISSING, vm.resolveSessionLocationState(null, session))
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun markExportedToDownloads_persistsExportFlagPerSession() = runBlocking {
+        insertSampleSessions()
+        val before = transferRepository.getSessionById("recv_001")
+        assertNotNull(before)
+        org.junit.Assert.assertFalse(before!!.exportedToDownloads)
+
+        transferRepository.markExportedToDownloads("recv_001", true)
+
+        val after = transferRepository.getSessionById("recv_001")
+        assertNotNull(after)
+        assertTrue(after!!.exportedToDownloads)
     }
 }
 

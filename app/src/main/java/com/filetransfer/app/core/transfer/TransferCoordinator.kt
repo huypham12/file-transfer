@@ -163,4 +163,12 @@ class TransferCoordinator(
     fun registerActiveSession(session: TransferSession) {
         activeSessions[session.sessionId] = session
     }
+
+    /**
+     * Đánh dấu phiên đã có tệp được xuất ra thư mục Tải xuống công cộng.
+     */
+    suspend fun markSessionExportedToDownloads(sessionId: String) = withContext(ioDispatcher) {
+        if (sessionId.isBlank()) return@withContext
+        runCatching { transferRepository.markExportedToDownloads(sessionId, true) }
+    }
 }

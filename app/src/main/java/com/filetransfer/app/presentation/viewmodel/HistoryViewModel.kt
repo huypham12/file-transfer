@@ -214,7 +214,7 @@ class HistoryViewModel(
                 else HistoryLocationState.IN_APP
             }
             localFiles.isNotEmpty() -> HistoryLocationState.IN_APP
-            session.sessionId in _uiState.value.downloadsSessionIds -> HistoryLocationState.IN_DOWNLOADS
+            session.exportedToDownloads && session.sessionId in _uiState.value.downloadsSessionIds -> HistoryLocationState.IN_DOWNLOADS
             else -> HistoryLocationState.MISSING
         }
     }
@@ -274,6 +274,7 @@ class HistoryViewModel(
             val exporter = com.filetransfer.app.core.storage.saf.PublicStorageExporter(context)
             val foundIds = mutableSetOf<String>()
             for (session in received) {
+                if (!session.exportedToDownloads) continue
                 val names = extractSessionDownloadNames(session)
                 if (names.any { exporter.checkFileExistsInDownloads(it) }) {
                     foundIds.add(session.sessionId)
@@ -425,6 +426,9 @@ class HistoryViewModel(
             try {
                 if (file.isDirectory) {
                     val result = exporter.exportFolder(file)
+                    if (result.isSuccess) {
+                        runCatching { transferRepository.markExportedToDownloads(session.sessionId, true) }
+                    }
                     withContext(Dispatchers.Main) {
                         result.onSuccess { count ->
                             onResult(true, "Đã lưu $count tệp vào Tải xuống/filetransfer/${file.name}")
@@ -435,6 +439,9 @@ class HistoryViewModel(
                 } else {
                     val alreadyExisted = exporter.checkFileExistsInDownloads(file.name)
                     val result = exporter.exportSingleFile(file)
+                    if (result.isSuccess) {
+                        runCatching { transferRepository.markExportedToDownloads(session.sessionId, true) }
+                    }
                     withContext(Dispatchers.Main) {
                         result.onSuccess { path ->
                             val msg = if (alreadyExisted) "Đã lưu thêm bản sao tại $path" else "Đã lưu tệp vào $path"
@@ -467,6 +474,7 @@ class HistoryViewModel(
     fun exportSingleChildFile(
         context: Context,
         childFile: File,
+        sessionId: String? = null,
         onResult: (Boolean, String?) -> Unit
     ) {
         if (!childFile.exists()) {
@@ -478,6 +486,9 @@ class HistoryViewModel(
             val exporter = com.filetransfer.app.core.storage.saf.PublicStorageExporter(context)
             val alreadyExisted = exporter.checkFileExistsInDownloads(childFile.name)
             val result = exporter.exportSingleFile(childFile)
+            if (result.isSuccess && !sessionId.isNullOrBlank()) {
+                runCatching { transferRepository.markExportedToDownloads(sessionId, true) }
+            }
             withContext(Dispatchers.Main) {
                 result.onSuccess { path ->
                     val msg = if (alreadyExisted) "Đã lưu thêm bản sao ${childFile.name} tại $path" else "Đã lưu ${childFile.name} vào $path"

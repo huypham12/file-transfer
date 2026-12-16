@@ -632,6 +632,7 @@ class RelayClientEngineIntegrationTest {
             override suspend fun deleteSession(sessionId: String): Int = 1
             override suspend fun updateSessionChannel(sessionId: String, channel: String): Int = 1
             override suspend fun updateRelayClientId(sessionId: String, relayClientId: String): Int = 1
+            override suspend fun markExportedToDownloads(sessionId: String, exported: Boolean): Int = 1
             override suspend fun closeSessionWithOutcome(sessionId: String, status: String, completedAt: Long?, closeReason: String?, errorCode: String?): Int = 1
         }
 

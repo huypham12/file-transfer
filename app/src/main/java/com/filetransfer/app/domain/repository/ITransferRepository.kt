@@ -24,6 +24,7 @@ interface ITransferRepository {
     suspend fun updateSessionManifest(sessionId: String, manifestJson: String) {}
     suspend fun updateSessionChannel(sessionId: String, channel: TransferChannel)
     suspend fun updateRelayClientId(sessionId: String, relayClientId: String) {}
+    suspend fun markExportedToDownloads(sessionId: String, exported: Boolean = true) {}
     suspend fun updateSessionStatus(sessionId: String, status: SessionStatus, errorCode: String? = null)
     suspend fun closeSessionWithOutcome(sessionId: String, status: SessionStatus, closeReason: String? = null, errorCode: String? = null)
     suspend fun deleteSession(sessionId: String)

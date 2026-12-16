@@ -79,6 +79,9 @@ data class TransferSessionEntity(
     val closeReason: String? = null,
 
     @ColumnInfo(name = "relay_client_id", defaultValue = "")
-    val relayClientId: String = ""
+    val relayClientId: String = "",
+
+    @ColumnInfo(name = "exported_to_downloads", defaultValue = "0")
+    val exportedToDownloads: Boolean = false
 )
 

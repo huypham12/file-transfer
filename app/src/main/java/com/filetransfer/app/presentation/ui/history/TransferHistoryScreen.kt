@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Folder
@@ -106,7 +107,7 @@ import androidx.compose.runtime.snapshotFlow
 
 private sealed class DuplicateSaveTarget {
     data class SessionTarget(val session: TransferSession, val file: File) : DuplicateSaveTarget()
-    data class ChildFileTarget(val file: File) : DuplicateSaveTarget()
+    data class ChildFileTarget(val sessionId: String, val file: File) : DuplicateSaveTarget()
 }
 
 private data class LocationBadgeSpec(
@@ -549,9 +550,9 @@ fun TransferHistoryScreen(
                                                             viewModel.checkFileExistsInDownloads(context, subFile)
                                                         }
                                                         if (alreadyExisted) {
-                                                            duplicateConfirmTarget = DuplicateSaveTarget.ChildFileTarget(subFile)
+                                                            duplicateConfirmTarget = DuplicateSaveTarget.ChildFileTarget(session.sessionId, subFile)
                                                         } else {
-                                                            viewModel.exportSingleChildFile(context, subFile) { _, msg ->
+                                                            viewModel.exportSingleChildFile(context, subFile, sessionId = session.sessionId) { _, msg ->
                                                                 if (msg != null) {
                                                                     coroutineScope.launch {
                                                                         snackbarHostState.showSnackbar(msg)
@@ -708,13 +709,15 @@ fun TransferHistoryScreen(
                                         if (msg != null) {
                                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
+                                        viewModel.refreshDownloadsStatus(context)
                                     }
                                 }
                                 is DuplicateSaveTarget.ChildFileTarget -> {
-                                    viewModel.exportSingleChildFile(context, current.file) { success, msg ->
+                                    viewModel.exportSingleChildFile(context, current.file, sessionId = current.sessionId) { success, msg ->
                                         if (msg != null) {
                                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
+                                        viewModel.refreshDownloadsStatus(context)
                                     }
                                 }
                             }
@@ -923,10 +926,10 @@ private fun HistorySessionCard(
                         text = if (inDownloads) "Trong ứng dụng • Đã lưu bản sao ở Tải xuống" else "Trong ứng dụng"
                     )
                     HistoryLocationState.MISSING -> LocationBadgeSpec(
-                        bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        fg = MaterialTheme.colorScheme.onSurfaceVariant,
-                        icon = Icons.Default.Info,
-                        text = "Không còn tệp trên máy"
+                        bg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        fg = MaterialTheme.colorScheme.onErrorContainer,
+                        icon = Icons.Default.DeleteOutline,
+                        text = "Tệp đã bị xóa khỏi thiết bị"
                     )
                 }
                 Surface(
