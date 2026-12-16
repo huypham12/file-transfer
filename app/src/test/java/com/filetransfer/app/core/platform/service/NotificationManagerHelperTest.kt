@@ -49,5 +49,6 @@ class NotificationManagerHelperTest {
     @Test
     fun testExtraSessionIdConstant() {
         assertEquals("extra_session_id", NotificationManagerHelper.EXTRA_SESSION_ID)
+        assertEquals("extra_is_sender", NotificationManagerHelper.EXTRA_IS_SENDER)
     }
 }

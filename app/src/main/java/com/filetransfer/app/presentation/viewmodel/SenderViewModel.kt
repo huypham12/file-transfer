@@ -8,6 +8,8 @@ import com.filetransfer.app.core.platform.network.INetworkMonitor
 import com.filetransfer.app.core.platform.network.NetworkConfig
 import com.filetransfer.app.core.platform.network.NetworkType
 import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
+import com.filetransfer.app.core.platform.service.ITransferServiceController
+import com.filetransfer.app.core.platform.service.TransferServiceController
 import com.filetransfer.app.core.storage.saf.SafeFileDeleter
 import com.filetransfer.app.core.transfer.lan.AdmissionResult
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
@@ -80,7 +82,8 @@ class SenderViewModel(
     private val networkMonitor: INetworkMonitor? = null,
     private val customScope: CoroutineScope? = null,
     private val sourceContentReader: ISourceContentReader? = null,
-    private val manageTrustedDevicesUseCase: com.filetransfer.app.domain.usecase.device.ManageTrustedDevicesUseCase? = null
+    private val manageTrustedDevicesUseCase: com.filetransfer.app.domain.usecase.device.ManageTrustedDevicesUseCase? = null,
+    private val serviceController: ITransferServiceController? = TransferServiceController
 ) : ViewModel() {
 
     private val scope: CoroutineScope get() = customScope ?: viewModelScope
@@ -382,36 +385,7 @@ class SenderViewModel(
                     errorResId = null
                 )
             }
-            val prefs = if (activity != null) {
-                com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(activity)
-            } else {
-                preferencesManager
-            }
-            val isBiometricEnforced = prefs?.requireBiometricForOpen?.value ?: false
-            val canAuth = biometricAuthManager?.canAuthenticate() ?: false
-
-            if (authenticateBiometricUseCase != null && activity != null && isBiometricEnforced && canAuth) {
-                val authResult = CompletableDeferred<Boolean>()
-                authenticateBiometricUseCase(
-                    activity = activity,
-                    title = "Xác nhận để chia sẻ tệp",
-                    subtitle = "Dùng vân tay hoặc mã khóa màn hình để tạo mã nhận tệp."
-                ).collect { res ->
-                    res.onSuccess { authResult.complete(true) }
-                        .onFailure { authResult.completeExceptionally(it) }
-                }
-                try {
-                    val ok = authResult.await()
-                    if (!ok) {
-                        _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Chưa thể tạo mã. Xác nhận lại bằng vân tay hoặc mã khóa màn hình.") }
-                        return@launch
-                    }
-                } catch (e: Exception) {
-                    _uiState.update { it.copy(isPreparingSession = false, errorMessage = "Chưa thể tạo mã. Xác nhận lại bằng vân tay hoặc mã khóa màn hình.") }
-                    return@launch
-                }
-            }
-
+            // Tạo mã QR trực tiếp không yêu cầu xác thực vân tay/mã khóa màn hình
             val relayProbeDeferred = if (relayEngine != null) {
                 async(Dispatchers.IO) {
                     if (isEmulator && NetworkConfig.detectedHostLanIp.isBlank()) {
@@ -559,12 +533,22 @@ class SenderViewModel(
                     )
                 }
 
+                val serviceDocName = if (resolvedSources.size == 1) resolvedSources[0].fileName else "Bộ tệp (${resolvedSources.size} mục)"
+                val initialIsLan = (primaryChannel == TransferChannel.DIRECT_LAN)
+                serviceController?.startSession(
+                    sessionId = sessionData.session.sessionId,
+                    documentName = serviceDocName,
+                    totalBytes = sessionData.session.totalBytes,
+                    isLan = initialIsLan,
+                    isSender = true
+                )
                 try {
                     serviceLauncher?.startService(
                         sessionId = sessionData.session.sessionId,
-                        documentName = if (resolvedSources.size == 1) resolvedSources[0].fileName else "Bộ tệp (${resolvedSources.size} mục)",
+                        documentName = serviceDocName,
                         totalBytes = sessionData.session.totalBytes,
-                        isLan = (primaryChannel == TransferChannel.DIRECT_LAN)
+                        isLan = initialIsLan,
+                        isSender = true
                     )
                 } catch (_: Exception) {}
 
@@ -663,6 +647,10 @@ class SenderViewModel(
                     handleDeviceApproval(peerProfile)
                 },
                 onPeerConnected = { peerProfile ->
+                    if (activeRelayPeerFingerprint == peerProfile.fingerprint) {
+                        activeRelayPeerFingerprint = null
+                        relayEngine?.abortActivePeerAttemptForReconnect(peerProfile.fingerprint)
+                    }
                     onDeviceConnectionRequested(peerProfile)
                 },
                 onClientProgress = { peerProfile, bytesTransferred, totalBytes, speed ->
@@ -854,6 +842,9 @@ class SenderViewModel(
                                 onDeviceConnectionRequested(peerProfile)
                             }
                         )
+                        if (activeRelayPeerFingerprint == currentRelayPeer?.fingerprint) {
+                            activeRelayPeerFingerprint = null
+                        }
                         consecutiveRelayErrors = 0
                         _uiState.update { it.copy(isRelayAvailable = true, relayDiagnosticNote = null) }
                         val totalDone = activeSessionRegistry?.getCompletedCount() ?: 0
@@ -862,6 +853,9 @@ class SenderViewModel(
                             break
                         }
                     } catch (e: java.util.concurrent.CancellationException) {
+                        if (activeRelayPeerFingerprint == currentRelayPeer?.fingerprint) {
+                            activeRelayPeerFingerprint = null
+                        }
                         break
                     } catch (e: Exception) {
                         val peer = currentRelayPeer
@@ -886,7 +880,11 @@ class SenderViewModel(
                                 e.message?.contains("0x105") == true ||
                                 e.message?.contains("đã đầy", ignoreCase = true) == true
                         if (peer != null) {
-                            if (!peerFailureReported) {
+                            if (activeRelayPeerFingerprint == peer.fingerprint) {
+                                activeRelayPeerFingerprint = null
+                            }
+                            val supersededByLan = lanEngine?.hasActivePeer(peer.fingerprint) == true
+                            if (!supersededByLan && !peerFailureReported) {
                                 peerFailureReported = true
                                 if (isRejection || isSessionFull) {
                                     activeSessionRegistry?.markFailed(peer.fingerprint)
@@ -1049,6 +1047,7 @@ class SenderViewModel(
         pendingApprovalDeferred?.complete(false)
         pendingApprovalDeferred = null
         _uiState.update { it.copy(isSharing = false, pendingApprovalDevice = null) }
+        serviceController?.notifyStateChanged(TransferEngineState.IDLE)
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}
@@ -1323,6 +1322,7 @@ class SenderViewModel(
                 connectedDevices = updatedDevices
             )
         }
+        syncSenderNotificationProgress()
     }
 
     fun onReceiverCompleted(device: DeviceProfile) {
@@ -1342,6 +1342,7 @@ class SenderViewModel(
             )
             current.copy(receiverProgressMap = updatedMap)
         }
+        syncSenderNotificationProgress()
 
         // Nếu đã đạt giới hạn thiết bị nhận tối đa hoặc mã QR đã hết hạn và không còn máy đang tải, đóng nền an toàn
         val completedCount = activeSessionRegistry?.getCompletedCount() ?: 0
@@ -1378,6 +1379,7 @@ class SenderViewModel(
             )
             current.copy(receiverProgressMap = updatedMap)
         }
+        syncSenderNotificationProgress()
     }
 
     fun onReceiverPauseOriginChanged(device: DeviceProfile, pausedBySender: Boolean, pausedByReceiver: Boolean) {
@@ -1396,6 +1398,7 @@ class SenderViewModel(
             )
             current.copy(receiverProgressMap = updatedMap)
         }
+        syncSenderNotificationProgress()
     }
 
     fun togglePauseResume() {
@@ -1443,6 +1446,7 @@ class SenderViewModel(
                 receiverProgressMap = updatedMap
             )
         }
+        syncSenderNotificationProgress()
     }
 
     fun onReceiverFailed(device: DeviceProfile, error: Throwable) {
@@ -1476,6 +1480,7 @@ class SenderViewModel(
             )
             current.copy(receiverProgressMap = updatedMap)
         }
+        syncSenderNotificationProgress()
 
         // Nếu mã QR đã hết hạn hiệu lực và không còn thiết bị nào đang tải dở, tự động đóng phiên
         val inFlightCount = activeSessionRegistry?.getInFlightCount() ?: 0
@@ -1573,6 +1578,7 @@ class SenderViewModel(
         pendingApprovalDeferred = null
         approvedPeerFingerprints.clear()
         rejectedPeerFingerprints.clear()
+        serviceController?.notifyStateChanged(TransferEngineState.IDLE)
         try {
             serviceLauncher?.stopService()
         } catch (_: Exception) {}
@@ -1641,6 +1647,43 @@ class SenderViewModel(
         val appContext = context.applicationContext ?: context
         scope.launch(Dispatchers.IO) {
             NetworkConfig.wakeUpRemoteRelayIfNeeded(appContext)
+        }
+    }
+
+    private fun syncSenderNotificationProgress() {
+        val controller = serviceController ?: return
+        val state = _uiState.value
+        if (!state.isSharing) return
+
+        val inFlight = state.receiverProgressMap.values.filter {
+            it.status == ReceiverTransferStatus.TRANSFERRING ||
+                it.status == ReceiverTransferStatus.VERIFYING ||
+                it.status == ReceiverTransferStatus.PAUSED
+        }
+        val isActiveRelay = activeRelayPeerFingerprint != null &&
+            inFlight.any { it.device.fingerprint == activeRelayPeerFingerprint }
+        controller.updateChannel(isLan = !isActiveRelay)
+
+        if (inFlight.isEmpty()) {
+            // Không phát COMPLETED/FAILED trong phiên 1-N khi đang tiếp tục chia sẻ cho các máy khác
+            controller.notifyStateChanged(TransferEngineState.CONNECTING)
+            return
+        }
+
+        val totalSum = inFlight.sumOf { info ->
+            if (info.totalBytes > 0L) info.totalBytes else state.totalBytes
+        }.coerceAtLeast(state.totalBytes)
+        val bytesSum = inFlight.sumOf { it.bytesTransferred }.coerceAtMost(totalSum.coerceAtLeast(0L))
+        val speedSum = inFlight.sumOf { it.speedBytesPerSec }
+        val allPaused = state.isPausedBySender || inFlight.all { it.status == ReceiverTransferStatus.PAUSED }
+
+        controller.notifyProgress(
+            bytesTransferred = bytesSum,
+            totalBytes = totalSum,
+            speedBytesPerSec = if (allPaused) 0L else speedSum
+        )
+        if (allPaused) {
+            controller.notifyStateChanged(TransferEngineState.PAUSED)
         }
     }
 

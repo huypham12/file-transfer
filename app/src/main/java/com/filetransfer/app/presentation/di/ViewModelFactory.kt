@@ -143,7 +143,8 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             preferencesManager = com.filetransfer.app.core.platform.preference.AppPreferencesManager.getInstance(context),
             networkMonitor = networkMonitor,
             sourceContentReader = safStorageGateway,
-            manageTrustedDevicesUseCase = manageTrustedDevicesUseCase
+            manageTrustedDevicesUseCase = manageTrustedDevicesUseCase,
+            serviceController = TransferServiceController
         )
     }
 
@@ -166,7 +167,9 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
             getDeviceIdentityUseCase = GetDeviceIdentityUseCase(deviceIdentityManager),
             lanEngine = lanEngine,
             relayEngine = relayEngine,
-            networkMonitor = networkMonitor
+            networkMonitor = networkMonitor,
+            serviceLauncher = serviceLauncher,
+            serviceController = TransferServiceController
         )
     }
 
@@ -211,6 +214,96 @@ class ViewModelFactory(private val context: Context) : ViewModelProvider.Factory
         TrustedDevicesViewModel(
             manageTrustedDevicesUseCase = manageTrustedDevicesUseCase
         )
+    }
+
+    private val isHandlingServiceCommand = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    init {
+        TransferServiceController.commandListener = object : TransferServiceController.CommandListener {
+            override fun onPauseRequested() {
+                if (!isHandlingServiceCommand.compareAndSet(false, true)) return
+                try {
+                    val activeSessionId = TransferServiceController.serviceState.value.sessionId.orEmpty()
+                    if (senderViewModel.uiState.value.isSharing &&
+                        (activeSessionId.isBlank() || senderViewModel.uiState.value.sessionId == activeSessionId)
+                    ) {
+                        if (!senderViewModel.uiState.value.isPausedBySender) {
+                            senderViewModel.togglePauseResume()
+                        }
+                        return
+                    }
+                    val tState = transferViewModel.uiState.value
+                    val targetSessionId = activeSessionId.ifBlank { tState.sessionId }
+                    if (targetSessionId.isNotBlank() &&
+                        tState.sessionId == targetSessionId &&
+                        tState.state == com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING
+                    ) {
+                        transferViewModel.pauseTransfer(targetSessionId)
+                        TransferServiceController.notifyStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED)
+                    }
+                } finally {
+                    isHandlingServiceCommand.set(false)
+                }
+            }
+
+            override fun onResumeRequested() {
+                if (!isHandlingServiceCommand.compareAndSet(false, true)) return
+                try {
+                    val activeSessionId = TransferServiceController.serviceState.value.sessionId.orEmpty()
+                    if (senderViewModel.uiState.value.isSharing &&
+                        (activeSessionId.isBlank() || senderViewModel.uiState.value.sessionId == activeSessionId)
+                    ) {
+                        if (senderViewModel.uiState.value.isPausedBySender) {
+                            senderViewModel.togglePauseResume()
+                        }
+                        return
+                    }
+                    val tState = transferViewModel.uiState.value
+                    val targetSessionId = activeSessionId.ifBlank { tState.sessionId }
+                    if (targetSessionId.isNotBlank() &&
+                        tState.sessionId == targetSessionId &&
+                        tState.state == com.filetransfer.app.core.transfer.TransferEngineState.PAUSED
+                    ) {
+                        if (tState.isPausedBySender) {
+                            TransferServiceController.notifyStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.PAUSED)
+                        } else {
+                            transferViewModel.resumeTransfer(targetSessionId)
+                            TransferServiceController.notifyStateChanged(com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING)
+                        }
+                    }
+                } finally {
+                    isHandlingServiceCommand.set(false)
+                }
+            }
+
+            override fun onCancelRequested() {
+                if (!isHandlingServiceCommand.compareAndSet(false, true)) return
+                try {
+                    val activeSessionId = TransferServiceController.serviceState.value.sessionId.orEmpty()
+                    if (senderViewModel.uiState.value.isSharing &&
+                        (activeSessionId.isBlank() || senderViewModel.uiState.value.sessionId == activeSessionId)
+                    ) {
+                        senderViewModel.stopSharingSession()
+                        return
+                    }
+                    val tState = transferViewModel.uiState.value
+                    val targetSessionId = activeSessionId.ifBlank { tState.sessionId }
+                    if (targetSessionId.isNotBlank() &&
+                        tState.sessionId == targetSessionId &&
+                        tState.state != com.filetransfer.app.core.transfer.TransferEngineState.CANCELLED &&
+                        tState.state != com.filetransfer.app.core.transfer.TransferEngineState.COMPLETED &&
+                        tState.state != com.filetransfer.app.core.transfer.TransferEngineState.IDLE
+                    ) {
+                        receiverViewModel.cancelDownload()
+                        transferViewModel.cancelTransfer(targetSessionId)
+                    } else if (receiverViewModel.uiState.value.connectionState != com.filetransfer.app.presentation.viewmodel.ReceiverConnectionState.IDLE) {
+                        receiverViewModel.cancelDownload()
+                    }
+                } finally {
+                    isHandlingServiceCommand.set(false)
+                }
+            }
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

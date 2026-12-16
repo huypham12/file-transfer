@@ -15,7 +15,8 @@ class TransferForegroundServiceLauncherImpl(
         sessionId: String,
         documentName: String,
         totalBytes: Long,
-        isLan: Boolean
+        isLan: Boolean,
+        isSender: Boolean
     ) {
         try {
             TransferForegroundService.start(
@@ -23,7 +24,8 @@ class TransferForegroundServiceLauncherImpl(
                 sessionId = sessionId,
                 documentName = documentName,
                 totalBytes = totalBytes,
-                isLan = isLan
+                isLan = isLan,
+                isSender = isSender
             )
         } catch (e: Exception) {
             // Không làm sập ứng dụng nếu context bị hủy đột ngột

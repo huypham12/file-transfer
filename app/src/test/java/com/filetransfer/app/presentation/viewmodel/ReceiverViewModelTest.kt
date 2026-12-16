@@ -1039,4 +1039,115 @@ class ReceiverViewModelTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun testRequestConnection_startsAndCompletesForegroundServiceAndController() = kotlinx.coroutines.runBlocking {
+        val totalSize = 64 * 1024L
+        val fullPayloadBytes = ByteArray(totalSize.toInt()) { (it % 199).toByte() }
+        val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fullPayloadBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val simpleReader = object : com.filetransfer.app.domain.model.ISourceContentReader {
+            override fun openSeekableChannel(source: com.filetransfer.app.domain.model.OutgoingFileSource) = null
+            override fun openInputStream(source: com.filetransfer.app.domain.model.OutgoingFileSource) =
+                java.io.ByteArrayInputStream(fullPayloadBytes)
+        }
+
+        val port = com.filetransfer.app.core.network.tls.TlsSocketFactory.findAvailablePort()
+        val senderEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(sourceReader = simpleReader)
+        val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val basePayload = createValidQrPayload(fileSize = totalSize)
+        val sourceList = listOf(
+            com.filetransfer.app.domain.model.OutgoingFileSource(
+                id = "src_srv_1",
+                fileName = "service_test.bin",
+                sizeBytes = totalSize,
+                mimeType = "application/octet-stream",
+                sha256 = expectedSha,
+                uriString = "content://mock/service_test.bin"
+            )
+        )
+        val serverJob = launch(Dispatchers.IO) {
+            senderEngine.startSenderServer(
+                port = port,
+                sessionToken = basePayload.sessionToken,
+                sources = sourceList,
+                sessionId = basePayload.sessionId,
+                expectedSha256 = expectedSha,
+                approvalMode = com.filetransfer.app.domain.model.ApprovalMode.AUTO_ACCEPT,
+                serverTimeoutMs = 5000,
+                onReady = { ready.complete(Unit) }
+            )
+        }
+        ready.await()
+
+        var startCount = 0
+        var stopCount = 0
+        val fakeLauncher = object : com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher {
+            override fun startService(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean) {
+                assertFalse("Receiver service không được gắn cờ isSender", isSender)
+                startCount++
+            }
+            override fun pauseService() {}
+            override fun resumeService() {}
+            override fun cancelService() {}
+            override fun stopService() { stopCount++ }
+        }
+        val fakeController = com.filetransfer.app.core.transfer.FakeServiceController()
+
+        val storageAuditor = FakeStorageAuditor(mockAvailableBytes = 500 * 1024 * 1024L)
+        val checkStorageUseCase = CheckReceiverStorageUseCase(storageAuditor, auditRepository)
+        val transferRepo = com.filetransfer.app.data.repository.TransferRepositoryImpl(
+            com.filetransfer.app.data.local.db.dao.InMemoryTransferSessionDao()
+        )
+        val requestUseCase = com.filetransfer.app.domain.usecase.transfer.RequestConnectionUseCase(
+            transferRepository = transferRepo,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            auditRepository = auditRepository
+        )
+        val viewModel = ReceiverViewModel(
+            scanQrTokenUseCase = scanQrTokenUseCase,
+            checkReceiverStorageUseCase = checkStorageUseCase,
+            requestConnectionUseCase = requestUseCase,
+            lanEngine = com.filetransfer.app.core.transfer.lan.LanTransferEngine(),
+            customScope = CoroutineScope(Dispatchers.IO),
+            serviceLauncher = fakeLauncher,
+            serviceController = fakeController
+        )
+
+        val senderCertB64 = com.filetransfer.app.domain.security.SessionSecretDeriver.encodeBase64Url(
+            senderEngine.getLocalCertSha256()
+        )
+        val payload = basePayload.copy(
+            senderCertFingerprint = senderCertB64,
+            senderIp = "127.0.0.1",
+            senderPort = port
+        )
+        viewModel.onQrCodeScanned(payload.toQrString()).join()
+
+        val targetDir = kotlin.io.path.createTempDirectory("srv_target").toFile()
+        val tempDir = kotlin.io.path.createTempDirectory("srv_temp").toFile()
+        try {
+            val completed = kotlinx.coroutines.CompletableDeferred<File>()
+            viewModel.requestConnection(
+                targetDir = targetDir,
+                tempDir = tempDir,
+                onConnected = { file -> completed.complete(file) }
+            )
+            kotlinx.coroutines.withTimeout(8000L) { completed.await() }
+            assertEquals("Phải khởi động ForegroundService cho máy nhận", 1, startCount)
+            assertTrue(fakeController.startSessionCalled)
+            assertFalse(fakeController.serviceState.value.isRunning)
+            assertTrue(fakeController.serviceState.value.finalSha256?.isNotBlank() == true)
+
+            viewModel.cancelDownload()
+            assertTrue("cancelDownload phải dừng service sạch sẽ", stopCount >= 1)
+        } finally {
+            senderEngine.cancel()
+            runCatching { serverJob.cancel() }
+            targetDir.deleteRecursively()
+            tempDir.deleteRecursively()
+        }
+    }
 }

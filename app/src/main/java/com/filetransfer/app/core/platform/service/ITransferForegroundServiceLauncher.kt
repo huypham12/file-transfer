@@ -12,7 +12,8 @@ interface ITransferForegroundServiceLauncher {
         sessionId: String,
         documentName: String,
         totalBytes: Long,
-        isLan: Boolean
+        isLan: Boolean,
+        isSender: Boolean = false
     )
 
     /**

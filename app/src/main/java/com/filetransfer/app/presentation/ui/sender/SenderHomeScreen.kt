@@ -58,6 +58,7 @@ import com.filetransfer.app.R
 import com.filetransfer.app.domain.model.ApprovalMode
 import com.filetransfer.app.domain.model.OutgoingFileSource
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
+import com.filetransfer.app.presentation.ui.components.RequestNotificationPermissionEffect
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.ui.components.getFileIcon
 import com.filetransfer.app.presentation.viewmodel.SenderViewModel
@@ -78,6 +79,8 @@ fun SenderHomeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+
+    RequestNotificationPermissionEffect()
 
     LaunchedEffect(Unit) {
         viewModel.wakeUpRemoteRelayIfNeeded(context)

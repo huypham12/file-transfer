@@ -39,6 +39,7 @@ class TransferForegroundService : Service() {
         const val EXTRA_DOC_NAME = "extra_doc_name"
         const val EXTRA_TOTAL_BYTES = "extra_total_bytes"
         const val EXTRA_IS_LAN = "extra_is_lan"
+        const val EXTRA_IS_SENDER = "extra_is_sender"
 
         const val MAX_WAKELOCK_TIMEOUT_MS = AppConstants.Timeout.MAX_WAKELOCK_TIMEOUT_MS
 
@@ -50,7 +51,8 @@ class TransferForegroundService : Service() {
             sessionId: String,
             documentName: String,
             totalBytes: Long,
-            isLan: Boolean
+            isLan: Boolean,
+            isSender: Boolean = false
         ) {
             val intent = Intent(context, TransferForegroundService::class.java).apply {
                 action = ACTION_START_TRANSFER
@@ -58,6 +60,7 @@ class TransferForegroundService : Service() {
                 putExtra(EXTRA_DOC_NAME, documentName)
                 putExtra(EXTRA_TOTAL_BYTES, totalBytes)
                 putExtra(EXTRA_IS_LAN, isLan)
+                putExtra(EXTRA_IS_SENDER, isSender)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -103,6 +106,7 @@ class TransferForegroundService : Service() {
     private var currentDocName: String = "Tài liệu nhóm"
     private var currentTotalBytes: Long = 0L
     private var isLanTransfer: Boolean = true
+    private var isSenderRole: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -188,45 +192,56 @@ class TransferForegroundService : Service() {
                 currentDocName = intent.getStringExtra(EXTRA_DOC_NAME) ?: "Tài liệu nhóm"
                 currentTotalBytes = intent.getLongExtra(EXTRA_TOTAL_BYTES, 0L)
                 isLanTransfer = intent.getBooleanExtra(EXTRA_IS_LAN, true)
+                isSenderRole = intent.getBooleanExtra(EXTRA_IS_SENDER, false)
 
                 acquireLocks()
                 startForegroundWithNotification()
 
                 currentSessionId?.let { sessionId ->
-                    TransferServiceController.startSession(
-                        sessionId = sessionId,
-                        documentName = currentDocName,
-                        totalBytes = currentTotalBytes,
-                        isLan = isLanTransfer
-                    )
+                    val existing = TransferServiceController.serviceState.value
+                    if (existing.sessionId != sessionId || !existing.isRunning) {
+                        TransferServiceController.startSession(
+                            sessionId = sessionId,
+                            documentName = currentDocName,
+                            totalBytes = currentTotalBytes,
+                            isLan = isLanTransfer,
+                            isSender = isSenderRole
+                        )
+                    }
                 }
             }
 
             ACTION_PAUSE_TRANSFER, NotificationManagerHelper.ACTION_PAUSE -> {
                 releaseLocks()
+                val snapshot = TransferServiceController.serviceState.value
                 TransferServiceController.requestPause()
                 notificationHelper.notifyTransferProgress(
-                    docName = currentDocName,
-                    bytesTransferred = TransferServiceController.serviceState.value.bytesTransferred,
-                    totalBytes = currentTotalBytes,
+                    docName = snapshot.documentName ?: currentDocName,
+                    bytesTransferred = snapshot.bytesTransferred,
+                    totalBytes = if (snapshot.totalBytes > 0L) snapshot.totalBytes else currentTotalBytes,
                     speedBytesPerSec = 0L,
                     isPaused = true,
-                    isLan = isLanTransfer,
-                    force = true
+                    isLan = snapshot.isLan,
+                    force = true,
+                    sessionId = currentSessionId ?: "",
+                    isSender = snapshot.isSender
                 )
             }
 
             ACTION_RESUME_TRANSFER, NotificationManagerHelper.ACTION_RESUME -> {
                 acquireLocks()
+                val snapshot = TransferServiceController.serviceState.value
                 TransferServiceController.requestResume()
                 notificationHelper.notifyTransferProgress(
-                    docName = currentDocName,
-                    bytesTransferred = TransferServiceController.serviceState.value.bytesTransferred,
-                    totalBytes = currentTotalBytes,
+                    docName = snapshot.documentName ?: currentDocName,
+                    bytesTransferred = snapshot.bytesTransferred,
+                    totalBytes = if (snapshot.totalBytes > 0L) snapshot.totalBytes else currentTotalBytes,
                     speedBytesPerSec = 0L,
                     isPaused = false,
-                    isLan = isLanTransfer,
-                    force = true
+                    isLan = snapshot.isLan,
+                    force = true,
+                    sessionId = currentSessionId ?: "",
+                    isSender = snapshot.isSender
                 )
             }
 
@@ -238,6 +253,7 @@ class TransferForegroundService : Service() {
 
             ACTION_STOP_SERVICE -> {
                 releaseLocks()
+                TransferServiceController.notifyStateChanged(TransferEngineState.IDLE)
                 stopForegroundAndSelf()
             }
         }
@@ -253,7 +269,8 @@ class TransferForegroundService : Service() {
             speedBytesPerSec = 0L,
             isPaused = false,
             isLan = isLanTransfer,
-            sessionId = currentSessionId ?: ""
+            sessionId = currentSessionId ?: "",
+            isSender = isSenderRole
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -270,8 +287,11 @@ class TransferForegroundService : Service() {
     private fun observeControllerState() {
         stateObserverJob = serviceScope.launch {
             TransferServiceController.serviceState.collectLatest { state ->
+                isLanTransfer = state.isLan
+                isSenderRole = state.isSender
                 when (state.engineState) {
                     TransferEngineState.TRANSFERRING -> {
+                        acquireLocks()
                         notificationHelper.notifyTransferProgress(
                             docName = state.documentName ?: currentDocName,
                             bytesTransferred = state.bytesTransferred,
@@ -279,7 +299,23 @@ class TransferForegroundService : Service() {
                             speedBytesPerSec = state.speedBytesPerSec,
                             isPaused = false,
                             isLan = state.isLan,
-                            sessionId = currentSessionId ?: ""
+                            sessionId = currentSessionId ?: "",
+                            isSender = state.isSender
+                        )
+                    }
+
+                    TransferEngineState.RECONNECTING -> {
+                        acquireLocks()
+                        notificationHelper.notifyTransferProgress(
+                            docName = state.documentName ?: currentDocName,
+                            bytesTransferred = state.bytesTransferred,
+                            totalBytes = state.totalBytes,
+                            speedBytesPerSec = 0L,
+                            isPaused = false,
+                            isLan = state.isLan,
+                            force = true,
+                            sessionId = currentSessionId ?: "",
+                            isSender = state.isSender
                         )
                     }
 
@@ -293,7 +329,8 @@ class TransferForegroundService : Service() {
                             isPaused = true,
                             isLan = state.isLan,
                             force = true,
-                            sessionId = currentSessionId ?: ""
+                            sessionId = currentSessionId ?: "",
+                            isSender = state.isSender
                         )
                     }
 

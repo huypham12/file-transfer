@@ -30,6 +30,7 @@ class NotificationManagerHelper(
         const val NOTIFICATION_ID_COMPLETED = AppConstants.NotificationChannel.ID_COMPLETED
 
         const val EXTRA_SESSION_ID = "extra_session_id"
+        const val EXTRA_IS_SENDER = "extra_is_sender"
 
         const val ACTION_PAUSE = AppConstants.ServiceAction.PAUSE
         const val ACTION_RESUME = AppConstants.ServiceAction.RESUME
@@ -102,7 +103,8 @@ class NotificationManagerHelper(
         speedBytesPerSec: Long,
         isPaused: Boolean,
         isLan: Boolean,
-        sessionId: String = ""
+        sessionId: String = "",
+        isSender: Boolean = false
     ): Notification {
         val ctx = context ?: throw IllegalStateException("Context is required to build Notification")
         val percent = if (totalBytes > 0) ((bytesTransferred * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
@@ -121,8 +123,8 @@ class NotificationManagerHelper(
         val builder = NotificationCompat.Builder(ctx, CHANNEL_TRANSFER_ID)
             .setContentTitle(title)
             .setContentText(content)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentIntent(createContentIntent(ctx, sessionId))
+            .setSmallIcon(if (isSender) android.R.drawable.stat_sys_upload else android.R.drawable.stat_sys_download)
+            .setContentIntent(createContentIntent(ctx, sessionId, isSender))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -176,11 +178,12 @@ class NotificationManagerHelper(
         return builder.build()
     }
 
-    private fun createContentIntent(ctx: Context, sessionId: String = ""): PendingIntent {
+    private fun createContentIntent(ctx: Context, sessionId: String = "", isSender: Boolean = false): PendingIntent {
         val intent = Intent(ctx, com.filetransfer.app.presentation.MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (sessionId.isNotBlank()) {
                 putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_IS_SENDER, isSender)
             }
         }
         return PendingIntent.getActivity(
@@ -246,7 +249,8 @@ class NotificationManagerHelper(
         isPaused: Boolean,
         isLan: Boolean,
         force: Boolean = false,
-        sessionId: String = ""
+        sessionId: String = "",
+        isSender: Boolean = false
     ) {
         if (shouldUpdate(force)) {
             val notification = buildTransferNotification(
@@ -256,7 +260,8 @@ class NotificationManagerHelper(
                 speedBytesPerSec,
                 isPaused,
                 isLan,
-                sessionId
+                sessionId,
+                isSender
             )
             try {
                 notificationManager?.notify(NOTIFICATION_ID_TRANSFER, notification)

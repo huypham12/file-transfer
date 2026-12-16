@@ -43,8 +43,42 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private data class NotificationNavTarget(
+        val sessionId: String,
+        val isSender: Boolean
+    )
+
+    companion object {
+        /**
+         * Xác định route điều hướng khi người dùng nhấn vào Notification đang truyền tải.
+         */
+        internal fun resolveNotificationDeepLinkRoute(
+            sessionId: String,
+            isSenderFromIntent: Boolean,
+            isSenderSharingActive: Boolean,
+            activeSenderSessionId: String,
+            activeReceiverSessionId: String,
+            pendingReceiverSessionId: String?
+        ): String? {
+            if (sessionId.isBlank()) return null
+            if (isSenderSharingActive && activeSenderSessionId == sessionId) {
+                return Screen.QrDisplay.createRoute(sessionId)
+            }
+            if (isSenderFromIntent) {
+                // Phiên của Máy gửi đã kết thúc -> không mở nhầm màn hình nhận 0%
+                return null
+            }
+            val isReceiverSession = activeReceiverSessionId == sessionId || pendingReceiverSessionId == sessionId
+            return if (isReceiverSession || !isSenderFromIntent) {
+                Screen.TransferProgress.createRoute(sessionId)
+            } else {
+                null
+            }
+        }
+    }
+
     private val viewModelFactory by lazy { ViewModelFactory(applicationContext) }
-    private var pendingSessionId by mutableStateOf<String?>(null)
+    private var pendingNotificationTarget by mutableStateOf<NotificationNavTarget?>(null)
     private var pendingNavigateToSendHome by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,13 +114,38 @@ class MainActivity : FragmentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val navController = rememberNavController()
 
-                    // Deep-link từ Notification truyền tệp
-                    LaunchedEffect(pendingSessionId) {
-                        pendingSessionId?.let { sId ->
-                            navController.navigate(Screen.TransferProgress.createRoute(sId)) {
-                                launchSingleTop = true
+                    // Deep-link từ Notification truyền tệp (phân biệt Người gửi -> QrDisplay, Người nhận -> TransferProgress)
+                    LaunchedEffect(pendingNotificationTarget) {
+                        pendingNotificationTarget?.let { target ->
+                            val senderState = viewModelFactory.senderViewModel.uiState.value
+                            val transferState = viewModelFactory.transferViewModel.uiState.value
+                            val receiverState = viewModelFactory.receiverViewModel.uiState.value
+                            val targetRoute = resolveNotificationDeepLinkRoute(
+                                sessionId = target.sessionId,
+                                isSenderFromIntent = target.isSender,
+                                isSenderSharingActive = senderState.isSharing,
+                                activeSenderSessionId = senderState.sessionId,
+                                activeReceiverSessionId = transferState.sessionId,
+                                pendingReceiverSessionId = receiverState.pendingSessionId
+                            )
+                            if (targetRoute != null) {
+                                val currentEntry = navController.currentBackStackEntry
+                                val currentRoute = currentEntry?.destination?.route
+                                val currentQrSid = currentEntry?.arguments?.getString(Screen.QrDisplay.ARG_SESSION_ID)
+                                val currentTransferSid = currentEntry?.arguments?.getString(Screen.TransferProgress.ARG_SESSION_ID)
+                                val alreadyAtTarget = (targetRoute.startsWith("qr_display/") &&
+                                    currentRoute == Screen.QrDisplay.route &&
+                                    currentQrSid == target.sessionId) ||
+                                    (targetRoute.startsWith("transfer_progress/") &&
+                                        currentRoute == Screen.TransferProgress.route &&
+                                        currentTransferSid == target.sessionId)
+                                if (!alreadyAtTarget) {
+                                    navController.navigate(targetRoute) {
+                                        launchSingleTop = true
+                                    }
+                                }
                             }
-                            pendingSessionId = null
+                            pendingNotificationTarget = null
                         }
                     }
 
@@ -136,7 +195,8 @@ class MainActivity : FragmentActivity() {
         // 1. Kiểm tra deep-link từ Notification truyền tệp (SC-01 / P1-T2)
         val notifSessionId = intent.getStringExtra(NotificationManagerHelper.EXTRA_SESSION_ID)
         if (!notifSessionId.isNullOrBlank()) {
-            pendingSessionId = notifSessionId
+            val isSender = intent.getBooleanExtra(NotificationManagerHelper.EXTRA_IS_SENDER, false)
+            pendingNotificationTarget = NotificationNavTarget(sessionId = notifSessionId, isSender = isSender)
         }
 
         // 2. Kiểm tra tệp tin chia sẻ ngoài từ Sharesheet

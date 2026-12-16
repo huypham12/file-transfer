@@ -1032,4 +1032,148 @@ class SenderViewModelTest {
             runCatching { relayServer.shutdown() }
         }
     }
+
+    @Test
+    fun testSenderViewModel_syncs1NProgressToServiceControllerWithoutCompletingEarly() = runBlocking {
+        var stopCount = 0
+        var startedAsSender: Boolean? = null
+        val fakeLauncher = object : com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher {
+            override fun startService(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean) {
+                startedAsSender = isSender
+            }
+            override fun pauseService() {}
+            override fun resumeService() {}
+            override fun cancelService() {}
+            override fun stopService() { stopCount++ }
+        }
+        val fakeController = com.filetransfer.app.core.transfer.FakeServiceController()
+
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            serviceLauncher = fakeLauncher,
+            serviceController = fakeController,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val file = createSampleFile("sender_notif_sync.bin", 2048)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.10", senderPort = 8889).join()
+
+        assertTrue(fakeController.startSessionCalled)
+        assertTrue(fakeController.serviceState.value.isRunning)
+        assertTrue("SenderViewModel phải khởi chạy ServiceController với isSender = true", fakeController.serviceState.value.isSender)
+        assertEquals(true, startedAsSender)
+
+        val p1 = DeviceProfile(manufacturer = "Google", model = "Pixel 8", fingerprint = "fp_sync_1")
+        vm.onDeviceConnectionRequested(p1)
+        vm.onReceiverProgress(p1, bytesTransferred = 1024L, totalBytes = 2048L, speed = 512L)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.TRANSFERRING, fakeController.serviceState.value.engineState)
+
+        // Khi 1 máy nhận hoàn tất nhưng phiên 1-N vẫn đang phát -> ServiceController KHÔNG được chuyển sang COMPLETED để tránh tắt service sớm
+        vm.onReceiverCompleted(p1)
+        assertTrue(vm.uiState.value.isSharing)
+        assertTrue(fakeController.serviceState.value.isRunning)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.CONNECTING, fakeController.serviceState.value.engineState)
+
+        vm.stopSharingSession().join()
+        assertFalse(vm.uiState.value.isSharing)
+        assertEquals(1, stopCount)
+        assertEquals(com.filetransfer.app.core.transfer.TransferEngineState.IDLE, fakeController.serviceState.value.engineState)
+    }
+
+    @Test
+    fun testStartSharingSession_whenBiometricEnabled_createsQrWithoutBiometricPrompt() = runBlocking {
+        var authCalls = 0
+        val spyBio = object : com.filetransfer.app.core.security.biometric.IBiometricAuthManager {
+            override fun canAuthenticate(): Boolean = true
+            override fun authenticate(
+                activity: androidx.fragment.app.FragmentActivity,
+                title: String,
+                subtitle: String,
+                negativeButtonText: String,
+                allowDeviceCredential: Boolean,
+                onSuccess: () -> Unit,
+                onError: (errorCode: Int, errString: String) -> Unit,
+                onFailed: () -> Unit
+            ) {
+                authCalls++
+                onError(0x401, "Should not be invoked")
+            }
+        }
+        val fakePrefs = object : com.filetransfer.app.core.platform.preference.IAppPreferencesManager {
+            override val themeMode = kotlinx.coroutines.flow.MutableStateFlow(com.filetransfer.app.core.platform.preference.ThemeMode.SYSTEM)
+            override val requireBiometricForOpen = kotlinx.coroutines.flow.MutableStateFlow(true)
+            override val maxSessionReceivers = kotlinx.coroutines.flow.MutableStateFlow(5)
+            override val allowScreenshots = kotlinx.coroutines.flow.MutableStateFlow(false)
+            override fun setThemeMode(mode: com.filetransfer.app.core.platform.preference.ThemeMode) {}
+            override fun setRequireBiometricForOpen(required: Boolean) {}
+            override fun setMaxSessionReceivers(count: Int) {}
+            override fun setAllowScreenshots(allow: Boolean) {}
+        }
+
+        val vm = SenderViewModel(
+            createSenderSessionUseCase = createSenderSessionUseCase,
+            manageApprovalModeUseCase = manageApprovalModeUseCase,
+            cancelTransferSessionUseCase = cancelTransferSessionUseCase,
+            authenticateBiometricUseCase = com.filetransfer.app.domain.usecase.platform.AuthenticateBiometricUseCase(spyBio),
+            biometricAuthManager = spyBio,
+            preferencesManager = fakePrefs,
+            customScope = CoroutineScope(Dispatchers.Unconfined)
+        )
+
+        val file = createSampleFile("no_biometric_qr.bin", 1024)
+        vm.onFilesSelected(listOf(file))
+        vm.startSharingSession(senderIp = "192.168.1.10", senderPort = 8889).join()
+
+        assertTrue("Phải tạo QR thành công ngay không chặn sinh trắc học", vm.uiState.value.isSharing)
+        assertNotNull(vm.uiState.value.qrPayload)
+        assertEquals("Không được kích hoạt xác thực vân tay khi tạo QR", 0, authCalls)
+        vm.stopSharingSession().join()
+    }
+
+    @Test
+    fun testResolveNotificationDeepLinkRoute_distinguishesSenderAndReceiverCorrectly() {
+        val senderSid = "sess_sender_active"
+        val receiverSid = "sess_receiver_active"
+
+        // 1. Bấm notification của Máy gửi đang phát -> mở QrDisplayScreen (không phải TransferProgressScreen)
+        assertEquals(
+            "qr_display/$senderSid",
+            com.filetransfer.app.presentation.MainActivity.resolveNotificationDeepLinkRoute(
+                sessionId = senderSid,
+                isSenderFromIntent = true,
+                isSenderSharingActive = true,
+                activeSenderSessionId = senderSid,
+                activeReceiverSessionId = "",
+                pendingReceiverSessionId = null
+            )
+        )
+
+        // 2. Notification của Máy gửi nhưng phiên chia sẻ đã tắt -> không nhảy nhầm sang màn hình nhận 0%
+        assertNull(
+            com.filetransfer.app.presentation.MainActivity.resolveNotificationDeepLinkRoute(
+                sessionId = senderSid,
+                isSenderFromIntent = true,
+                isSenderSharingActive = false,
+                activeSenderSessionId = "",
+                activeReceiverSessionId = "",
+                pendingReceiverSessionId = null
+            )
+        )
+
+        // 3. Bấm notification của Máy nhận -> mở TransferProgressScreen
+        assertEquals(
+            "transfer_progress/$receiverSid",
+            com.filetransfer.app.presentation.MainActivity.resolveNotificationDeepLinkRoute(
+                sessionId = receiverSid,
+                isSenderFromIntent = false,
+                isSenderSharingActive = false,
+                activeSenderSessionId = "",
+                activeReceiverSessionId = receiverSid,
+                pendingReceiverSessionId = receiverSid
+            )
+        )
+    }
 }

@@ -59,6 +59,7 @@ import com.filetransfer.app.core.storage.saf.StorageDirectoryManager
 import com.filetransfer.app.domain.model.TransferType
 import com.filetransfer.app.presentation.ui.components.ErrorBanner
 import com.filetransfer.app.presentation.ui.components.FileRiskBanner
+import com.filetransfer.app.presentation.ui.components.RequestNotificationPermissionEffect
 import com.filetransfer.app.presentation.ui.components.formatFileSize
 import com.filetransfer.app.presentation.viewmodel.ReceiverConnectionState
 import com.filetransfer.app.presentation.viewmodel.ReceiverViewModel
@@ -81,6 +82,8 @@ fun ReceiverHomeScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val payload = uiState.qrPayload
+
+    RequestNotificationPermissionEffect()
 
     Scaffold(
         topBar = {

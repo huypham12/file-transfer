@@ -128,19 +128,36 @@ class FakeServiceController : ITransferServiceController {
 
     override fun registerCallback(callback: TransferProgressCallback) {}
     override fun unregisterCallback(callback: TransferProgressCallback) {}
-    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean) {
+    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean) {
         startSessionCalled = true
         _serviceState.value = _serviceState.value.copy(
             isRunning = true,
             sessionId = sessionId,
             documentName = documentName,
             totalBytes = totalBytes,
-            isLan = isLan
+            isLan = isLan,
+            isSender = isSender
         )
     }
-    override fun notifyProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
+    override fun updateChannel(isLan: Boolean) {
+        _serviceState.value = _serviceState.value.copy(isLan = isLan)
+    }
+    override fun notifyProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
+        _serviceState.value = _serviceState.value.copy(
+            bytesTransferred = bytesTransferred,
+            totalBytes = if (totalBytes > 0) totalBytes else _serviceState.value.totalBytes,
+            speedBytesPerSec = speedBytesPerSec,
+            engineState = TransferEngineState.TRANSFERRING
+        )
+    }
     override fun notifyStateChanged(state: TransferEngineState) {
-        _serviceState.value = _serviceState.value.copy(engineState = state)
+        _serviceState.value = _serviceState.value.copy(
+            engineState = state,
+            isRunning = state != TransferEngineState.COMPLETED &&
+                state != TransferEngineState.FAILED &&
+                state != TransferEngineState.CANCELLED &&
+                state != TransferEngineState.IDLE
+        )
     }
     override fun notifyCompleted(transferId: String, finalSha256: String) {
         _serviceState.value = _serviceState.value.copy(finalSha256 = finalSha256, isRunning = false)

@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.platform.service
+package com.filetransfer.app.core.platform.service
 
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
@@ -158,6 +158,15 @@ class TransferForegroundServiceTest {
         // StateFlow cập nhật nguyên tử, không bị crash, trạng thái là TRANSFERRING
         assertEquals(TransferEngineState.TRANSFERRING, controller.serviceState.value.engineState)
         assertTrue(controller.serviceState.value.bytesTransferred > 0L)
+    }
+
+    @Test
+    fun testStartSessionPreservesSenderRoleFlag() {
+        controller.startSession("sess-sender", "video.mp4", 1024L, isLan = false, isSender = true)
+        assertTrue(controller.serviceState.value.isSender)
+
+        controller.startSession("sess-receiver", "video.mp4", 1024L, isLan = true, isSender = false)
+        assertFalse(controller.serviceState.value.isSender)
     }
 }
 

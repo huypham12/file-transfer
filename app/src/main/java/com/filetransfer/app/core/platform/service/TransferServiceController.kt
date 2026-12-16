@@ -1,4 +1,4 @@
-﻿package com.filetransfer.app.core.platform.service
+package com.filetransfer.app.core.platform.service
 
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
@@ -19,6 +19,7 @@ data class TransferServiceState(
     val bytesTransferred: Long = 0L,
     val speedBytesPerSec: Long = 0L,
     val isLan: Boolean = true,
+    val isSender: Boolean = false,
     val engineState: TransferEngineState = TransferEngineState.IDLE,
     val errorCode: String? = null,
     val errorMessage: String? = null,
@@ -34,7 +35,8 @@ interface ITransferServiceController {
     fun registerCallback(callback: TransferProgressCallback)
     fun unregisterCallback(callback: TransferProgressCallback)
 
-    fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean)
+    fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean = false)
+    fun updateChannel(isLan: Boolean)
     fun notifyProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long)
     fun notifyStateChanged(state: TransferEngineState)
     fun notifyCompleted(transferId: String, finalSha256: String)
@@ -77,7 +79,7 @@ object TransferServiceController : ITransferServiceController {
         callbacks.remove(callback)
     }
 
-    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean) {
+    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean) {
         _serviceState.update {
             TransferServiceState(
                 isRunning = true,
@@ -87,8 +89,15 @@ object TransferServiceController : ITransferServiceController {
                 bytesTransferred = 0L,
                 speedBytesPerSec = 0L,
                 isLan = isLan,
+                isSender = isSender,
                 engineState = TransferEngineState.CONNECTING
             )
+        }
+    }
+
+    override fun updateChannel(isLan: Boolean) {
+        _serviceState.update { current ->
+            current.copy(isLan = isLan)
         }
     }
 

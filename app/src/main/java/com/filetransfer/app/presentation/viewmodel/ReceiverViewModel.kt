@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.filetransfer.app.R
 import com.filetransfer.app.core.constant.AppConstants
 import com.filetransfer.app.core.platform.network.INetworkMonitor
+import com.filetransfer.app.core.platform.service.ITransferForegroundServiceLauncher
+import com.filetransfer.app.core.platform.service.ITransferServiceController
+import com.filetransfer.app.core.platform.service.TransferServiceController
 import com.filetransfer.app.core.transfer.TransferEngineState
 import com.filetransfer.app.core.transfer.TransferProgressCallback
 import com.filetransfer.app.core.transfer.lan.LanTransferEngine
@@ -47,7 +50,9 @@ class ReceiverViewModel(
     private val relayEngine: RelayClientEngine? = null,
     private val customScope: CoroutineScope? = null,
     private val networkMonitor: INetworkMonitor? = null,
-    private val networkRecoveryDebounceMs: Long = AppConstants.Timeout.NETWORK_RECOVERY_DEBOUNCE_MS
+    private val networkRecoveryDebounceMs: Long = AppConstants.Timeout.NETWORK_RECOVERY_DEBOUNCE_MS,
+    private val serviceLauncher: ITransferForegroundServiceLauncher? = null,
+    private val serviceController: ITransferServiceController? = TransferServiceController
 ) : ViewModel() {
 
     private val scope: CoroutineScope get() = customScope ?: viewModelScope
@@ -344,6 +349,8 @@ class ReceiverViewModel(
         lastOfflineTapAtMs = 0L
         lastObservedEngineState = TransferEngineState.IDLE
         lastConnectionParams = null
+        serviceController?.notifyStateChanged(TransferEngineState.CANCELLED)
+        runCatching { serviceLauncher?.stopService() }
         _uiState.update {
             it.copy(
                 isScanning = true,
@@ -408,11 +415,30 @@ class ReceiverViewModel(
             return
         }
 
+        val docName = payload.fileName.takeIf { it.isNotBlank() }
+            ?: if (payload.itemCount > 1) "Bộ tệp (${payload.itemCount} mục)" else "Tài liệu nhận"
+        val initialIsLan = !lastAttemptChannel.isRelay
+        serviceController?.startSession(
+            sessionId = payload.sessionId,
+            documentName = docName,
+            totalBytes = payload.totalBytes,
+            isLan = initialIsLan
+        )
+        runCatching {
+            serviceLauncher?.startService(
+                sessionId = payload.sessionId,
+                documentName = docName,
+                totalBytes = payload.totalBytes,
+                isLan = initialIsLan
+            )
+        }
+
         val trackedCallback = object : TransferProgressCallback {
             override fun onProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {
                 if (bytesTransferred > 0L) {
                     hasJoinedTransferSession = true
                 }
+                serviceController?.notifyProgress(bytesTransferred, totalBytes, speedBytesPerSec)
                 callback?.onProgress(bytesTransferred, totalBytes, speedBytesPerSec)
             }
 
@@ -425,9 +451,23 @@ class ReceiverViewModel(
                 ) {
                     hasJoinedTransferSession = true
                 }
-                if (newState == TransferEngineState.COMPLETED || newState == TransferEngineState.CANCELLED) {
-                    wasNetworkLostDuringSession = false
-                    autoRetryJob?.cancel()
+                when (newState) {
+                    TransferEngineState.COMPLETED -> {
+                        wasNetworkLostDuringSession = false
+                        autoRetryJob?.cancel()
+                    }
+                    TransferEngineState.CANCELLED -> {
+                        wasNetworkLostDuringSession = false
+                        autoRetryJob?.cancel()
+                        serviceController?.notifyStateChanged(TransferEngineState.CANCELLED)
+                        runCatching { serviceLauncher?.stopService() }
+                    }
+                    TransferEngineState.FAILED -> {
+                        // Xử lý thông báo lỗi/hủy cuối cùng tại onFailure để tránh dừng service khi còn retry
+                    }
+                    else -> {
+                        serviceController?.notifyStateChanged(newState)
+                    }
                 }
                 callback?.onStateChanged(newState)
             }
@@ -443,6 +483,7 @@ class ReceiverViewModel(
 
             override fun onCompleted(transferId: String, finalSha256: String) {
                 hasJoinedTransferSession = true
+                serviceController?.notifyCompleted(transferId, finalSha256)
                 callback?.onCompleted(transferId, finalSha256)
             }
 
@@ -452,6 +493,7 @@ class ReceiverViewModel(
 
             override fun onChannelChanged(channel: com.filetransfer.app.domain.model.TransferChannel) {
                 lastAttemptChannel = channel
+                serviceController?.updateChannel(!channel.isRelay)
                 callback?.onChannelChanged(channel)
             }
         }
@@ -506,8 +548,21 @@ class ReceiverViewModel(
                     wasNetworkLostDuringSession = true
                 }
                 lastObservedEngineState = if (error is CancellationException) {
+                    serviceController?.notifyStateChanged(TransferEngineState.CANCELLED)
+                    runCatching { serviceLauncher?.stopService() }
                     TransferEngineState.CANCELLED
                 } else {
+                    if (!canRetryLast) {
+                        serviceController?.notifyError(
+                            errorCode = domainErr.code,
+                            message = domainErr.message ?: domainErr.technicalMessage
+                        )
+                    } else if (!wasNetworkLostDuringSession) {
+                        serviceController?.notifyStateChanged(TransferEngineState.IDLE)
+                        runCatching { serviceLauncher?.stopService() }
+                    } else {
+                        serviceController?.notifyStateChanged(TransferEngineState.RECONNECTING)
+                    }
                     TransferEngineState.FAILED
                 }
                 _uiState.update {
@@ -574,6 +629,8 @@ class ReceiverViewModel(
         val payload = _uiState.value.qrPayload
         canRetryLast = lastConnectionParams != null && payload != null && (!payload.isExpired || hasJoinedTransferSession)
         lastObservedEngineState = TransferEngineState.FAILED
+        serviceController?.notifyStateChanged(TransferEngineState.IDLE)
+        runCatching { serviceLauncher?.stopService() }
         _uiState.update {
             it.copy(
                 connectionState = ReceiverConnectionState.FAILED,
@@ -597,6 +654,8 @@ class ReceiverViewModel(
         lastOfflineTapAtMs = 0L
         lastObservedEngineState = TransferEngineState.IDLE
         lastConnectionParams = null
+        serviceController?.notifyStateChanged(TransferEngineState.CANCELLED)
+        runCatching { serviceLauncher?.stopService() }
         _uiState.update {
             it.copy(
                 isScanning = true,
@@ -617,5 +676,6 @@ class ReceiverViewModel(
         autoRetryJob?.cancel()
         activeConnectionJob?.cancel()
         networkMonitorJob?.cancel()
+        runCatching { serviceLauncher?.stopService() }
     }
 }

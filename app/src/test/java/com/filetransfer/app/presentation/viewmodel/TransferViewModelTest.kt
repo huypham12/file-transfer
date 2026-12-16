@@ -47,7 +47,8 @@ class FakeController : ITransferServiceController {
     override val serviceState: StateFlow<TransferServiceState> = _serviceState.asStateFlow()
     override fun registerCallback(callback: TransferProgressCallback) {}
     override fun unregisterCallback(callback: TransferProgressCallback) {}
-    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean) {}
+    override fun startSession(sessionId: String, documentName: String, totalBytes: Long, isLan: Boolean, isSender: Boolean) {}
+    override fun updateChannel(isLan: Boolean) {}
     override fun notifyProgress(bytesTransferred: Long, totalBytes: Long, speedBytesPerSec: Long) {}
     override fun notifyStateChanged(state: TransferEngineState) {}
     override fun notifyCompleted(transferId: String, finalSha256: String) {}
